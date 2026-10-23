@@ -9701,7 +9701,7 @@ t_bpf_load(const struct test *t, struct quark_queue_attr *qa)
 	quark_queue_get_stats(&qq, &stats);
 	assert(stats.bpf_state_lost == 0);
 	assert(stats.bpf_metadata_lost == 0);
-	assert(stats.bpf_retprobe_stats_valid);
+	assert(!!stats.bpf_retprobe_stats_valid == bpf_queue_test_uses_retprobes(&qq));
 	assert(stats.bpf_retprobe_missed == 0);
 	quark_queue_close(&qq);
 	bpf_load_assert_no_retprobes(getpid());

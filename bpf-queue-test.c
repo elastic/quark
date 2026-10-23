@@ -47,6 +47,16 @@ static void test_log(int, int, const char *, int, const char *, ...);
 #undef bpf_queue_open
 #undef queue_ops_bpf
 
+int
+bpf_queue_test_uses_retprobes(struct quark_queue *qq)
+{
+	struct bpf_queue *bqq = qq->queue_be;
+
+	assert(qq->flags & QQ_BPF);
+	assert(bqq->bpf_boundary_count != 0);
+	return (!bqq->bpf_trampoline);
+}
+
 /*
  * Return the ebpf_events_state_op enumerator name of any entry held in the
  * BPF state map for the calling thread, or NULL if none exist. State.h is BPF
@@ -309,6 +319,12 @@ test_bpf_stats(void)
 		assert(missed_calls == 2 && stats.bpf_retprobe_stats_valid);
 		assert(stats.bpf_retprobe_missed == (21ULL << 32) + 68 + 2 * stats_epoch);
 	}
+	backend.bpf_trampoline = 1;
+	test_stats_refresh(&qq, &stats, STATS_OK);
+	test_stats_totals(&stats, stats_epoch);
+	assert(missed_calls == 0 && !stats.bpf_retprobe_stats_valid);
+	assert(stats.bpf_retprobe_missed == 0);
+	backend.bpf_trampoline = 0;
 	backend.bpf_boundary_count = 0;
 	test_stats_refresh(&qq, &stats, STATS_OK);
 	test_stats_totals(&stats, stats_epoch);
