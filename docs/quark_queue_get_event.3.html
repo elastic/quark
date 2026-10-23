@@ -150,6 +150,20 @@
             the fd after verification. A successful event without valid identity
             indicates capture loss; consult
             <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>.</p>
+        <p class="Pp" id="bpf_sys_bpf">The internal operation boundary covers
+            native and compat syscalls and calls from the in-kernel
+            <a class="permalink" href="#bpf_sys_bpf"><code class="Fn">bpf_sys_bpf</code></a>()
+            helper where that boundary is available. Older kernels without the
+            helper use native and compat syscall wrappers. Unsupported
+            boundary/prototype combinations fail queue initialization. Each
+            invocation has separate bounded state, including ignored commands,
+            so nested loads are reported with their own results. Depth/resource
+            limits and missing returns can lose events; loss counters do not
+            establish complete observation of every call. Other commands,
+            attachment paths and helper usage are not yet reported. The
+            consumer's own calls are suppressed. Trust is sampled at each
+            operation's entry and suppresses its event even if trust changes
+            before return.</p>
       </dd>
     </dl>
     <p class="Pp">It's important to note that <i class="Em">events</i> is what
@@ -326,7 +340,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 8, 2026</td>
+    <td class="foot-date">December 10, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

@@ -133,6 +133,36 @@ under
 so with this flag it is not reported for a process in a
 .Xr chroot 2 .
 EBPF backend only.
+.It Dv QQ_BPF
+Enable EBPF-only
+.Xr bpf 2
+program load attempts and results.
+Combining this flag with a non-EBPF backend fails with
+.Er EINVAL .
+Every non-consumer
+.Xr bpf 2
+call incurs probe and frame bookkeeping overhead, including trusted processes
+and commands whose events are suppressed.
+This can affect programs that frequently look up or update BPF maps.
+The operation boundary, copied-attribute and referenced-program hooks are
+required: queue initialization fails if a required symbol, prototype or
+attachment is unavailable.
+The initial implementation requires readable kernel symbol names and BTF,
+and writable, already mounted tracefs with kprobe events and profiles.
+It uses named return probes with
+.Dv QUARK_BPF_RETPROBE_MAXACTIVE
+concurrent instances per boundary.
+The queue retains the tracefs descriptors needed to refresh statistics and
+remove its probes after the caller drops privileges.
+Normal close and failed initialization remove the consumer's events;
+events left by a crash, SIGKILL, or a forked child that still holds inherited
+perf descriptors remain until a later queue initialization can remove them.
+The child must close its descriptors or exit before removal can succeed.
+This does not require enabling BPF LSM.
+See
+.Dv QUARK_EV_BPF
+in
+.Xr quark_queue_get_event 3 .
 .El
 .It Em max_length
 The maximum size of the internal buffering queue in number of events.

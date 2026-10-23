@@ -128,6 +128,29 @@
           so with this flag it is not reported for a process in a
           <a class="Xr" href="https://linux.die.net/man/2/chroot">chroot(2)</a>. EBPF backend
         only.</dd>
+      <dt id="QQ_BPF"><a class="permalink" href="#QQ_BPF"><code class="Dv">QQ_BPF</code></a></dt>
+      <dd>Enable EBPF-only <a class="Xr" href="bpf.2.html">bpf(2)</a> program
+          load attempts and results. Combining this flag with a non-EBPF backend
+          fails with <code class="Er">EINVAL</code>. Every non-consumer
+          <a class="Xr" href="bpf.2.html">bpf(2)</a> call incurs probe and frame
+          bookkeeping overhead, including trusted processes and commands whose
+          events are suppressed. This can affect programs that frequently look
+          up or update BPF maps. The operation boundary, copied-attribute and
+          referenced-program hooks are required: queue initialization fails if a
+          required symbol, prototype or attachment is unavailable. The initial
+          implementation requires readable kernel symbol names and BTF, and
+          writable, already mounted tracefs with kprobe events and profiles. It
+          uses named return probes with
+          <code class="Dv">QUARK_BPF_RETPROBE_MAXACTIVE</code> concurrent
+          instances per boundary. The queue retains the tracefs descriptors
+          needed to refresh statistics and remove its probes after the caller
+          drops privileges. Normal close and failed initialization remove the
+          consumer's events; events left by a crash, SIGKILL, or a forked child
+          that still holds inherited perf descriptors remain until a later queue
+          initialization can remove them. The child must close its descriptors
+          or exit before removal can succeed. This does not require enabling BPF
+          LSM. See <code class="Dv">QUARK_EV_BPF</code> in
+          <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>.</dd>
     </dl>
   </dd>
   <dt id="max_length"><a class="permalink" href="#max_length"><i class="Em">max_length</i></a></dt>
@@ -285,7 +308,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 7, 2026</td>
+    <td class="foot-date">December 10, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
