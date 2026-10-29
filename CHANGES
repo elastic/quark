@@ -276,6 +276,9 @@ Changes from 0.11 to 0.12
     ECS uses the action open, as for QQ_FE_OPEN_WRITE. Only file access
     events have file.Ext.access, an array of decoded open flags, and the
     raw values file.Ext.open_flags and file.Ext.fmode.
+    Repeated access classes are suppressed for the same process image,
+    file lifetime, complete resolved path and mount namespace. Unsupported
+    filesystem identities and paths longer than 255 bytes can report repeats.
   o File-backed executable mprotect() transitions use the inode generation
     on ext2, ext3, ext4, XFS and tmpfs when it is nonzero. A new file that
     reuses an inode number with a different generation is reported again.
