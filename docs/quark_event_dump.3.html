@@ -93,7 +93,9 @@
 <h1 class="Sh" id="RETURN_VALUES"><a class="permalink" href="#RETURN_VALUES">RETURN
   VALUES</a></h1>
 <p class="Pp">Zero on success, -1 in error from
-    <a class="Xr" href="fwrite.3.html">fwrite(3)</a>.</p>
+    <a class="Xr" href="fwrite.3.html">fwrite(3)</a>. An event without a
+    <var class="Vt">quark_process</var> also returns -1, after the lines that
+    describe the event itself are written.</p>
 </section>
 <section class="Sh">
 <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
@@ -113,7 +115,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">November 16, 2026</td>
+    <td class="foot-date">December 9, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

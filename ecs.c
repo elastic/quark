@@ -126,6 +126,7 @@ bad:
  *	QUARK_FILE_OP_MODIFY		"open" and/or "modification", see below
  *	QUARK_FILE_OP_MOVE		"rename"
  *	QUARK_FILE_OP_REMOVE		"deletion"
+ *	QUARK_EV_FILE_ACCESS		"open"
  *
  * A MODIFY is split by its change_mask. QUARK_FILE_CH_OPEN_WRITE gives
  * "open": the file was opened for write, so it may change, but we don't know
@@ -196,6 +197,8 @@ ecs_event_action(struct hanson *h, const struct quark_event *qev, int *first)
 			hanson_add_string(h, "rename", &action_first);
 		if (mask & QUARK_FILE_OP_REMOVE)
 			hanson_add_string(h, "deletion", &action_first);
+	} else if (ev & QUARK_EV_FILE_ACCESS) {
+		hanson_add_string(h, "open", &action_first);
 	}
 
 	if (action_first) {
@@ -884,6 +887,23 @@ ecs_socket(struct hanson *h, const struct quark_event *qev, int *first)
 	return (0);
 }
 
+/*
+ * The part of the last path component after its last dot, NULL if none.
+ */
+static const char *
+ecs_file_extension(const char *path)
+{
+	const char	*ext;
+
+	if ((ext = safe_basename(path)) == NULL)
+		return (NULL);
+	ext = strrchr(ext, '.');
+	if (ext == NULL || ext[1] == 0)
+		return (NULL);
+
+	return (ext + 1);
+}
+
 static int
 ecs_file(struct quark_queue *qq, struct hanson *h,
     const struct quark_event *qev, int *first)
@@ -896,14 +916,7 @@ ecs_file(struct quark_queue *qq, struct hanson *h,
 
 	pw = quark_passwd_lookup(qq, file->uid);
 	gr = quark_group_lookup(qq, file->gid);
-	ext = safe_basename(file->path);
-	if (ext != NULL) {
-		ext = strrchr(ext, '.');
-		if (ext != NULL && ext[1] != 0)
-			ext++;
-		else
-			ext = NULL;
-	}
+	ext = ecs_file_extension(file->path);
 
 	hanson_add_key_value(h, "path", file->path, first);
 	if (ext != NULL)
@@ -926,6 +939,41 @@ ecs_file(struct quark_queue *qq, struct hanson *h,
 	hanson_add_key_value(h, "mtime", buf, first);
 	ecs_date(file->atime, buf, sizeof(buf));
 	hanson_add_key_value(h, "atime", buf, first);
+
+	return (0);
+}
+
+static int
+ecs_file_access(struct quark_queue *qq, struct hanson *h,
+    const struct quark_file_access *access, int *first)
+{
+	struct quark_passwd	*pw;
+	struct quark_group	*gr;
+	char			 buf[32];
+	const char		*ext;
+	int			 ext_first = 1;
+
+	/* Same fields and forms as ecs_file() */
+	hanson_add_key_value(h, "path", access->path, first);
+	if ((ext = ecs_file_extension(access->path)) != NULL)
+		hanson_add_key_value(h, "extension", ext, first);
+	ecs_add_keyword(h, "inode", access->inode, first);
+	hanson_add_key_value_int(h, "size", access->size, first);
+	ecs_add_keyword(h, "uid", access->uid, first);
+	if ((pw = quark_passwd_lookup(qq, access->uid)) != NULL)
+		hanson_add_key_value(h, "owner", pw->name, first);
+	ecs_add_keyword(h, "gid", access->gid, first);
+	if ((gr = quark_group_lookup(qq, access->gid)) != NULL)
+		hanson_add_key_value(h, "group", gr->name, first);
+	snprintf(buf, sizeof(buf), "0%o", access->mode);
+	hanson_add_key_value(h, "mode", buf, first);
+	if (access->sym_target != NULL)
+		hanson_add_key_value(h, "target_path", access->sym_target, first);
+
+	hanson_add_object(h, "Ext", first);
+	hanson_add_key_value_int(h, "open_flags", access->open_flags, &ext_first);
+	hanson_add_key_value_int(h, "fmode", access->fmode, &ext_first);
+	hanson_close_object(h);
 
 	return (0);
 }
@@ -1068,17 +1116,28 @@ quark_event_to_ecs(struct quark_queue *qq, const struct quark_event *qev,
 			    ECS_PROC_TOP_LEVEL, boottime, &process_first);
 		}
 		hanson_close_object(&h);
+	} else if (qev->file_access != NULL) {
+		int	process_first = 1;
+
+		hanson_add_object(&h, "process", &top_first);
+		hanson_add_key_value_int(&h, "pid", qev->file_access->pid,
+		    &process_first);
+		hanson_close_object(&h);
 	}
 
 	if (qev->socket != NULL)
 		ecs_socket(&h, qev, &top_first);
 
-	if (qev->file != NULL) {
+	if (qev->file != NULL || qev->file_access != NULL) {
 		hanson_add_object(&h, "file", &top_first);
 		{
 			int	file_first = 1;
 
-			ecs_file(qq, &h, qev, &file_first);
+			if (qev->file != NULL)
+				ecs_file(qq, &h, qev, &file_first);
+			else
+				ecs_file_access(qq, &h, qev->file_access,
+				    &file_first);
 		}
 		hanson_close_object(&h);
 	}
