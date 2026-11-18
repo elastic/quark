@@ -158,6 +158,14 @@ In case quark is overloaded, it will use a stepping function where
 .Em hold_time
 decreases the more loaded it is.
 .Pp
+With
+.Dv QQ_EBPF ,
+a
+.Em hold_time
+of at least 100ms also means that the kernel doesn't wake up the reader for
+each event, see
+.Xr quark_queue_block 3 .
+.Pp
 Details are described in
 .Xr quark 7 .
 .El

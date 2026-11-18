@@ -448,11 +448,33 @@ struct {
     __uint(max_entries, 1);
 } ringbuf_stats SEC(".maps");
 
+// Unread bytes in the ring from which the consumer is woken up, set by
+// userspace. With zero the kernel decides, which is a wakeup for every record
+// written while the consumer has caught up: an irq_work in the context of the
+// hook and a consumer that runs for each event. A consumer that polls anyway
+// and holds events before handing them out is better left asleep until there
+// is enough to read, or until its own timeout.
+const volatile u32 ringbuf_wakeup_threshold = 0;
+
 static long ebpf_ringbuf_write(void *ringbuf, void *data, u64 size, u64 flags)
 {
     long r;
     struct ebpf_event_stats *ees;
     u32 zero = 0;
+
+    // A caller that asks for a wakeup behaviour of its own keeps it
+    if (flags == 0 && ringbuf_wakeup_threshold != 0) {
+        u64 unread = bpf_ringbuf_query(ringbuf, BPF_RB_AVAIL_DATA);
+
+        // We force the wakeup only while the unread data is between one and
+        // two thresholds, as a forced wakeup is an irq_work for every record.
+        // Past that the consumer was woken up already, and its descriptor
+        // stays readable until it has read everything.
+        if (unread >= ringbuf_wakeup_threshold && unread < 2 * (u64)ringbuf_wakeup_threshold)
+            flags = BPF_RB_FORCE_WAKEUP;
+        else
+            flags = BPF_RB_NO_WAKEUP;
+    }
 
     r   = bpf_ringbuf_output(ringbuf, data, size, flags);
     ees = bpf_map_lookup_elem(&ringbuf_stats, &zero);

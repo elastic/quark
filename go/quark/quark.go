@@ -687,7 +687,7 @@ func (queue *Queue) GroupLookup(gid uint32) (Group, bool) {
 // expires. GetEvent should be called once Block returns.
 func (queue *Queue) Block() error {
 	event := make([]syscall.EpollEvent, 1)
-	_, err := syscall.EpollWait(queue.epollFd, event, 100)
+	_, err := syscall.EpollWait(queue.epollFd, event, int(C.QUARK_BLOCK_TIMEOUT))
 	if err != nil && errors.Is(err, syscall.EINTR) {
 		err = nil
 	}

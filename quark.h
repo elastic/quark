@@ -57,6 +57,7 @@ int			 quark_queue_open(struct quark_queue *,
 void			 quark_queue_close(struct quark_queue *);
 int			 quark_queue_populate(struct quark_queue *);
 int			 quark_queue_block(struct quark_queue *);
+#define QUARK_BLOCK_TIMEOUT	100	/* ms, the most quark_queue_block() waits */
 const struct quark_event *quark_queue_get_event(struct quark_queue *);
 int			 quark_queue_get_epollfd(struct quark_queue *);
 void			 quark_queue_get_stats(struct quark_queue *,

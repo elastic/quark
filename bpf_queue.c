@@ -55,6 +55,8 @@ static void	bump_memlock(void);
 #define RINGBUF_BYTES_PER_CPU	(1U << 19)	/* 512 KiB */
 #define RINGBUF_MIN_SIZE	(1U << 22)	/* 4 MiB */
 #define RINGBUF_MAX_SIZE	(1U << 26)	/* 64 MiB */
+/* Unread share of the ring that wakes us up, see bpf_queue_open1() */
+#define RINGBUF_WAKEUP_DIV	8
 /* Processes and files with a reported executable mprotect transition */
 #define MPROTECT_SEEN_MAX_ENTRIES	16384
 #define MPROTECT_FILE_SEEN_MAX_ENTRIES	16384
@@ -1675,6 +1677,21 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 		goto fail;
 	}
 	qdebugx("eBPF ringbuf size %u bytes (%d cpus)", ringbuf_size, ncpu);
+
+	/*
+	 * By default the kernel wakes us for every record written to the ring,
+	 * while we have caught up. Ask the probes to let us sleep until an
+	 * eighth of the ring is unread, as the perf rings of the KPROBE
+	 * backend do with their watermark. Below that, events are picked up
+	 * when the caller polls, which quark_queue_block() does every
+	 * QUARK_BLOCK_TIMEOUT.
+	 *
+	 * This is not done if events are held for less than QUARK_BLOCK_TIMEOUT,
+	 * and also not done for a bypass consumer, which holds nothing.
+	 */
+	if (!(qq->flags & QQ_BYPASS) && qq->hold_time >= QUARK_BLOCK_TIMEOUT)
+		p->rodata->ringbuf_wakeup_threshold =
+		    ringbuf_size / RINGBUF_WAKEUP_DIV;
 
 	if (bpf_probes__load(p) != 0) {
 		qwarn("bpf_probes__load");

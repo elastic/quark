@@ -8,6 +8,7 @@
 
 #include <sys/ioctl.h>
 #include <sys/ipc.h>
+#include <sys/epoll.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -1375,6 +1376,69 @@ t_probe_each(const struct test *t, struct quark_queue_attr *qa)
 			    t->name, features[i]);
 		quark_queue_close(&qq);
 	}
+
+	return (0);
+}
+
+/*
+ * Read all there is until the epoll descriptor of the queue has nothing
+ * to say, it is level triggered and may be left readable by older events.
+ */
+static void
+epoll_settle(struct quark_queue *qq)
+{
+	struct epoll_event	ev;
+	int			i;
+
+	for (i = 0; i < 100; i++) {
+		while (quark_queue_get_event(qq) != NULL)
+			;	/* NADA */
+		if (epoll_wait(quark_queue_get_epollfd(qq), &ev, 1, 0) == 0)
+			return;
+	}
+	errx(1, "the queue never goes quiet");
+}
+
+/*
+ * Events are held for hold_time before they are handed out, so the probes
+ * don't wake up the reader for each record: the descriptor stays quiet until
+ * an eighth of the ring is unread and events are picked up by polling. A
+ * reader that holds events for less than quark_queue_block(3) waits is woken
+ * up for each.
+ */
+static int
+t_ringbuf_wakeup(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct epoll_event		 ev;
+	const struct quark_event	*qev;
+	pid_t				 child;
+
+	qa->hold_time = 1000;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	epoll_settle(&qq);
+	/* The fork, exec and exit of the child are in the ring after this */
+	child = fork_exec_nop();
+	if (epoll_wait(quark_queue_get_epollfd(&qq), &ev, 1,
+	    2 * QUARK_BLOCK_TIMEOUT) != 0)
+		errx(1, "woken up for events that are held for %dms",
+		    qa->hold_time);
+	qev = drain_for_pid(&qq, child);
+	assert(qev->events & QUARK_EV_FORK);
+	quark_queue_close(&qq);
+
+	qa->hold_time = QUARK_BLOCK_TIMEOUT / 2;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	epoll_settle(&qq);
+	child = fork_exec_nop();
+	if (epoll_wait(quark_queue_get_epollfd(&qq), &ev, 1, 1000) != 1)
+		errx(1, "not woken up for events that are held for %dms",
+		    qa->hold_time);
+	qev = drain_for_pid(&qq, child);
+	assert(qev->events & QUARK_EV_FORK);
+	quark_queue_close(&qq);
 
 	return (0);
 }
@@ -8632,6 +8696,7 @@ struct test all_tests[] = {
 	T_EBPF(t_probe_all),
 	T_EBPF(t_probe_each),
 	T_EBPF(t_ringbuf_max),
+	T_EBPF(t_ringbuf_wakeup),
 	T_KPROBE(t_probe),
 	T_NOVA(t_probe),
 	T_KPROBE(t_kprobe_clockid),

@@ -17,9 +17,22 @@ Internally this will call
 .Xr epoll_wait 2
 on the descriptor returned by
 .Xr quark_queue_get_epollfd 3 ,
-the call is also arranged with a reasonable timeout, this is needed because
-perf-ring file descriptors only become readable once a certain amount of data
-surpasses a threshold.
+the call is also arranged with a timeout of 100ms, this is needed because
+the descriptors of the backends only become readable once the amount of unread
+data surpasses a threshold: a tenth of a perf-ring for
+.Dv QQ_KPROBE
+and an eighth of the ring buffer for
+.Dv QQ_EBPF .
+Events that arrive below it are picked up when the timeout expires.
+.Dv QQ_EBPF
+signals each event instead if events are held for less than the timeout,
+see
+.Em hold_time
+in
+.Xr quark_queue_open 3 ,
+or if
+.Dv QQ_BYPASS
+is set.
 On the return from
 .Nm ,
 the caller should call

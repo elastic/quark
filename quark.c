@@ -4620,7 +4620,7 @@ quark_queue_block(struct quark_queue *qq)
 
 	if (qq->epollfd == -1)
 		return (errno = EINVAL, -1);
-	if ((nfd = epoll_wait(qq->epollfd, &ev, 1, 100)) == -1)
+	if ((nfd = epoll_wait(qq->epollfd, &ev, 1, QUARK_BLOCK_TIMEOUT)) == -1)
 		return (-1);
 	if (qkube != NULL && nfd > 0 && qkube->fd == ev.data.fd)
 		qkube->try_read = 1;

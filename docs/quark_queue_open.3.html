@@ -151,6 +151,10 @@
         ordered by time. In case quark is overloaded, it will use a stepping
         function where <i class="Em">hold_time</i> decreases the more loaded it
         is.</p>
+    <p class="Pp">With <code class="Dv">QQ_EBPF</code>, a
+        <i class="Em">hold_time</i> of at least 100ms also means that the kernel
+        doesn't wake up the reader for each event, see
+        <a class="Xr" href="quark_queue_block.3.html">quark_queue_block(3)</a>.</p>
     <p class="Pp">Details are described in
         <a class="Xr" href="quark.7.html">quark(7)</a>.</p>
   </dd>
@@ -192,7 +196,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 1, 2026</td>
+    <td class="foot-date">December 4, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

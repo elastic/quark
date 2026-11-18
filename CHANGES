@@ -351,3 +351,13 @@ Changes from 0.11 to 0.12
   o The Go bindings (go/quark) learned Proc.EntityID, mirroring
     quark_process.proc_entity_id, which is now documented in
     quark_queue_get_event(3). It is the ECS process.entity_id.
+  o The EBPF backend no longer wakes up the reader for every event,
+    unless events are held for less than 100ms (hold_time) or QQ_BYPASS
+    is set. The descriptor of quark_queue_get_epollfd(3) becomes
+    readable once an eighth of the ring buffer is unread, like the
+    perf rings of the KPROBE backend do with their watermark, and
+    events below that are picked up when the reader polls.
+    quark_queue_block(3) does so every 100ms. A reader that waits on
+    the descriptor itself needs a timeout, as quark_queue_get_epollfd(3)
+    always asked for, and may get an event up to that timeout later
+    than before.

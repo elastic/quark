@@ -33,13 +33,20 @@
 <code class="Nm">quark_queue_block</code> blocks the calling process until there
   would be events to be read with
   <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>.
-<p class="Pp">Internally this will call
+<p class="Pp" id="hold_time">Internally this will call
     <a class="Xr" href="epoll_wait.2.html">epoll_wait(2)</a> on the descriptor
     returned by
     <a class="Xr" href="quark_queue_get_epollfd.3.html">quark_queue_get_epollfd(3)</a>,
-    the call is also arranged with a reasonable timeout, this is needed because
-    perf-ring file descriptors only become readable once a certain amount of
-    data surpasses a threshold. On the return from
+    the call is also arranged with a timeout of 100ms, this is needed because
+    the descriptors of the backends only become readable once the amount of
+    unread data surpasses a threshold: a tenth of a perf-ring for
+    <code class="Dv">QQ_KPROBE</code> and an eighth of the ring buffer for
+    <code class="Dv">QQ_EBPF</code>. Events that arrive below it are picked up
+    when the timeout expires. <code class="Dv">QQ_EBPF</code> signals each event
+    instead if events are held for less than the timeout, see
+    <a class="permalink" href="#hold_time"><i class="Em">hold_time</i></a> in
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>, or if
+    <code class="Dv">QQ_BYPASS</code> is set. On the return from
     <code class="Nm">quark_queue_block</code>, the caller should call
     <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>
     until it returns zero, signifying there are no more events to be read. See
@@ -69,7 +76,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 1, 2024</td>
+    <td class="foot-date">November 18, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
