@@ -345,3 +345,9 @@ Changes from 0.11 to 0.12
     quark kept the established socket forever. Sockets that were already
     connected when quark started, or not tracked because the probe's
     socket map was full, still get no close when disconnected.
+  o New queue flag QQ_MNTNS_PATHS (-R in quark-mon). The EBPF backend
+    then builds paths from the root of the process's mount namespace,
+    not from its root: a chroot(2) no longer changes the executable,
+    working directory, file and mprotect paths of a process, and for a
+    container they are the paths inside the container. Without the
+    flag nothing changes. The KPROBE backend ignores the flag.
