@@ -125,6 +125,7 @@ bad:
  *	QUARK_FILE_OP_CREATE		"creation"
  *	QUARK_FILE_OP_MODIFY		"open" and/or "modification", see below
  *	QUARK_FILE_OP_MOVE		"rename"
+ *	QUARK_FILE_OP_LINK		"link"
  *	QUARK_FILE_OP_REMOVE		"deletion"
  *
  * A MODIFY is split by its change_mask. QUARK_FILE_CH_OPEN_WRITE gives
@@ -194,6 +195,8 @@ ecs_event_action(struct hanson *h, const struct quark_event *qev, int *first)
 		}
 		if (mask & QUARK_FILE_OP_MOVE)
 			hanson_add_string(h, "rename", &action_first);
+		if (mask & QUARK_FILE_OP_LINK)
+			hanson_add_string(h, "link", &action_first);
 		if (mask & QUARK_FILE_OP_REMOVE)
 			hanson_add_string(h, "deletion", &action_first);
 	}
