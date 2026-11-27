@@ -373,15 +373,16 @@ probed or
 .Pa /proc/kallsyms
 can't be read.
 If the queue fails to open with kprobes on the function, it tries once
-more with the syscall kprobes.
+more with the syscall kprobes, and then without mknod events, so that
+the other events still come.
 The syscall kprobes don't see io_uring.
-On x86_64 they see 32-bit calls through the
+They see 32-bit calls through the
 .Fn __ia32_sys_mknodat
 and
 .Fn __ia32_sys_mknod
-wrappers, if
-.Pa /proc/kallsyms
-has them.
+wrappers on x86_64, and the AArch32 mknod through
+.Fn __arm64_sys_mknod
+on arm64, where the kernel has them.
 If set, it uses the syscall kprobes.
 Use it to test them on kernels where the function can be probed.
 .El

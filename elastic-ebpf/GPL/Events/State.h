@@ -86,6 +86,8 @@ struct ebpf_events_mknod_state {
     struct dentry *de;
     // vfs_create() calls in progress, overlayfs nests one in the other
     u32 depth;
+    // the outer vfs_create() failed with ESTALE once, do_mknodat retries
+    u8 estale;
 };
 
 struct ebpf_events_tcp_connect_state {

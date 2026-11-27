@@ -214,13 +214,15 @@ static int mnt_want_write__enter(struct vfsmount *mnt)
 
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD);
     if (state) {
-        // Taken at the first call, and again for a retry of do_mknodat after
-        // a failed vfs_create (ESTALE), which looks the name up again, maybe
-        // on another mount. Not inside vfs_create, where overlayfs calls it,
-        // nor in a state left behind before vfs_create, see
-        // do_mknodat__exit(): a later mount would pass its check.
+        // Taken at the first call, and again for the retry of do_mknodat
+        // after vfs_create failed with ESTALE, which looks the name up again,
+        // maybe on another mount: vfs_create__exit() keeps the state only
+        // then. Not inside vfs_create, where overlayfs calls it, nor in a
+        // state left behind before vfs_create, see do_mknodat__exit(): a
+        // later mount would pass its check.
         if (!(state->mknod.step == MKNOD_STATE_INIT ||
-              (state->mknod.step == MKNOD_STATE_DENTRY_SET && state->mknod.depth == 0)))
+              (state->mknod.step == MKNOD_STATE_DENTRY_SET && state->mknod.estale &&
+               state->mknod.depth == 0)))
             goto out;
         state->mknod.mnt  = mnt;
         state->mknod.step = MKNOD_STATE_MOUNT_SET;
@@ -2336,8 +2338,19 @@ static int vfs_create__exit(int ret)
     if (!state || state->mknod.step != MKNOD_STATE_DENTRY_SET || state->mknod.depth == 0)
         goto out;
     state->mknod.depth--;
-    if (state->mknod.depth > 0 || ret != 0)
+    if (state->mknod.depth > 0)
         goto out;
+    // do_mknodat retries once after ESTALE, with a new lookup that
+    // mnt_want_write__enter() takes the mount of. Any other failure, or a
+    // second ESTALE, ends the mknod: delete the state, which a missed
+    // kretprobe of do_mknodat would leave for a later vfs_create.
+    if (ret != 0) {
+        if (ret == -116 /* ESTALE */ && !state->mknod.estale)
+            state->mknod.estale = 1;
+        else
+            ebpf_events_state__del(EBPF_EVENTS_STATE_MKNOD);
+        goto out;
+    }
 
     // In a mknod the dentry is always on the mount's filesystem: a mismatch
     // is a state left behind, see do_mknodat__exit(). A leftover mount of the
