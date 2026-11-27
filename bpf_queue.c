@@ -1221,51 +1221,61 @@ enum mknod_hook {
 	MKNOD_HOOK_SYSCALL
 };
 
+/* The 32-bit wrappers of the mknod syscalls on x86_64, MKNOD_COMPAT_* */
+#define MKNOD_COMPAT_MKNODAT	(1 << 0)
+#define MKNOD_COMPAT_MKNOD	(1 << 1)
+
+static const char *const mknod_syms[] = {
+	"do_mknodat", "filename_mknodat",
+	"__ia32_sys_mknodat", "__ia32_sys_mknod"
+};
+
+/* kallsyms types of mknod_syms[], read once per queue open */
+struct mknod_kallsyms {
+	int	ok;
+	char	types[nitems(mknod_syms)];
+};
+
 /*
  * Where mknod sets its state: do_mknodat, renamed filename_mknodat in 7.0.
  * From 5.11 to 5.14 do_mknodat is static and the compiler may inline it
  * whole, in part (do_mknodat.part.0 on Fedora 33) or into one of its two
  * callers only, so a probe there would miss mknod(2) or mknodat(2). BTF can't
  * tell, its functions are all static. Probe it only if kallsyms has it once as
- * a global text symbol (T), else use kprobes on the syscalls. T rules out the
- * static function of 5.11-5.14; a global function can still be inlined into
- * a caller in its own file, as for the other hooks. kallsyms is read once per
- * process. QUARK_BPF_MKNOD_SYSCALL forces the syscalls. vfs_create is exported.
+ * a global text symbol (T), else, and when kallsyms can't be read, use kprobes
+ * on the syscalls. T rules out the static function of 5.11-5.14; a global
+ * function can still be inlined into a caller in its own file, as for the
+ * other hooks. The syscall kprobes attach to the native wrappers, 32-bit tasks
+ * on x86_64 enter through __ia32_sys_mknodat and __ia32_sys_mknod, probed too
+ * (*compat), by kallsyms or else BTF. QUARK_BPF_MKNOD_SYSCALL, or
+ * force_syscall, selects the syscalls. vfs_create is exported.
  */
 static enum mknod_hook
-mknod_hook(struct btf *btf)
+mknod_hook(struct btf *btf, const struct mknod_kallsyms *ks, int force_syscall,
+    int *compat)
 {
-	const char *const	names[] = { "do_mknodat", "filename_mknodat" };
-	static char		kallsyms_cache[nitems(names)];
-	static int		kallsyms_done;
-	char			types[nitems(names)];
-	enum mknod_hook		hooks[nitems(names)] = {
+	enum mknod_hook		hooks[] = {
 		MKNOD_HOOK_DO_MKNODAT, MKNOD_HOOK_FILENAME_MKNODAT
 	};
-	int			in_btf[nitems(names)], any = 0;
 	size_t			i;
 
+	*compat = 0;
 	if (btf_number_of_params(btf, "vfs_create") == -1)
 		return (MKNOD_HOOK_NONE);
-	if (getenv("QUARK_BPF_MKNOD_SYSCALL") != NULL)
+#ifdef __x86_64__
+	if (ks->ok ? ks->types[2] == 'T' :
+	    btf_number_of_params(btf, mknod_syms[2]) != -1)
+		*compat |= MKNOD_COMPAT_MKNODAT;
+	if (ks->ok ? ks->types[3] == 'T' :
+	    btf_number_of_params(btf, mknod_syms[3]) != -1)
+		*compat |= MKNOD_COMPAT_MKNOD;
+#endif
+	if (force_syscall || !ks->ok ||
+	    getenv("QUARK_BPF_MKNOD_SYSCALL") != NULL)
 		return (MKNOD_HOOK_SYSCALL);
-	for (i = 0; i < nitems(names); i++)
-		any |= in_btf[i] = btf_number_of_params(btf, names[i]) != -1;
-	if (!any)
-		return (MKNOD_HOOK_SYSCALL);
-	/* The kernel doesn't change, read kallsyms once per process */
-	if (!kallsyms_done) {
-		if (kallsyms_types(names, kallsyms_cache, nitems(names),
-		    "mknodat") == -1) {
-			qdebugx("no kallsyms, trusting BTF for mknod");
-			for (i = 0; i < nitems(names); i++)
-				kallsyms_cache[i] = 'T';
-		}
-		kallsyms_done = 1;
-	}
-	memcpy(types, kallsyms_cache, sizeof(types));
-	for (i = 0; i < nitems(names); i++) {
-		if (in_btf[i] && types[i] == 'T')
+	for (i = 0; i < nitems(hooks); i++) {
+		if (btf_number_of_params(btf, mknod_syms[i]) != -1 &&
+		    ks->types[i] == 'T')
 			return (hooks[i]);
 	}
 
@@ -1273,7 +1283,8 @@ mknod_hook(struct btf *btf)
 }
 
 static void
-mknod_hook_autoload(struct bpf_probes *p, enum mknod_hook hook, int use_fentry)
+mknod_hook_autoload(struct bpf_probes *p, enum mknod_hook hook, int compat,
+    int use_fentry)
 {
 	static const char *const hook_names[] = {
 		"none", "do_mknodat", "filename_mknodat", "syscall kprobes"
@@ -1309,6 +1320,14 @@ mknod_hook_autoload(struct bpf_probes *p, enum mknod_hook hook, int use_fentry)
 		bpf_program__set_autoload(p->progs.ksyscall__mknod, 1);
 		bpf_program__set_autoload(p->progs.kretsyscall__mknod, 1);
 #endif
+		if (compat & MKNOD_COMPAT_MKNODAT) {
+			bpf_program__set_autoload(p->progs.kprobe__ia32_sys_mknodat, 1);
+			bpf_program__set_autoload(p->progs.kretprobe__ia32_sys_mknodat, 1);
+		}
+		if (compat & MKNOD_COMPAT_MKNOD) {
+			bpf_program__set_autoload(p->progs.kprobe__ia32_sys_mknod, 1);
+			bpf_program__set_autoload(p->progs.kretprobe__ia32_sys_mknod, 1);
+		}
 		break;
 	}
 	if (use_fentry) {
@@ -1446,7 +1465,8 @@ bpf_maps_freeze(struct bpf_probes *p)
 }
 
 static int
-bpf_queue_open1(struct quark_queue *qq, int use_fentry)
+bpf_queue_open1(struct quark_queue *qq, int use_fentry, int mknod_syscall,
+    const struct mknod_kallsyms *ks, enum mknod_hook *mknod_used)
 {
 	int				 harden;
 	struct bpf_queue		*bqq;
@@ -1565,7 +1585,9 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 		    (btf_number_of_params(btf, "do_renameat2") == -1);
 		int linkat_renamed =
 		    (btf_number_of_params(btf, "do_linkat") == -1);
-		enum mknod_hook mknod = mknod_hook(btf);
+		int mknod_compat;
+		enum mknod_hook mknod = mknod_hook(btf, ks, mknod_syscall,
+		    &mknod_compat);
 
 		if (use_fentry) {
 			if (renameat2_renamed) {
@@ -1763,7 +1785,8 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 				goto fail;
 		}
 		/* vfs_create(), dir, mnt_userns or idmap came before the dentry */
-		mknod_hook_autoload(p, mknod, use_fentry);
+		mknod_hook_autoload(p, mknod, mknod_compat, use_fentry);
+		*mknod_used = mknod;
 		if (mknod != MKNOD_HOOK_NONE) {
 			if (relo_ret(btf, &p->rodata->ret__vfs_create__,
 			    "vfs_create") == -1)
@@ -2057,6 +2080,9 @@ fail:
 int
 bpf_queue_open(struct quark_queue *qq)
 {
+	struct mknod_kallsyms	ks;
+	enum mknod_hook		mknod = MKNOD_HOOK_NONE;
+
 	if ((qq->flags & QQ_EBPF) == 0)
 		return (errno = ENOTSUP, -1);
 
@@ -2065,17 +2091,33 @@ bpf_queue_open(struct quark_queue *qq)
 	 * Tests use it to exercise the kprobe fallback on kernels where fentry
 	 * works.
 	 */
-	if (getenv("QUARK_BPF_KPROBE") != NULL) {
+	/* Once for all the attempts, a static cache would race between queues */
+	ks.ok = 0;
+	if ((qq->flags & QQ_FILE) && kallsyms_types(mknod_syms, ks.types,
+	    nitems(mknod_syms), "mknod") == 0)
+		ks.ok = 1;
+	else if (qq->flags & QQ_FILE)
+		qdebugx("no kallsyms, using the mknod syscalls");
+
+	if (getenv("QUARK_BPF_KPROBE") != NULL)
 		qdebugx("QUARK_BPF_KPROBE is set, not trying fentry");
-		return (bpf_queue_open1(qq, 0));
-	}
-
-	if (bpf_queue_open1(qq, 1) == -1) {
+	else if (bpf_queue_open1(qq, 1, 0, &ks, &mknod) == 0)
+		return (0);
+	else
 		qwarn("bpf_queue_open failed with fentry, trying kprobe");
-		return (bpf_queue_open1(qq, 0));
-	}
+	mknod = MKNOD_HOOK_NONE;
+	if (bpf_queue_open1(qq, 0, 0, &ks, &mknod) == 0)
+		return (0);
+	/*
+	 * A probe on do_mknodat or filename_mknodat can still fail to attach:
+	 * try the syscall kprobes before failing the queue.
+	 */
+	if (mknod != MKNOD_HOOK_DO_MKNODAT &&
+	    mknod != MKNOD_HOOK_FILENAME_MKNODAT)
+		return (-1);
+	qwarn("bpf_queue_open failed with kprobe, trying the mknod syscalls");
 
-	return (0);
+	return (bpf_queue_open1(qq, 0, 1, &ks, &mknod));
 }
 
 static int

@@ -302,8 +302,13 @@
       <a class="Lk" href="https://man7.org/linux/man-pages/man2/mknod.2.html">mknod(2)</a>
       of a regular file through <code class="Fn">do_mknodat</code>() or
       <code class="Fn">filename_mknodat</code>(), and through kprobes on the
-      mknod and mknodat syscalls where neither can be probed. The syscall
-      kprobes don't see io_uring and 32-bit compat calls. If set, it uses the
+      mknod and mknodat syscalls where neither can be probed or
+      <span class="Pa">/proc/kallsyms</span> can't be read. If the queue fails
+      to open with kprobes on the function, it tries once more with the syscall
+      kprobes. The syscall kprobes don't see io_uring. On x86_64 they see 32-bit
+      calls through the <code class="Fn">__ia32_sys_mknodat</code>() and
+      <code class="Fn">__ia32_sys_mknod</code>() wrappers, if
+      <span class="Pa">/proc/kallsyms</span> has them. If set, it uses the
       syscall kprobes. Use it to test them on kernels where the function can be
       probed.</dd>
 </dl>

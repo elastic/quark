@@ -2798,6 +2798,68 @@ mknod_path(char *buf, size_t len, const char *dir, const char *name)
  * mknod gives nothing, leaves no probe state and does not hide a later
  * unlink(2) or rename(2).
  */
+#ifdef __x86_64__
+/*
+ * 1 if the kernel takes 32-bit syscalls. Without them, CONFIG_IA32_EMULATION
+ * off or ia32_emulation=0, int $0x80 kills the task: try it in a child.
+ */
+static int
+ia32_syscalls(void)
+{
+	pid_t	pid;
+	int	status;
+
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		long	r = 20;		/* __NR_getpid of i386 */
+
+		__asm__ volatile ("int $0x80"
+		    : "+a" (r)
+		    :
+		    : "memory", "cc", "r8", "r9", "r10", "r11");
+		_exit(r > 0 ? 0 : 1);
+	}
+	if (waitpid(pid, &status, 0) == -1)
+		err(1, "waitpid");
+
+	return (WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/*
+ * mknod(2) as a 32-bit task makes it, through int $0x80 and the ia32 syscall
+ * table, which takes 32-bit pointers: the path goes in a page below 4GB.
+ * Only call it if ia32_syscalls() says the kernel takes them.
+ */
+static int
+mknod_ia32(const char *path, mode_t mode)
+{
+	char	*buf;
+	long	 r;
+
+	if (strlen(path) >= 4096)
+		errx(1, "path too long");
+	buf = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+	if (buf == MAP_FAILED)
+		err(1, "mmap");
+	strlcpy(buf, path, 4096);
+	r = 14;			/* __NR_mknod of i386 */
+	__asm__ volatile ("int $0x80"
+	    : "+a" (r)
+	    : "b" (buf), "c" (mode), "d" (0)
+	    : "memory", "cc", "r8", "r9", "r10", "r11");
+	if (munmap(buf, 4096) == -1)
+		err(1, "munmap");
+	if (r < 0) {
+		errno = -r;
+		return (-1);
+	}
+
+	return (0);
+}
+#endif	/* __x86_64__ */
+
 static void
 file_mknod_run(struct quark_queue_attr *qa)
 {
@@ -2809,6 +2871,10 @@ file_mknod_run(struct quark_queue_attr *qa)
 	char				 notype[sizeof(dir) + 8];
 	char				 fifo[sizeof(dir) + 8];
 	char				 moved[sizeof(dir) + 8];
+#ifdef __x86_64__
+	char				 ia32[sizeof(dir) + 8];
+	int				 has_ia32;
+#endif
 	mode_t				 omask;
 	int				 dfd, fd;
 
@@ -2817,6 +2883,11 @@ file_mknod_run(struct quark_queue_attr *qa)
 	omask = umask(022);
 	if (mkdtemp(dir) == NULL)
 		err(1, "mkdtemp");
+#ifdef __x86_64__
+	mknod_path(ia32, sizeof(ia32), dir, "ia32");
+	/* Before the queue, the child is not a file event */
+	has_ia32 = ia32_syscalls();
+#endif
 	mknod_path(reg, sizeof(reg), dir, "reg");
 	mknod_path(notype, sizeof(notype), dir, "notype");
 	mknod_path(fifo, sizeof(fifo), dir, "fifo");
@@ -2850,6 +2921,23 @@ file_mknod_run(struct quark_queue_attr *qa)
 	assert_no_bpf_state(&qq, "mknodat");
 	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_CREATE, 0, notype);
 	assert(qf->mode == st.st_mode);
+
+#ifdef __x86_64__
+	/* A 32-bit task, the syscall kprobes need the ia32 wrapper */
+	if (!has_ia32)
+		warnx("no 32-bit syscalls, skipping the ia32 mknod");
+	else {
+		if (mknod_ia32(ia32, S_IFREG | 0644) == -1)
+			err(1, "mknod ia32 %s", ia32);
+		if (stat(ia32, &st) == -1)
+			err(1, "stat");
+		assert_no_bpf_state(&qq, "mknod ia32");
+		drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_CREATE, 0, ia32);
+		if (unlink(ia32) == -1)
+			err(1, "unlink");
+		drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, ia32);
+	}
+#endif
 
 	/*
 	 * On 4.18 mknod(2) raises fsnotify(FS_CREATE), which the create probe

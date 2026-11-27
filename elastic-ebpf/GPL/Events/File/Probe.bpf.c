@@ -214,8 +214,13 @@ static int mnt_want_write__enter(struct vfsmount *mnt)
 
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD);
     if (state) {
-        // Same as above, overlayfs calls it again for the upper layer.
-        if (state->mknod.step != MKNOD_STATE_INIT)
+        // Taken at the first call, and again for a retry of do_mknodat after
+        // a failed vfs_create (ESTALE), which looks the name up again, maybe
+        // on another mount. Not inside vfs_create, where overlayfs calls it,
+        // nor in a state left behind before vfs_create, see
+        // do_mknodat__exit(): a later mount would pass its check.
+        if (!(state->mknod.step == MKNOD_STATE_INIT ||
+              (state->mknod.step == MKNOD_STATE_DENTRY_SET && state->mknod.depth == 0)))
             goto out;
         state->mknod.mnt  = mnt;
         state->mknod.step = MKNOD_STATE_MOUNT_SET;
@@ -2101,7 +2106,8 @@ int BPF_KPROBE(kprobe__filename_mknodat)
 // are kprobes on the syscall wrappers, not the syscall tracepoints: kernels
 // with "tracing: perf: Fix stale head for perf syscall tracing" (Ubuntu 7.0)
 // drop most sys_enter events of calls with a user pointer, see
-// ksyscall__memfd_create(). Compat (32-bit) calls are not seen.
+// ksyscall__memfd_create(). Compat (32-bit) calls go through the __ia32_sys_
+// wrappers below.
 SEC("ksyscall/mknodat")
 int BPF_KSYSCALL(ksyscall__mknodat)
 {
@@ -2206,6 +2212,57 @@ int BPF_KRETPROBE(kretsyscall__mknodat)
 
 SEC("kretsyscall/mknod")
 int BPF_KRETPROBE(kretsyscall__mknod)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__exit();
+    preempt_enable();
+
+    return r;
+}
+
+// 32-bit tasks on x86_64 enter through these wrappers, the ksyscall programs
+// above only attach to the native ones. Loaded with them, when kallsyms has
+// the wrappers.
+SEC("kprobe/__ia32_sys_mknodat")
+int BPF_KPROBE(kprobe__ia32_sys_mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__enter();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kretprobe/__ia32_sys_mknodat")
+int BPF_KRETPROBE(kretprobe__ia32_sys_mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__exit();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kprobe/__ia32_sys_mknod")
+int BPF_KPROBE(kprobe__ia32_sys_mknod)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__enter();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kretprobe/__ia32_sys_mknod")
+int BPF_KRETPROBE(kretprobe__ia32_sys_mknod)
 {
     int r;
 

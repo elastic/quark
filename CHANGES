@@ -430,4 +430,7 @@ Changes from 0.11 to 0.12
   o The EBPF backend now reports mknod(2) and mknodat(2) of a regular
     file, also one made with no file type, as QUARK_FILE_OP_CREATE.
     These files are never opened, so they gave no event. A FIFO, a
-    device or a socket still gives none.
+    device or a socket still gives none. Where do_mknodat can be inlined,
+    where /proc/kallsyms can't be read, or when its probe fails to
+    attach, kprobes on the mknod syscalls set the state, also on the
+    32-bit wrappers of x86_64.

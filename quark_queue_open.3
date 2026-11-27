@@ -369,8 +369,19 @@ of a regular file through
 or
 .Fn filename_mknodat ,
 and through kprobes on the mknod and mknodat syscalls where neither can be
-probed.
-The syscall kprobes don't see io_uring and 32-bit compat calls.
+probed or
+.Pa /proc/kallsyms
+can't be read.
+If the queue fails to open with kprobes on the function, it tries once
+more with the syscall kprobes.
+The syscall kprobes don't see io_uring.
+On x86_64 they see 32-bit calls through the
+.Fn __ia32_sys_mknodat
+and
+.Fn __ia32_sys_mknod
+wrappers, if
+.Pa /proc/kallsyms
+has them.
 If set, it uses the syscall kprobes.
 Use it to test them on kernels where the function can be probed.
 .El
