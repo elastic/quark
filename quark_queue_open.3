@@ -361,6 +361,18 @@ The EBPF backend attaches to kernel functions with fentry, and uses kprobes
 if fentry fails.
 If set, the EBPF backend attaches with kprobes and does not try fentry.
 Use it to test the kprobe fallback on kernels where fentry works.
+.It Ev QUARK_BPF_MKNOD_SYSCALL
+The EBPF backend sees a
+.Lk https://man7.org/linux/man-pages/man2/mknod.2.html mknod(2)
+of a regular file through
+.Fn do_mknodat
+or
+.Fn filename_mknodat ,
+and through kprobes on the mknod and mknodat syscalls where neither can be
+probed.
+The syscall kprobes don't see io_uring and 32-bit compat calls.
+If set, it uses the syscall kprobes.
+Use it to test them on kernels where the function can be probed.
 .El
 .Sh SEE ALSO
 .Xr quark_event_dump 3 ,

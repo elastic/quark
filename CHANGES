@@ -427,3 +427,7 @@ Changes from 0.11 to 0.12
     probes run on every setattr, a state lookup when no chmod runs.
     quark_queue_open(3) documents it, quark_event_dump(3) prints it, and
     the Go File got OldMode. ECS has no field for it.
+  o The EBPF backend now reports mknod(2) and mknodat(2) of a regular
+    file, also one made with no file type, as QUARK_FILE_OP_CREATE.
+    These files are never opened, so they gave no event. A FIFO, a
+    device or a socket still gives none.

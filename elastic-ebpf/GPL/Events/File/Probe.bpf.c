@@ -31,6 +31,9 @@ DECL_FUNC_ARG_EXISTS(vfs_rename, rd);
 DECL_FUNC_ARG(vfs_link, old_dentry);
 DECL_FUNC_ARG(vfs_link, new_dentry);
 DECL_FUNC_RET(vfs_link);
+/* vfs_create */
+DECL_FUNC_ARG(vfs_create, dentry);
+DECL_FUNC_RET(vfs_create);
 /* do_truncate */
 DECL_FUNC_ARG(do_truncate, filp);
 DECL_FUNC_RET(do_truncate);
@@ -206,6 +209,16 @@ static int mnt_want_write__enter(struct vfsmount *mnt)
             goto out;
         state->link.mnt  = mnt;
         state->link.step = LINK_STATE_MOUNT_SET;
+        goto out;
+    }
+
+    state = ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD);
+    if (state) {
+        // Same as above, overlayfs calls it again for the upper layer.
+        if (state->mknod.step != MKNOD_STATE_INIT)
+            goto out;
+        state->mknod.mnt  = mnt;
+        state->mknod.step = MKNOD_STATE_MOUNT_SET;
         goto out;
     }
 
@@ -2015,4 +2028,342 @@ int BPF_KRETPROBE(kretprobe__chown_common, int ret)
 out:
     preempt_enable();
     return 0;
+}
+
+/*
+ * mknod(2) of a regular file, or with no file type, calls vfs_create() and
+ * never opens the file, so the open probe does not see the create. The state
+ * machine is the one of unlink: do_mknodat (filename_mknodat on 7.0) sets the
+ * state, mnt_want_write stores the mount and vfs_create the dentry. A FIFO, a
+ * device or a socket goes through vfs_mknod() and gives no event.
+ */
+static int do_mknodat__enter()
+{
+    struct ebpf_events_state state = {};
+    state.mknod.step               = MKNOD_STATE_INIT;
+
+    if (ebpf_events_is_trusted_pid())
+        return 0;
+    ebpf_events_state__set(EBPF_EVENTS_STATE_MKNOD, &state);
+    return 0;
+}
+
+SEC("fentry/do_mknodat")
+int BPF_PROG(fentry__do_mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__enter();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kprobe/do_mknodat")
+int BPF_KPROBE(kprobe__do_mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__enter();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("fentry/filename_mknodat")
+int BPF_PROG(fentry__filename_mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__enter();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kprobe/filename_mknodat")
+int BPF_KPROBE(kprobe__filename_mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__enter();
+    preempt_enable();
+
+    return r;
+}
+
+// Fallback where do_mknodat can't be probed, static and maybe inlined on 5.11
+// to 5.14 (io_uring mknodat came in 5.15, with a global do_mknodat). These
+// are kprobes on the syscall wrappers, not the syscall tracepoints: kernels
+// with "tracing: perf: Fix stale head for perf syscall tracing" (Ubuntu 7.0)
+// drop most sys_enter events of calls with a user pointer, see
+// ksyscall__memfd_create(). Compat (32-bit) calls are not seen.
+SEC("ksyscall/mknodat")
+int BPF_KSYSCALL(ksyscall__mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__enter();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("ksyscall/mknod")
+int BPF_KSYSCALL(ksyscall__mknod)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__enter();
+    preempt_enable();
+
+    return r;
+}
+
+/*
+ * Same as do_linkat__exit(), see comment there. mknod(2) raises
+ * fsnotify(FS_CREATE) too, for every file type. There is no scratch entry,
+ * the path is resolved into the event.
+ *
+ * Known gap: a missed kretprobe here leaves the MKNOD state behind, and a
+ * later mnt_want_write and vfs_create of this thread outside do_mknodat (an
+ * overlayfs or ecryptfs create, on its lower filesystem) would pair the wrong
+ * mount with the dentry. vfs_create__exit() drops most of these, those whose
+ * dentry is not on the mount's filesystem.
+ */
+static int do_mknodat__exit()
+{
+    ebpf_events_state__del(EBPF_EVENTS_STATE_MKNOD);
+    ebpf_events_state__del(EBPF_EVENTS_STATE_FS_CREATE);
+    return 0;
+}
+
+SEC("fexit/do_mknodat")
+int BPF_PROG(fexit__do_mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__exit();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kretprobe/do_mknodat")
+int BPF_KRETPROBE(kretprobe__do_mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__exit();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("fexit/filename_mknodat")
+int BPF_PROG(fexit__filename_mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__exit();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kretprobe/filename_mknodat")
+int BPF_KRETPROBE(kretprobe__filename_mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__exit();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kretsyscall/mknodat")
+int BPF_KRETPROBE(kretsyscall__mknodat)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__exit();
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kretsyscall/mknod")
+int BPF_KRETPROBE(kretsyscall__mknod)
+{
+    int r;
+
+    preempt_disable();
+    r = do_mknodat__exit();
+    preempt_enable();
+
+    return r;
+}
+
+// A vfs_create() without the state is not a mknod: overlayfs calls it for an
+// open(O_CREAT), which the open probe reports.
+static int vfs_create__enter(struct dentry *de)
+{
+    struct ebpf_events_state *state = ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD);
+    if (!state || state->mknod.step == MKNOD_STATE_INIT)
+        goto out;
+
+    // The outer call, or a retry of do_mknodat after a failed one (stale NFS
+    // handle). overlayfs calls vfs_create() again inside the first, for the
+    // file in the upper layer: only count it.
+    if (state->mknod.depth == 0) {
+        state->mknod.de   = de;
+        state->mknod.step = MKNOD_STATE_DENTRY_SET;
+    }
+    state->mknod.depth++;
+
+out:
+    return 0;
+}
+
+SEC("fentry/vfs_create")
+int BPF_PROG(fentry__vfs_create)
+{
+    struct dentry *de;
+    int r;
+
+    preempt_disable();
+    de = FUNC_ARG_READ(___type(de), vfs_create, dentry);
+    r  = vfs_create__enter(de);
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kprobe/vfs_create")
+int BPF_KPROBE(kprobe__vfs_create)
+{
+    struct dentry *de;
+    int r;
+
+    preempt_disable();
+    r = 0;
+    if (FUNC_ARG_READ_PTREGS(de, vfs_create, dentry)) {
+        bpf_printk("kprobe__vfs_create: error reading dentry\n");
+        goto out;
+    }
+
+    r = vfs_create__enter(de);
+out:
+    preempt_enable();
+    return r;
+}
+
+// The CREATE is sent when the outer vfs_create() returns 0, the dentry then has
+// the new inode. The state stays after a failure, for a retry, and
+// do_mknodat__exit() deletes it in the end.
+static int vfs_create__exit(int ret)
+{
+    struct ebpf_events_state *state = ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD);
+    if (!state || state->mknod.step != MKNOD_STATE_DENTRY_SET || state->mknod.depth == 0)
+        goto out;
+    state->mknod.depth--;
+    if (state->mknod.depth > 0 || ret != 0)
+        goto out;
+
+    // In a mknod the dentry is always on the mount's filesystem: a mismatch
+    // is a state left behind, see do_mknodat__exit(). A leftover mount of the
+    // same filesystem still passes.
+    struct dentry *de    = state->mknod.de;
+    struct vfsmount *mnt = state->mknod.mnt;
+    if (BPF_CORE_READ(de, d_sb) != BPF_CORE_READ(mnt, mnt_sb)) {
+        ebpf_events_state__del(EBPF_EVENTS_STATE_MKNOD);
+        goto out;
+    }
+
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+
+    struct ebpf_file_create_event *event = get_event_buffer();
+    if (!event) {
+        bpf_printk("vfs_create__exit: failed to reserve event\n");
+        goto out;
+    }
+
+    event->hdr.type = EBPF_EVENT_FILE_CREATE;
+    event->hdr.ts   = bpf_ktime_get_boot_ns();
+    ebpf_pid_info__fill(&event->pids, task);
+    ebpf_cred_info__fill(&event->creds, task);
+
+    struct path p;
+    p.dentry = de;
+    p.mnt    = mnt;
+    struct ebpf_namespace_info ns;
+    ebpf_ns__fill(&ns, task);
+    event->mntns = ns.mnt_inonum;
+    bpf_get_current_comm(event->comm, TASK_COMM_LEN);
+    ebpf_file_info__fill(&event->finfo, p.dentry);
+
+    // Variable length fields
+    ebpf_vl_fields__init(&event->vl_fields);
+    struct ebpf_varlen_field *field;
+    long size;
+
+    // path, a single resolver call in this program, as in vfs_unlink__exit()
+    field = ebpf_vl_field__add(&event->vl_fields, EBPF_VL_FIELD_PATH);
+    size  = ebpf_resolve_path_to_string(field->data, &p, task);
+    ebpf_vl_field__set_size(&event->vl_fields, field, size);
+
+    // symlink_target_path
+    field      = ebpf_vl_field__add(&event->vl_fields, EBPF_VL_FIELD_SYMLINK_TARGET_PATH);
+    char *link = BPF_CORE_READ(p.dentry, d_inode, i_link);
+    size       = read_kernel_str_or_empty_str(field->data, PATH_MAX, link);
+    ebpf_vl_field__set_size(&event->vl_fields, field, size);
+
+    // pids ss cgroup path
+    field = ebpf_vl_field__add(&event->vl_fields, EBPF_VL_FIELD_PIDS_SS_CGROUP_PATH);
+    size  = ebpf_resolve_pids_ss_cgroup_path_to_string(field->data, task);
+    ebpf_vl_field__set_size(&event->vl_fields, field, size);
+
+    ebpf_ringbuf_write(&ringbuf, event, EVENT_SIZE(event), 0);
+
+    ebpf_events_state__del(EBPF_EVENTS_STATE_MKNOD);
+
+out:
+    return 0;
+}
+
+SEC("fexit/vfs_create")
+int BPF_PROG(fexit__vfs_create)
+{
+    int ret, r;
+
+    preempt_disable();
+    ret = FUNC_RET_READ(___type(ret), vfs_create);
+    r   = vfs_create__exit(ret);
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kretprobe/vfs_create")
+int BPF_KRETPROBE(kretprobe__vfs_create, int ret)
+{
+    int r;
+
+    preempt_disable();
+    r = vfs_create__exit(ret);
+    preempt_enable();
+
+    return r;
 }

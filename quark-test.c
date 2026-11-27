@@ -2785,6 +2785,139 @@ t_file_tmpfile_link(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+static void
+mknod_path(char *buf, size_t len, const char *dir, const char *name)
+{
+	if (snprintf(buf, len, "%s/%s", dir, name) >= (int)len)
+		errx(1, "snprintf");
+}
+
+/*
+ * mknod(2) of a regular file, with S_IFREG or with no file type, gives a
+ * CREATE, though the file is never opened. A FIFO gives nothing. A failed
+ * mknod gives nothing, leaves no probe state and does not hide a later
+ * unlink(2) or rename(2).
+ */
+static void
+file_mknod_run(struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_file		*qf;
+	struct stat			 st, fst;
+	char				 dir[] = "/tmp/quark-test-dir.XXXXXX";
+	char				 reg[sizeof(dir) + 8];
+	char				 notype[sizeof(dir) + 8];
+	char				 fifo[sizeof(dir) + 8];
+	char				 moved[sizeof(dir) + 8];
+	mode_t				 omask;
+	int				 dfd, fd;
+
+	qa->flags |= QQ_FILE | QQ_MIN_AGG;
+
+	omask = umask(022);
+	if (mkdtemp(dir) == NULL)
+		err(1, "mkdtemp");
+	mknod_path(reg, sizeof(reg), dir, "reg");
+	mknod_path(notype, sizeof(notype), dir, "notype");
+	mknod_path(fifo, sizeof(fifo), dir, "fifo");
+	mknod_path(moved, sizeof(moved), dir, "moved");
+	if ((dfd = open(dir, O_RDONLY | O_DIRECTORY)) == -1)
+		err(1, "open %s", dir);
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	/* The mknod(2) syscall, libc's mknod() may call mknodat(2) */
+#ifdef SYS_mknod
+	if (syscall(SYS_mknod, reg, S_IFREG | 0755, 0) == -1)
+#else
+	if (mknod(reg, S_IFREG | 0755, 0) == -1)
+#endif
+		err(1, "mknod %s", reg);
+	if (stat(reg, &st) == -1)
+		err(1, "stat");
+	assert(st.st_mode == (S_IFREG | 0755));
+	assert_no_bpf_state(&qq, "mknod");
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_CREATE, 0, reg);
+	assert(qf->mode == st.st_mode);
+
+	/* No file type is a regular file too */
+	if (mknodat(dfd, "notype", 0644, 0) == -1)
+		err(1, "mknodat %s", notype);
+	if (fstatat(dfd, "notype", &st, 0) == -1)
+		err(1, "fstatat");
+	assert(st.st_mode == (S_IFREG | 0644));
+	assert_no_bpf_state(&qq, "mknodat");
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_CREATE, 0, notype);
+	assert(qf->mode == st.st_mode);
+
+	/*
+	 * On 4.18 mknod(2) raises fsnotify(FS_CREATE), which the create probe
+	 * keys off: a read only open must not turn into a create.
+	 */
+	if ((fd = open(notype, O_RDONLY)) == -1)
+		err(1, "open");
+	close(fd);
+
+	/* A FIFO goes through vfs_mknod() */
+	if (mknod(fifo, S_IFIFO | 0644, 0) == -1)
+		err(1, "mknod %s", fifo);
+	if (stat(fifo, &fst) == -1)
+		err(1, "stat");
+	assert_no_bpf_state(&qq, "mknod fifo");
+
+	/* EEXIST, before vfs_create() */
+	if (mknod(reg, S_IFREG | 0644, 0) != -1 || errno != EEXIST)
+		err(1, "mknod %s", reg);
+	assert_no_bpf_state(&qq, "failed mknod");
+
+	/* Nothing from the FIFO and the failed mknod, and they hide nothing */
+	if (stat(reg, &st) == -1)
+		err(1, "stat");
+	if (rename(reg, moved) == -1)
+		err(1, "rename");
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MOVE, 0, moved);
+	assert(qf->old_path != NULL && !strcmp(qf->old_path, reg));
+	if (unlink(moved) == -1)
+		err(1, "unlink");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, moved);
+	if (unlink(fifo) == -1)
+		err(1, "unlink");
+	drain_file_event(&qq, fst.st_ino, QUARK_FILE_OP_REMOVE, 0, fifo);
+
+	quark_queue_close(&qq);
+
+	if (unlink(notype) == -1)
+		err(1, "unlink");
+	close(dfd);
+	if (rmdir(dir) == -1)
+		err(1, "rmdir");
+	umask(omask);
+}
+
+/*
+ * Run it with the mknod hook of this kernel, then with the syscall kprobes
+ * that replace it where do_mknodat can't be probed, unless
+ * QUARK_BPF_MKNOD_SYSCALL already selects them.
+ */
+static int
+t_file_mknod(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue_attr	tqa;
+
+	tqa = *qa;
+	file_mknod_run(qa);
+	if (getenv("QUARK_BPF_MKNOD_SYSCALL") == NULL) {
+		if (setenv("QUARK_BPF_MKNOD_SYSCALL", "1", 1) == -1)
+			err(1, "setenv");
+		file_mknod_run(&tqa);
+		if (unsetenv("QUARK_BPF_MKNOD_SYSCALL") == -1)
+			err(1, "unsetenv");
+	}
+
+	return (0);
+}
+
 static void test_fs_tmpfs(struct test_fs *);
 
 /*
@@ -2917,6 +3050,57 @@ t_file_link_overlay(const struct test *t, struct quark_queue_attr *qa)
 
 	quark_queue_close(&qq);
 	test_overlay_close(&ov);
+
+	return (0);
+}
+
+/*
+ * overlayfs calls vfs_create() again inside the first one, for the file in
+ * the upper layer. A mknod(2) gives one CREATE with the path in the overlay
+ * mount, and an open(O_CREAT), which also calls vfs_create() on overlayfs,
+ * gives one CREATE, from the open probe. A second CREATE of either would show
+ * before the next expected event.
+ */
+static int
+t_file_mknod_overlay(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct test_overlay		 ov;
+	struct stat			 st;
+	char				 reg[sizeof(ov.merged) + 8];
+	char				 opened[sizeof(ov.merged) + 8];
+	mode_t				 omask;
+	int				 fd;
+
+	qa->flags |= QQ_FILE | QQ_MIN_AGG;
+
+	if (test_overlay_open(&ov, t) == -1)
+		return (0);
+	mknod_path(reg, sizeof(reg), ov.merged, "reg");
+	mknod_path(opened, sizeof(opened), ov.merged, "opened");
+	omask = umask(022);
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	if (mknod(reg, S_IFREG | 0755, 0) == -1)
+		err(1, "mknod %s", reg);
+	if (stat(reg, &st) == -1)
+		err(1, "stat");
+	assert_no_bpf_state(&qq, "overlay mknod");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_CREATE, 0, reg);
+
+	if ((fd = open(opened, O_CREAT | O_WRONLY | O_EXCL, 0644)) == -1)
+		err(1, "open %s", opened);
+	if (fstat(fd, &st) == -1)
+		err(1, "fstat");
+	close(fd);
+	assert_no_bpf_state(&qq, "overlay open");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_CREATE, 0, opened);
+	test_overlay_sentinel(&qq, &ov);
+
+	quark_queue_close(&qq);
+	test_overlay_close(&ov);
+	umask(omask);
 
 	return (0);
 }
@@ -6338,6 +6522,28 @@ run_bpf_state_map(struct quark_queue_attr *qa)
 		err(1, "unlink");
 	assert_no_bpf_state(&qq, "unlink");
 	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, newpath);
+
+	/* MKNOD: succeeded, failed (EEXIST) and a FIFO (no vfs_create) */
+	if (mknod(path, S_IFREG | 0600, 0) == -1)
+		err(1, "mknod");
+	assert_no_bpf_state(&qq, "mknod");
+	if (stat(path, &st) == -1)
+		err(1, "stat");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_CREATE, 0, path);
+	if (mknod(path, S_IFREG | 0600, 0) != -1 || errno != EEXIST)
+		err(1, "mknod %s", path);
+	assert_no_bpf_state(&qq, "failed mknod");
+	if (unlink(path) == -1)
+		err(1, "unlink");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, path);
+	if (mknod(path, S_IFIFO | 0600, 0) == -1)
+		err(1, "mknod fifo");
+	assert_no_bpf_state(&qq, "mknod fifo");
+	if (stat(path, &st) == -1)
+		err(1, "stat");
+	if (unlink(path) == -1)
+		err(1, "unlink");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, path);
 
 	/* TCP_V4_CONNECT */
 	state_map_tcp_connect(&qq, AF_INET, "tcp_v4_connect");
@@ -10389,6 +10595,8 @@ struct test all_tests[] = {
 	T_EBPF(t_file_link),
 	T_EBPF(t_file_tmpfile_link),
 	T_EBPF(t_file_link_overlay),
+	T_EBPF(t_file_mknod),
+	T_EBPF(t_file_mknod_overlay),
 	T_EBPF(t_file_events_mask),
 	T_EBPF(t_file_open_write),
 	T_EBPF(t_file_open_write_paths),
