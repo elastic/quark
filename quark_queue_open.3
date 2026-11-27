@@ -375,8 +375,9 @@ can't be read.
 If the queue fails to open with kprobes on the function, it tries once
 more with the syscall kprobes, and then without mknod events, so that
 the other events still come.
-The syscall kprobes don't see io_uring.
-They see 32-bit calls through the
+In kprobe mode, and with the syscall kprobes, a raw tracepoint runs on
+every syscall exit to end the state of a mknod.
+The syscall kprobes see 32-bit calls through the
 .Fn __ia32_sys_mknodat
 and
 .Fn __ia32_sys_mknod

@@ -434,4 +434,6 @@ Changes from 0.11 to 0.12
     where /proc/kallsyms can't be read, or when its probe fails to
     attach, kprobes on the mknod syscalls set the state, also on the
     32-bit wrappers of x86_64 and the AArch32 mknod of arm64. If those
-    fail too, the queue opens without mknod events.
+    fail too, the queue opens without mknod events. In kprobe mode, and
+    with the syscall kprobes, a raw tracepoint on every syscall exit ends
+    the state, a filter on the syscall number when no mknod runs.

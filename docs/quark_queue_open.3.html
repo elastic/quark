@@ -306,8 +306,9 @@
       <span class="Pa">/proc/kallsyms</span> can't be read. If the queue fails
       to open with kprobes on the function, it tries once more with the syscall
       kprobes, and then without mknod events, so that the other events still
-      come. The syscall kprobes don't see io_uring. They see 32-bit calls
-      through the <code class="Fn">__ia32_sys_mknodat</code>() and
+      come. In kprobe mode, and with the syscall kprobes, a raw tracepoint runs
+      on every syscall exit to end the state of a mknod. The syscall kprobes see
+      32-bit calls through the <code class="Fn">__ia32_sys_mknodat</code>() and
       <code class="Fn">__ia32_sys_mknod</code>() wrappers on x86_64, and the
       AArch32 mknod through <code class="Fn">__arm64_sys_mknod</code>() on
       arm64, where the kernel has them. If set, it uses the syscall kprobes. Use

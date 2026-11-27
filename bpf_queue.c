@@ -1316,7 +1316,6 @@ mknod_hook_autoload(struct bpf_probes *p, enum mknod_hook hook, int compat,
 			bpf_program__set_autoload(p->progs.fexit__do_mknodat, 1);
 		} else {
 			bpf_program__set_autoload(p->progs.kprobe__do_mknodat, 1);
-			bpf_program__set_autoload(p->progs.kretprobe__do_mknodat, 1);
 		}
 		break;
 	case MKNOD_HOOK_FILENAME_MKNODAT:
@@ -1325,35 +1324,28 @@ mknod_hook_autoload(struct bpf_probes *p, enum mknod_hook hook, int compat,
 			bpf_program__set_autoload(p->progs.fexit__filename_mknodat, 1);
 		} else {
 			bpf_program__set_autoload(p->progs.kprobe__filename_mknodat, 1);
-			bpf_program__set_autoload(p->progs.kretprobe__filename_mknodat, 1);
 		}
 		break;
 	case MKNOD_HOOK_SYSCALL:
 		bpf_program__set_autoload(p->progs.ksyscall__mknodat, 1);
-		bpf_program__set_autoload(p->progs.kretsyscall__mknodat, 1);
 		/*
 		 * mknod(2) is native on x86_64, on arm64 only AArch32 has it,
 		 * through a wrapper that exists with compat
 		 */
 #ifdef __x86_64__
 		bpf_program__set_autoload(p->progs.ksyscall__mknod, 1);
-		bpf_program__set_autoload(p->progs.kretsyscall__mknod, 1);
 #else
-		if (compat & MKNOD_COMPAT_ARM64) {
+		if (compat & MKNOD_COMPAT_ARM64)
 			bpf_program__set_autoload(p->progs.ksyscall__mknod, 1);
-			bpf_program__set_autoload(p->progs.kretsyscall__mknod, 1);
-		}
 #endif
-		if (compat & MKNOD_COMPAT_MKNODAT) {
+		if (compat & MKNOD_COMPAT_MKNODAT)
 			bpf_program__set_autoload(p->progs.kprobe__ia32_sys_mknodat, 1);
-			bpf_program__set_autoload(p->progs.kretprobe__ia32_sys_mknodat, 1);
-		}
-		if (compat & MKNOD_COMPAT_MKNOD) {
+		if (compat & MKNOD_COMPAT_MKNOD)
 			bpf_program__set_autoload(p->progs.kprobe__ia32_sys_mknod, 1);
-			bpf_program__set_autoload(p->progs.kretprobe__ia32_sys_mknod, 1);
-		}
 		break;
 	}
+	if (!use_fentry || hook == MKNOD_HOOK_SYSCALL)
+		bpf_program__set_autoload(p->progs.raw_tracepoint__mknod_sys_exit, 1);
 	if (use_fentry) {
 		bpf_program__set_autoload(p->progs.fentry__vfs_create, 1);
 		bpf_program__set_autoload(p->progs.fexit__vfs_create, 1);

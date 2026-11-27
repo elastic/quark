@@ -78,6 +78,7 @@ enum ebpf_events_mknod_state_step {
     MKNOD_STATE_INIT       = 0,
     MKNOD_STATE_MOUNT_SET  = 1,
     MKNOD_STATE_DENTRY_SET = 2,
+    MKNOD_STATE_DONE       = 3,
 };
 
 struct ebpf_events_mknod_state {
@@ -86,8 +87,6 @@ struct ebpf_events_mknod_state {
     struct dentry *de;
     // vfs_create() calls in progress, overlayfs nests one in the other
     u32 depth;
-    // the outer vfs_create() failed with ESTALE once, do_mknodat retries
-    u8 estale;
 };
 
 struct ebpf_events_tcp_connect_state {

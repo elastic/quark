@@ -214,15 +214,14 @@ static int mnt_want_write__enter(struct vfsmount *mnt)
 
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD);
     if (state) {
-        // Taken at the first call, and again for the retry of do_mknodat
-        // after vfs_create failed with ESTALE, which looks the name up again,
-        // maybe on another mount: vfs_create__exit() keeps the state only
-        // then. Not inside vfs_create, where overlayfs calls it, nor in a
-        // state left behind before vfs_create, see do_mknodat__exit(): a
-        // later mount would pass its check.
-        if (!(state->mknod.step == MKNOD_STATE_INIT ||
-              (state->mknod.step == MKNOD_STATE_DENTRY_SET && state->mknod.estale &&
-               state->mknod.depth == 0)))
+        // Taken by each attempt: a failed vfs_create() (ESTALE, a broken
+        // delegation) resets the state to INIT for the retry. Not inside
+        // vfs_create(), where overlayfs calls it for the upper layer, nor
+        // again before vfs_create(): a state that outlived its syscall would
+        // take the upper mount of an overlayfs open(O_CREAT), which the check
+        // of vfs_create__exit() then passes. A retry after an ESTALE lookup
+        // keeps the first mount, and loses its event if it moved.
+        if (state->mknod.depth > 0 || state->mknod.step != MKNOD_STATE_INIT)
             goto out;
         state->mknod.mnt  = mnt;
         state->mknod.step = MKNOD_STATE_MOUNT_SET;
@@ -2037,6 +2036,26 @@ out:
     return 0;
 }
 
+// Threads with an MKNOD state, so that raw_tracepoint__mknod_sys_exit(), which
+// runs at every syscall exit, skips the state lookup while there are none. It
+// can only drift up, when the LRU map evicts a state: that costs lookups.
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, u32);
+    __type(value, u64);
+} mknod_armed SEC(".maps");
+
+static void mknod_armed__add(u64 v)
+{
+    u32 zero = 0;
+    u64 *n   = bpf_map_lookup_elem(&mknod_armed, &zero);
+
+    // The result is not used: an atomic add that 4.18 has
+    if (n)
+        __sync_fetch_and_add(n, v);
+}
+
 /*
  * mknod(2) of a regular file, or with no file type, calls vfs_create() and
  * never opens the file, so the open probe does not see the create. The state
@@ -2051,6 +2070,8 @@ static int do_mknodat__enter()
 
     if (ebpf_events_is_trusted_pid())
         return 0;
+    if (ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD) == NULL)
+        mknod_armed__add(1);
     ebpf_events_state__set(EBPF_EVENTS_STATE_MKNOD, &state);
     return 0;
 }
@@ -2104,12 +2125,11 @@ int BPF_KPROBE(kprobe__filename_mknodat)
 }
 
 // Fallback where do_mknodat can't be probed, static and maybe inlined on 5.11
-// to 5.14 (io_uring mknodat came in 5.15, with a global do_mknodat). These
-// are kprobes on the syscall wrappers, not the syscall tracepoints: kernels
-// with "tracing: perf: Fix stale head for perf syscall tracing" (Ubuntu 7.0)
-// drop most sys_enter events of calls with a user pointer, see
-// ksyscall__memfd_create(). Compat (32-bit) calls go through the __ia32_sys_
-// wrappers below.
+// to 5.14. These are kprobes on the syscall wrappers, not the syscall
+// tracepoints: kernels with "tracing: perf: Fix stale head for perf syscall
+// tracing" (Ubuntu 7.0) drop most sys_enter events of calls with a user
+// pointer, see ksyscall__memfd_create(). Compat (32-bit) calls go through the
+// __ia32_sys_ wrappers below. raw_tracepoint__mknod_sys_exit() ends the state.
 SEC("ksyscall/mknodat")
 int BPF_KSYSCALL(ksyscall__mknodat)
 {
@@ -2134,20 +2154,16 @@ int BPF_KSYSCALL(ksyscall__mknod)
     return r;
 }
 
-/*
- * Same as do_linkat__exit(), see comment there. mknod(2) raises
- * fsnotify(FS_CREATE) too, for every file type. There is no scratch entry,
- * the path is resolved into the event.
- *
- * Known gap: a missed kretprobe here leaves the MKNOD state behind, and a
- * later mnt_want_write and vfs_create of this thread outside do_mknodat (an
- * overlayfs or ecryptfs create, on its lower filesystem) would pair the wrong
- * mount with the dentry. vfs_create__exit() drops most of these, those whose
- * dentry is not on the mount's filesystem.
- */
+// Ends the mknod: fexit in fentry mode with the function hook, else
+// raw_tracepoint__mknod_sys_exit(). On 4.18, also the FS_CREATE state that
+// mknod raises for every file type. Known gap: fexit can be skipped under
+// recursion and a probe attached before its exit runs without it, leaving the
+// state; mnt_want_write__enter() keeps a later operation from pairing it with
+// a mount of another filesystem, a create on its own filesystem still passes.
 static int do_mknodat__exit()
 {
-    ebpf_events_state__del(EBPF_EVENTS_STATE_MKNOD);
+    if (ebpf_events_state__del(EBPF_EVENTS_STATE_MKNOD) == 0)
+        mknod_armed__add(-1);
     ebpf_events_state__del(EBPF_EVENTS_STATE_FS_CREATE);
     return 0;
 }
@@ -2164,56 +2180,8 @@ int BPF_PROG(fexit__do_mknodat)
     return r;
 }
 
-SEC("kretprobe/do_mknodat")
-int BPF_KRETPROBE(kretprobe__do_mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__exit();
-    preempt_enable();
-
-    return r;
-}
-
 SEC("fexit/filename_mknodat")
 int BPF_PROG(fexit__filename_mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__exit();
-    preempt_enable();
-
-    return r;
-}
-
-SEC("kretprobe/filename_mknodat")
-int BPF_KRETPROBE(kretprobe__filename_mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__exit();
-    preempt_enable();
-
-    return r;
-}
-
-SEC("kretsyscall/mknodat")
-int BPF_KRETPROBE(kretsyscall__mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__exit();
-    preempt_enable();
-
-    return r;
-}
-
-SEC("kretsyscall/mknod")
-int BPF_KRETPROBE(kretsyscall__mknod)
 {
     int r;
 
@@ -2239,18 +2207,6 @@ int BPF_KPROBE(kprobe__ia32_sys_mknodat)
     return r;
 }
 
-SEC("kretprobe/__ia32_sys_mknodat")
-int BPF_KRETPROBE(kretprobe__ia32_sys_mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__exit();
-    preempt_enable();
-
-    return r;
-}
-
 SEC("kprobe/__ia32_sys_mknod")
 int BPF_KPROBE(kprobe__ia32_sys_mknod)
 {
@@ -2263,16 +2219,38 @@ int BPF_KPROBE(kprobe__ia32_sys_mknod)
     return r;
 }
 
-SEC("kretprobe/__ia32_sys_mknod")
-int BPF_KRETPROBE(kretprobe__ia32_sys_mknod)
+// Clear state at the syscall boundary when the entry hook is a kprobe.
+// A kretprobe can miss the return when it runs out of instances. The raw
+// tracepoint sees compat syscalls and has no kretprobe instance limit.
+SEC("raw_tracepoint/sys_exit")
+int BPF_PROG(raw_tracepoint__mknod_sys_exit, const struct pt_regs *regs)
 {
-    int r;
+#if defined(__TARGET_ARCH_x86)
+    // x86-64 mknod/mknodat (including x32), i386 mknod/mknodat.
+    u32 nr = (u32)BPF_CORE_READ(regs, orig_ax) & ~0x40000000U;
+    if (nr != 133 && nr != 259 && nr != 14 && nr != 297)
+        return 0;
+#elif defined(__TARGET_ARCH_arm64)
+    // AArch64 mknodat, AArch32 mknod/mknodat.
+    int nr = BPF_CORE_READ(regs, syscallno);
+    if (nr != 33 && nr != 14 && nr != 324)
+        return 0;
+#endif
+
+    // Syscall numbers overlap between ABIs (ia32 mknod is rt_sigprocmask on
+    // x86_64): most of these exits are not a mknod with a state.
+    u32 zero = 0;
+    u64 *armed = bpf_map_lookup_elem(&mknod_armed, &zero);
+    if (armed == NULL || *armed == 0)
+        return 0;
 
     preempt_disable();
-    r = do_mknodat__exit();
+    // Clear FS_CREATE only when an mknod entry probe armed this thread,
+    // including after a CREATE.
+    if (ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD))
+        do_mknodat__exit();
     preempt_enable();
-
-    return r;
+    return 0;
 }
 
 // A vfs_create() without the state is not a mknod: overlayfs calls it for an
@@ -2280,7 +2258,7 @@ int BPF_KRETPROBE(kretprobe__ia32_sys_mknod)
 static int vfs_create__enter(struct dentry *de)
 {
     struct ebpf_events_state *state = ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD);
-    if (!state || state->mknod.step == MKNOD_STATE_INIT)
+    if (!state || state->mknod.step == MKNOD_STATE_INIT || state->mknod.step == MKNOD_STATE_DONE)
         goto out;
 
     // The outer call, or a retry of do_mknodat after a failed one (stale NFS
@@ -2329,9 +2307,8 @@ out:
     return r;
 }
 
-// The CREATE is sent when the outer vfs_create() returns 0, the dentry then has
-// the new inode. The state stays after a failure, for a retry, and
-// do_mknodat__exit() deletes it in the end.
+// Send CREATE when the outer vfs_create() returns 0 and the dentry has the
+// new inode. Keep the syscall state until the outer call ends.
 static int vfs_create__exit(int ret)
 {
     struct ebpf_events_state *state = ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD);
@@ -2340,27 +2317,14 @@ static int vfs_create__exit(int ret)
     state->mknod.depth--;
     if (state->mknod.depth > 0)
         goto out;
-    // do_mknodat retries once after ESTALE, with a new lookup that
-    // mnt_want_write__enter() takes the mount of. Any other failure, or a
-    // second ESTALE, ends the mknod: delete the state, which a missed
-    // kretprobe of do_mknodat would leave for a later vfs_create.
-    if (ret != 0) {
-        if (ret == -116 /* ESTALE */ && !state->mknod.estale)
-            state->mknod.estale = 1;
-        else
-            ebpf_events_state__del(EBPF_EVENTS_STATE_MKNOD);
-        goto out;
-    }
 
-    // In a mknod the dentry is always on the mount's filesystem: a mismatch
-    // is a state left behind, see do_mknodat__exit(). A leftover mount of the
-    // same filesystem still passes.
     struct dentry *de    = state->mknod.de;
     struct vfsmount *mnt = state->mknod.mnt;
-    if (BPF_CORE_READ(de, d_sb) != BPF_CORE_READ(mnt, mnt_sb)) {
-        ebpf_events_state__del(EBPF_EVENTS_STATE_MKNOD);
+    state->mknod.de      = NULL;
+    state->mknod.mnt     = NULL;
+    state->mknod.step    = ret == 0 ? MKNOD_STATE_DONE : MKNOD_STATE_INIT;
+    if (ret != 0 || BPF_CORE_READ(de, d_sb) != BPF_CORE_READ(mnt, mnt_sb))
         goto out;
-    }
 
     struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 
@@ -2406,8 +2370,6 @@ static int vfs_create__exit(int ret)
     ebpf_vl_field__set_size(&event->vl_fields, field, size);
 
     ebpf_ringbuf_write(&ringbuf, event, EVENT_SIZE(event), 0);
-
-    ebpf_events_state__del(EBPF_EVENTS_STATE_MKNOD);
 
 out:
     return 0;
