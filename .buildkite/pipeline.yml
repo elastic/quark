@@ -369,7 +369,7 @@ steps:
 
   - label: "quark-test on rhel 8.5 (4.18.0-348, no file)"
     key: test_rhel_8_5
-    command: "./.buildkite/runtest_distro.sh rhel 8.5 -x t_file_bypass,t_file,t_file_hardlink,t_file_bad_unlink_rename,t_file_rename,t_file_link,t_file_tmpfile_link,t_file_events_mask,t_file_open_write,t_file_open_write_paths,t_file_open_by_handle,t_memfd,t_shm_open,t_bpf_state_map,t_rule_path,t_rule_path2,t_rule_exec_change,t_probe_all,t_container_mntns,t_chroot_paths"
+    command: "./.buildkite/runtest_distro.sh rhel 8.5 -x t_file_bypass,t_file,t_file_hardlink,t_file_bad_unlink_rename,t_file_rename,t_file_link,t_file_tmpfile_link,t_file_link_overlay,t_file_events_mask,t_file_open_write,t_file_open_write_paths,t_file_open_by_handle,t_memfd,t_shm_open,t_bpf_state_map,t_rule_path,t_rule_path2,t_rule_exec_change,t_probe_all,t_container_mntns,t_chroot_paths"
     depends_on:
       - make_docker
     agents:
@@ -380,7 +380,7 @@ steps:
 
   - label: "quark-test on rhel 8.6 (4.18.0-372, no file)"
     key: test_rhel_8_6
-    command: "./.buildkite/runtest_distro.sh rhel 8.6 -x t_file_bypass,t_file,t_file_hardlink,t_file_bad_unlink_rename,t_file_rename,t_file_link,t_file_tmpfile_link,t_file_events_mask,t_file_open_write,t_file_open_write_paths,t_file_open_by_handle,t_memfd,t_shm_open,t_bpf_state_map,t_rule_path,t_rule_path2,t_rule_exec_change,t_probe_all,t_container_mntns,t_chroot_paths"
+    command: "./.buildkite/runtest_distro.sh rhel 8.6 -x t_file_bypass,t_file,t_file_hardlink,t_file_bad_unlink_rename,t_file_rename,t_file_link,t_file_tmpfile_link,t_file_link_overlay,t_file_events_mask,t_file_open_write,t_file_open_write_paths,t_file_open_by_handle,t_memfd,t_shm_open,t_bpf_state_map,t_rule_path,t_rule_path2,t_rule_exec_change,t_probe_all,t_container_mntns,t_chroot_paths"
     depends_on:
       - make_docker
     agents:
@@ -391,7 +391,7 @@ steps:
 
   - label: "quark-test on rhel 8.7 (4.18.0-425, no file)"
     key: test_rhel_8_7
-    command: "./.buildkite/runtest_distro.sh rhel 8.7 -x t_file_bypass,t_file,t_file_hardlink,t_file_bad_unlink_rename,t_file_rename,t_file_link,t_file_tmpfile_link,t_file_events_mask,t_file_open_write,t_file_open_write_paths,t_file_open_by_handle,t_memfd,t_shm_open,t_bpf_state_map,t_rule_path,t_rule_path2,t_rule_exec_change,t_probe_all,t_container_mntns,t_chroot_paths"
+    command: "./.buildkite/runtest_distro.sh rhel 8.7 -x t_file_bypass,t_file,t_file_hardlink,t_file_bad_unlink_rename,t_file_rename,t_file_link,t_file_tmpfile_link,t_file_link_overlay,t_file_events_mask,t_file_open_write,t_file_open_write_paths,t_file_open_by_handle,t_memfd,t_shm_open,t_bpf_state_map,t_rule_path,t_rule_path2,t_rule_exec_change,t_probe_all,t_container_mntns,t_chroot_paths"
     depends_on:
       - make_docker
     agents:
