@@ -239,6 +239,8 @@ Kernel parameters can be added through the `KRUN_APPEND` environment variable, w
 $ KRUN_APPEND=ipv6.disable=1 ./krun-ubuntu.sh initramfs.gz 24.04 quark-test
 ```
 
+The guest has 512 MiB of memory unless `KRUN_MEM` sets another size, as in ‘`KRUN_MEM=1G`’. Kexec handover is disabled by default with ‘`kho=off`’, since on kernels that support it, it reserves memory that the tests need. `KRUN_APPEND` comes later on the command line, so ‘`KRUN_APPEND=kho=on`’ turns it back on.
+
 These scripts require KVM access and therefore must be executed on a host kernel as root. They are unsuitable for container environments; the docker targets only build quark and do not attempt to run the test suite.
 
 *make test-valgrind* runs the same suite under valgrind and is useful for catching memory errors, while *make test-kernel* cycles through a set of kernel images in kernel\_images folder to ensure probe compatibility.
