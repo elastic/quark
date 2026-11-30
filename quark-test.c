@@ -2386,10 +2386,10 @@ t_file_hardlink(const struct test *t, struct quark_queue_attr *qa)
 	qa->flags |= QQ_FILE;
 
 	/*
-	 * Create the file and its link before the probes are loaded. On 4.18
-	 * kernels the create probe keys off fsnotify(FS_CREATE), which
-	 * link(2) also raises, and the stale state would turn the open of
-	 * the link below into a spurious create.
+	 * Create the file and its link before the probes are loaded, so that
+	 * the queue sees only the open of the link below. On 4.18 the open of a
+	 * link must not be a create; t_file_open_write checks it with the link
+	 * made while the queue is open.
 	 */
 	if ((fd = mkstemp(path)) == -1)
 		err(1, "mkstemp");

@@ -465,8 +465,10 @@ out:
 }
 
 // Runs with preemption enabled, see prepare_and_send_file_event(); nothing
-// here but that call touches per-cpu state.
-static int do_filp_open__exit(struct file *f)
+// here but that call touches per-cpu state. open_write_only sends the open for
+// write event alone: the do_file_open_root() probes are loaded only for it,
+// and must not make create, memfd and shmem events depend on that class.
+static int do_filp_open__exit(struct file *f, bool open_write_only)
 {
     /*
     'ret' fields such f_mode and f_path should be obtained via BPF_CORE_READ
@@ -481,21 +483,28 @@ static int do_filp_open__exit(struct file *f)
         goto out;
 
     fmode_t fmode       = BPF_CORE_READ(f, f_mode);
-    struct inode *inode = BPF_CORE_READ(f, f_inode);
+    // The inode of the opened dentry, not f_inode: where overlayfs files open
+    // through d_real(), upstream 4.18 without the stacked file ops of 4.19
+    // that RHEL 8 has, f_inode is the upper inode and FS_CREATE below has the
+    // overlay one. Elsewhere they are the same inode. Read once, in place of
+    // f_inode: 4.18 counts this frame in a call chain already at its 512
+    // bytes, and a second inode read goes over.
+    struct dentry *de   = BPF_CORE_READ(f, f_path.dentry);
+    struct inode *inode = BPF_CORE_READ(de, d_inode);
     // 4.18.x: the state is from a create during this open call (open__enter()
     // clears it), the copy-up of overlayfs too: only the create of this file
     // counts, by its inode and name.
     struct ebpf_events_state *fs_create = ebpf_events_state__get(EBPF_EVENTS_STATE_FS_CREATE);
     bool created                        = false;
     if (fs_create != NULL && fs_create->fs_create.inode == inode) {
-        struct dentry *de = BPF_CORE_READ(f, f_path.dentry);
-        const void *name  = fs_create->fs_create.name;
-        created           = name == (void *)&de->d_name || name == BPF_CORE_READ(de, d_name.name);
+        const void *name = fs_create->fs_create.name;
+        created          = name == (void *)&de->d_name || name == BPF_CORE_READ(de, d_name.name);
     }
     if ((fmode & (fmode_t)0x100000 /* FMODE_CREATED */) || created) {
         // generate a file creation event
-        prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_CREATE,
-                                    EBPF_FILE_CHANGE_TYPE_UNKNOWN, false);
+        if (!open_write_only)
+            prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_CREATE,
+                                        EBPF_FILE_CHANGE_TYPE_UNKNOWN, false);
     } else {
         // check if memfd file is being opened
         struct path p              = BPF_CORE_READ(f, f_path);
@@ -515,8 +524,9 @@ static int do_filp_open__exit(struct file *f)
                        BPF_CORE_READ(curr_dentry, d_parent) == curr_dentry;
         if (is_memfd) {
             // generate a memfd file open event
-            prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_MEMFD_OPEN,
-                                        EBPF_FILE_CHANGE_TYPE_UNKNOWN, false);
+            if (!open_write_only)
+                prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_MEMFD_OPEN,
+                                            EBPF_FILE_CHANGE_TYPE_UNKNOWN, false);
             goto out;
         }
 
@@ -528,6 +538,8 @@ static int do_filp_open__exit(struct file *f)
             S_ISREG(BPF_CORE_READ(inode, i_mode)))
             prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_MODIFY,
                                         EBPF_FILE_CHANGE_TYPE_OPEN_WRITE, false);
+        if (open_write_only)
+            goto out;
 
         struct vfsmount *curr_vfsmount = BPF_CORE_READ(&p, mnt);
         const char *fs_type_name       = BPF_CORE_READ(curr_vfsmount, mnt_sb, s_type, name);
@@ -559,10 +571,10 @@ out:
 // fsnotify_create() and fsnotify_link() pass the inode as data with
 // FSNOTIFY_EVENT_INODE, and the name of the new dentry as file_name: its
 // d_name.name, or &d_name where file_name is a struct qstr * (RHEL 8.10). The
-// open exit takes the state as a create only for the inode and the dentry it
-// opened, the last FS_CREATE of the thread wins. On overlayfs a create
-// notifies the upper dentry first and the overlay dentry last (lookup_open()
-// after ->create()), and the opened file has the overlay inode and dentry.
+// open exit takes the state as a create only for the dentry it opened and its
+// inode, the last FS_CREATE of the thread wins. On overlayfs a create notifies
+// the upper dentry first and the overlay dentry last (lookup_open() after
+// ->create()), and the opened file has the overlay dentry.
 //
 // fsnotify() runs for every access, modify and open, so the callers test
 // FS_CREATE before anything else.
@@ -670,13 +682,13 @@ int BPF_PROG(fexit__do_filp_open,
              const struct open_flags *op,
              struct file *ret)
 {
-    return do_filp_open__exit(ret);
+    return do_filp_open__exit(ret, false);
 }
 
 SEC("kretprobe/do_filp_open")
 int BPF_KRETPROBE(kretprobe__do_filp_open, struct file *ret)
 {
-    return do_filp_open__exit(ret);
+    return do_filp_open__exit(ret, false);
 }
 
 SEC("fexit/do_file_open")
@@ -686,17 +698,19 @@ int BPF_PROG(fexit__do_file_open,
              const struct open_flags *op,
              struct file *ret)
 {
-    return do_filp_open__exit(ret);
+    return do_filp_open__exit(ret, false);
 }
 
 SEC("kretprobe/do_file_open")
 int BPF_KRETPROBE(kretprobe__do_file_open, struct file *ret)
 {
-    return do_filp_open__exit(ret);
+    return do_filp_open__exit(ret, false);
 }
 
 // open_by_handle_at(2) opens through do_file_open_root(), not do_file_open().
-// Loaded only for open for write events. Its arguments changed across kernels
+// Loaded only for open for write events, and sends only them: other opens
+// through it, like a core dump that creates its file, are not reported, with
+// or without the class. Its arguments changed across kernels
 // (a dentry and a vfsmount on 4.18, a struct path later), so the return value
 // is relocated.
 SEC("fexit/do_file_open_root")
@@ -704,13 +718,13 @@ int BPF_PROG(fexit__do_file_open_root)
 {
     struct file *ret = FUNC_RET_READ(struct file *, do_file_open_root);
 
-    return do_filp_open__exit(ret);
+    return do_filp_open__exit(ret, true);
 }
 
 SEC("kretprobe/do_file_open_root")
 int BPF_KRETPROBE(kretprobe__do_file_open_root, struct file *ret)
 {
-    return do_filp_open__exit(ret);
+    return do_filp_open__exit(ret, true);
 }
 
 static int do_renameat2__enter()
