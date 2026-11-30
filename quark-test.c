@@ -124,6 +124,7 @@ test_fs_image(void)
 /* A private ext4 mount for tests which must exercise inode-number reuse. */
 struct test_fs {
 	char	dir[64];
+	char	device[64];	/* its loop device, to mount it again */
 	int	loop_fd;
 };
 
@@ -194,6 +195,7 @@ test_fs_open(struct test_fs *fs)
 	step = "ext4 mount";
 	if (mount(device, fs->dir, "ext4", MS_NODEV | MS_NOSUID, NULL) == -1)
 		goto fail;
+	strlcpy(fs->device, device, sizeof(fs->device));
 	close(ctl);
 	close(fd);
 	return (0);
@@ -3910,6 +3912,88 @@ t_file_open_by_handle(const struct test *t, struct quark_queue_attr *qa)
 	close(mount_fd);
 	if (unlink(path) == -1)
 		err(1, "unlink");
+
+	return (0);
+}
+
+/*
+ * A file opened by handle once its dentry left the cache has a disconnected
+ * dentry, which no directory leads to: its events have the path
+ * "(unreachable)", not the mountpoint. The ext4 fixture is mounted again so
+ * that no dentry of the file is left.
+ */
+static int
+t_file_unreachable_path(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct test_fs		 fs;
+	struct stat		 st;
+	struct {
+		struct file_handle	fh;
+		unsigned char		f_handle[MAX_HANDLE_SZ];
+	} h;
+	char			 path[PATH_MAX], fdpath[64], link[PATH_MAX];
+	ssize_t			 n;
+	int			 fd, mount_fd, mount_id;
+
+	if (test_fs_open(&fs) == -1)
+		return (0);
+	if (snprintf(path, sizeof(path), "%s/file", fs.dir) >= (int)sizeof(path))
+		errx(1, "path too long");
+	if ((fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0644)) == -1)
+		err(1, "open %s", path);
+	if (fstat(fd, &st) == -1)
+		err(1, "fstat");
+	close(fd);
+	memset(&h, 0, sizeof(h));
+	h.fh.handle_bytes = MAX_HANDLE_SZ;
+	if (name_to_handle_at(AT_FDCWD, path, &h.fh, &mount_id, 0) == -1)
+		err(1, "name_to_handle_at");
+
+	if (umount(fs.dir) == -1)
+		err(1, "umount %s", fs.dir);
+	if (mount(fs.device, fs.dir, "ext4", MS_NODEV | MS_NOSUID, NULL) == -1)
+		err(1, "mount %s", fs.device);
+	if ((mount_fd = open(fs.dir, O_RDONLY | O_DIRECTORY)) == -1)
+		err(1, "open %s", fs.dir);
+	/* Without CAP_DAC_READ_SEARCH, as in some containers */
+	if ((fd = open_by_handle_at(mount_fd, &h.fh, O_RDONLY)) == -1) {
+		if (errno != EPERM)
+			err(1, "open_by_handle_at");
+		warn("%s: skipping", __func__);
+		close(mount_fd);
+		test_fs_close(&fs);
+		return (0);
+	}
+	/* The kernel can't name it either, d_path() gives "/" */
+	(void)snprintf(fdpath, sizeof(fdpath), "/proc/self/fd/%d", fd);
+	if ((n = readlink(fdpath, link, sizeof(link) - 1)) == -1)
+		err(1, "readlink %s", fdpath);
+	link[n] = 0;
+	close(fd);
+	if (strcmp(link, "/") != 0)
+		errx(1, "%s: the dentry is not disconnected, its path is %s",
+		    __func__, link);
+
+	qa->flags |= QQ_FILE | QQ_MIN_AGG;
+	qa->file_events = QQ_FE_OPEN_WRITE | QQ_FE_WRITE;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	if ((fd = open_by_handle_at(mount_fd, &h.fh, O_WRONLY)) == -1)
+		err(1, "open_by_handle_at O_WRONLY");
+	if (write(fd, "x", 1) != 1)
+		err(1, "write");
+	close(fd);
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_OPEN_WRITE, "(unreachable)");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_CONTENT, "(unreachable)");
+	quark_queue_close(&qq);
+
+	close(mount_fd);
+	if (unlink(path) == -1)
+		err(1, "unlink");
+	test_fs_close(&fs);
 
 	return (0);
 }
@@ -10700,6 +10784,7 @@ struct test all_tests[] = {
 	T_EBPF(t_file_open_write),
 	T_EBPF(t_file_open_write_paths),
 	T_EBPF(t_file_open_by_handle),
+	T_EBPF(t_file_unreachable_path),
 	T_EBPF(t_file_truncate),
 	T_EBPF(t_file_truncate_overlay),
 	T_EBPF(t_file_chmod_old_mode),
