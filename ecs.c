@@ -309,10 +309,10 @@ ecs_entry_leader_type(int type)
 }
 
 /*
- * ECS ids are keywords, send them as strings.
+ * Some ECS ids are keywords, send them as strings.
  */
 static void
-ecs_id(struct hanson *h, const char *k, u64 id, int *first)
+ecs_add_keyword(struct hanson *h, const char *k, u64 id, int *first)
 {
 	char	buf[24];
 
@@ -371,7 +371,7 @@ ecs_process_user(struct quark_queue *qq, struct hanson *h,
 	{
 		int	user_first = 1;
 
-		ecs_id(h, "id", qp->proc_euid, &user_first);
+		ecs_add_keyword(h, "id", qp->proc_euid, &user_first);
 		if (e_pw != NULL)
 			hanson_add_key_value(h, "name", e_pw->name,
 			    &user_first);
@@ -383,7 +383,7 @@ ecs_process_user(struct quark_queue *qq, struct hanson *h,
 	{
 		int	group_first = 1;
 
-		ecs_id(h, "id", qp->proc_egid, &group_first);
+		ecs_add_keyword(h, "id", qp->proc_egid, &group_first);
 		if (e_gr != NULL)
 			hanson_add_key_value(h, "name", e_gr->name,
 			    &group_first);
@@ -395,7 +395,7 @@ ecs_process_user(struct quark_queue *qq, struct hanson *h,
 	{
 		int	real_first = 1;
 
-		ecs_id(h, "id", qp->proc_uid, &real_first);
+		ecs_add_keyword(h, "id", qp->proc_uid, &real_first);
 		if (r_pw != NULL)
 			hanson_add_key_value(h, "name", r_pw->name,
 			    &real_first);
@@ -407,7 +407,7 @@ ecs_process_user(struct quark_queue *qq, struct hanson *h,
 	{
 		int	real_group_first = 1;
 
-		ecs_id(h, "id", qp->proc_gid, &real_group_first);
+		ecs_add_keyword(h, "id", qp->proc_gid, &real_group_first);
 		if (r_gr != NULL)
 			hanson_add_key_value(h, "name", r_gr->name,
 			    &real_group_first);
@@ -419,7 +419,7 @@ ecs_process_user(struct quark_queue *qq, struct hanson *h,
 	{
 		int	saved_first = 1;
 
-		ecs_id(h, "id", qp->proc_suid, &saved_first);
+		ecs_add_keyword(h, "id", qp->proc_suid, &saved_first);
 		if (s_pw != NULL)
 			hanson_add_key_value(h, "name", s_pw->name,
 			    &saved_first);
@@ -431,7 +431,7 @@ ecs_process_user(struct quark_queue *qq, struct hanson *h,
 	{
 		int	saved_group_first = 1;
 
-		ecs_id(h, "id", qp->proc_sgid, &saved_group_first);
+		ecs_add_keyword(h, "id", qp->proc_sgid, &saved_group_first);
 		if (s_gr != NULL)
 			hanson_add_key_value(h, "name", s_gr->name,
 			    &saved_group_first);
@@ -875,12 +875,12 @@ ecs_file(struct quark_queue *qq, struct hanson *h,
 	hanson_add_key_value(h, "path", file->path, first);
 	if (ext != NULL)
 		hanson_add_key_value(h, "extension", ext, first);
-	ecs_id(h, "inode", file->inode, first);
+	ecs_add_keyword(h, "inode", file->inode, first);
 	hanson_add_key_value_int(h, "size", file->size, first);
-	ecs_id(h, "uid", file->uid, first);
+	ecs_add_keyword(h, "uid", file->uid, first);
 	if (pw != NULL)
 		hanson_add_key_value(h, "owner", pw->name, first);
-	ecs_id(h, "gid", file->gid, first);
+	ecs_add_keyword(h, "gid", file->gid, first);
 	if (gr != NULL)
 		hanson_add_key_value(h, "group", gr->name, first);
 
