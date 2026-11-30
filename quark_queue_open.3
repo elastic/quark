@@ -192,6 +192,15 @@ An event means that the operation succeeded, not that it changed the file: a
 .Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
 to the mode the file already has gives an event too.
 .Pp
+These are the operations that give an event, not one event per operation:
+file events on the same file close in time are aggregated into one
+.Dv QUARK_EV_FILE
+whose
+.Em change_mask
+joins them, unless
+.Dv QQ_MIN_AGG
+is set.
+.Pp
 .Xr quark_queue_default_attr 3
 sets it to zero, which means
 .Dv QQ_FE_DEFAULT :
