@@ -2802,7 +2802,8 @@ mknod_path(char *buf, size_t len, const char *dir, const char *name)
 /*
  * 1 if the kernel takes 32-bit syscalls. Without them, CONFIG_IA32_EMULATION
  * off or ia32_emulation=0, int $0x80 faults instead of returning ENOSYS: probe
- * in a child with getpid, which gives no event a test waits for.
+ * in a child with getpid, which gives no event a test waits for. valgrind does
+ * not emulate int $0x80 on amd64, the child gets SIGILL: there are none.
  */
 static int
 have_ia32_syscalls(void)
@@ -2811,6 +2812,8 @@ have_ia32_syscalls(void)
 	long ret;
 	int status;
 
+	if (in_valgrind)
+		return (0);
 	if ((child = fork()) == -1)
 		err(1, "fork ia32 probe");
 	if (child == 0) {
@@ -2840,6 +2843,9 @@ have_ia32_syscalls(void)
  * has room, as on 6.2 with a queue open: then try fixed addresses below 4GB.
  * Kernels before 4.17 take MAP_FIXED_NOREPLACE as a hint, check the address.
  */
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE	0x100000	/* Linux 4.17, glibc 2.28 */
+#endif
 static char *
 low_page(void)
 {
