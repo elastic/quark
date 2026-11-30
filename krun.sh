@@ -36,7 +36,7 @@ function qemu {
 			kvm="-enable-kvm"
 		fi
 		qemu-system-x86_64						\
-			-m $mem							\
+			-m "$mem"						\
 			-initrd "$initramfs"					\
 			-kernel "$kernel"					\
 			-nographic						\
@@ -45,7 +45,7 @@ function qemu {
 		;;
 	ARM64)
 		qemu-system-aarch64						\
-			-m $mem							\
+			-m "$mem"						\
 			-machine virt						\
 			-cpu cortex-a57						\
 			-initrd "$initramfs"					\
