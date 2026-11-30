@@ -2759,6 +2759,10 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+#ifndef O_TMPFILE
+#define O_TMPFILE	(020000000 | O_DIRECTORY)	/* Linux 3.11, glibc 2.19 */
+#endif
+
 static void
 file_open_write_run(struct quark_queue_attr *qa, int fe)
 {
@@ -2877,6 +2881,13 @@ file_open_write_run(struct quark_queue_attr *qa, int fe)
 	if ((fd = open(fifo, O_RDWR)) == -1)
 		err(1, "open %s", fifo);
 	close(fd);
+	/* O_TMPFILE makes a new file without a name: no open for write */
+	if ((fd = open(dir, O_TMPFILE | O_RDWR, 0600)) != -1)
+		close(fd);
+	else if (errno == EOPNOTSUPP || errno == EISDIR || errno == EINVAL)
+		warn("open O_TMPFILE, skipping it");
+	else
+		err(1, "open %s O_TMPFILE", dir);
 	/*
 	 * Created by the open, gives the create only. Its remove, which is
 	 * always reported, ends the sequence.
@@ -2914,8 +2925,8 @@ file_open_write_run(struct quark_queue_attr *qa, int fe)
  * An open of an existing regular file for write gives MODIFY with
  * QUARK_FILE_CH_OPEN_WRITE, and only with QQ_FE_OPEN_WRITE, also after a
  * mkdir(2) or link(2) in the same thread, of the new name of a link, and of a
- * file named memfd:file. A read only open, an open that creates the file, a
- * memfd, a directory and a FIFO give none.
+ * file named memfd:file. A read only open, an open that creates the file, an
+ * O_TMPFILE open, a memfd, a directory and a FIFO give none.
  */
 static int
 t_file_open_write(const struct test *t, struct quark_queue_attr *qa)

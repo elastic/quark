@@ -426,7 +426,9 @@ __noinline int prepare_and_send_file_event(u64 file,
     tail = (char *)&event->change_type + shift;
     struct ebpf_namespace_info ns;
     ebpf_ns__fill(&ns, task);
-    *(u32 *)tail = ns.mnt_inonum;
+    // mntns is at offset 138 or 142 of the packed layouts, 2-byte aligned:
+    // copy it as bytes, a u32 store there is undefined
+    __builtin_memcpy(tail, &ns.mnt_inonum, sizeof(u32));
     bpf_get_current_comm(tail + TAIL_OFF(comm), TASK_COMM_LEN);
     vl_fields = (struct ebpf_varlen_fields_start *)(tail + TAIL_OFF(vl_fields));
 
@@ -533,9 +535,11 @@ static int do_filp_open__exit(struct file *f, bool open_write_only)
         // generate an open for write event for an existing regular file. Not
         // for a memfd above: a reopen through /proc/self/fd has no real path,
         // and MEMFD_OPEN reports it. A /dev/shm file is a real file and gets
-        // both events.
+        // both events. Not for O_TMPFILE either: the open makes a new file
+        // without a name, and sets neither FMODE_CREATED nor FS_CREATE.
         if (file_open_write && (fmode & (fmode_t)0x2) && // FMODE_WRITE
-            S_ISREG(BPF_CORE_READ(inode, i_mode)))
+            S_ISREG(BPF_CORE_READ(inode, i_mode)) &&
+            !(BPF_CORE_READ(f, f_flags) & 020000000)) // __O_TMPFILE
             prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_MODIFY,
                                         EBPF_FILE_CHANGE_TYPE_OPEN_WRITE, false);
         if (open_write_only)
