@@ -159,17 +159,31 @@
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/writev.2.html">writev(2)</a>
           and
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/pwritev.2.html">pwritev(2)</a>
-          that writes at least one byte to a regular file. This is the most
-          frequent file event.</dd>
+          that writes at least one byte. This is the most frequent file
+        event.</dd>
       <dt id="QQ_FE_TRUNCATE"><a class="permalink" href="#QQ_FE_TRUNCATE"><code class="Dv">QQ_FE_TRUNCATE</code></a></dt>
-      <dd>A file truncated by
+      <dd>Each truncate by
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/ftruncate.2.html">ftruncate(2)</a>
           or by an open with <code class="Dv">O_TRUNC</code>.</dd>
       <dt id="QQ_FE_CHMOD"><a class="permalink" href="#QQ_FE_CHMOD"><code class="Dv">QQ_FE_CHMOD</code></a></dt>
-      <dd>A change of the file mode.</dd>
+      <dd>Each successful
+          <a class="Lk" href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>,
+          <a class="Lk" href="https://man7.org/linux/man-pages/man2/fchmod.2.html">fchmod(2)</a>
+          or
+          <a class="Lk" href="https://man7.org/linux/man-pages/man2/fchmodat.2.html">fchmodat(2)</a>.</dd>
       <dt id="QQ_FE_CHOWN"><a class="permalink" href="#QQ_FE_CHOWN"><code class="Dv">QQ_FE_CHOWN</code></a></dt>
-      <dd>A change of the file owner or group.</dd>
+      <dd>Each successful
+          <a class="Lk" href="https://man7.org/linux/man-pages/man2/chown.2.html">chown(2)</a>,
+          <a class="Lk" href="https://man7.org/linux/man-pages/man2/fchown.2.html">fchown(2)</a>
+          or
+          <a class="Lk" href="https://man7.org/linux/man-pages/man2/fchownat.2.html">fchownat(2)</a>.</dd>
     </dl>
+    <p class="Pp">Every class reports operations on regular files only, a
+        <a class="Lk" href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>
+        of a directory gives no event. An event means that the operation
+        succeeded, not that it changed the file: a
+        <a class="Lk" href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>
+        to the mode the file already has gives an event too.</p>
     <p class="Pp"><a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>
         sets it to zero, which means <code class="Dv">QQ_FE_DEFAULT</code>: all
         of the above. There is no way to select no class at all.
@@ -220,7 +234,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">November 27, 2026</td>
+    <td class="foot-date">November 30, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

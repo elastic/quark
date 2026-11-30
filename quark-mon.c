@@ -148,14 +148,20 @@ parse_file_events(const char *arg)
 		{ "chmod",	QQ_FE_CHMOD },
 		{ "chown",	QQ_FE_CHOWN },
 	};
-	char	*list, *name, *last;
+	char	*list, *name, *next;
 	int	 fe, i;
 
 	if ((list = strdup(arg)) == NULL)
 		err(1, "strdup");
 	fe = 0;
-	for (name = strtok_r(list, ",", &last); name != NULL;
-	     name = strtok_r(NULL, ",", &last)) {
+	/*
+	 * strsep(3), unlike strtok(3), keeps empty classes, as in "write,,chmod"
+	 * or "", so that they fail instead of being skipped.
+	 */
+	next = list;
+	while ((name = strsep(&next, ",")) != NULL) {
+		if (*name == 0)
+			errx(1, "empty file event class in \"%s\"", arg);
 		for (i = 0; i < (int)(sizeof(classes) / sizeof(classes[0])); i++) {
 			if (!strcmp(name, classes[i].name))
 				break;
@@ -165,8 +171,6 @@ parse_file_events(const char *arg)
 		fe |= classes[i].fe;
 	}
 	free(list);
-	if (fe == 0)
-		errx(1, "no file event class");
 
 	return (fe);
 }

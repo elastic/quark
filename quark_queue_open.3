@@ -164,18 +164,33 @@ Each
 .Lk https://man7.org/linux/man-pages/man2/writev.2.html writev(2)
 and
 .Lk https://man7.org/linux/man-pages/man2/pwritev.2.html pwritev(2)
-that writes at least one byte to a regular file.
+that writes at least one byte.
 This is the most frequent file event.
 .It Dv QQ_FE_TRUNCATE
-A file truncated by
+Each truncate by
 .Lk https://man7.org/linux/man-pages/man2/ftruncate.2.html ftruncate(2)
 or by an open with
 .Dv O_TRUNC .
 .It Dv QQ_FE_CHMOD
-A change of the file mode.
+Each successful
+.Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2) ,
+.Lk https://man7.org/linux/man-pages/man2/fchmod.2.html fchmod(2)
+or
+.Lk https://man7.org/linux/man-pages/man2/fchmodat.2.html fchmodat(2) .
 .It Dv QQ_FE_CHOWN
-A change of the file owner or group.
+Each successful
+.Lk https://man7.org/linux/man-pages/man2/chown.2.html chown(2) ,
+.Lk https://man7.org/linux/man-pages/man2/fchown.2.html fchown(2)
+or
+.Lk https://man7.org/linux/man-pages/man2/fchownat.2.html fchownat(2) .
 .El
+.Pp
+Every class reports operations on regular files only, a
+.Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
+of a directory gives no event.
+An event means that the operation succeeded, not that it changed the file: a
+.Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
+to the mode the file already has gives an event too.
 .Pp
 .Xr quark_queue_default_attr 3
 sets it to zero, which means
