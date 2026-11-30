@@ -1245,6 +1245,33 @@ t_probe_all(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
+ * Maps are only created for the features that use them, and a program
+ * doesn't load without a map it refers to, so each feature must open on its
+ * own. The file tests do that for QQ_FILE, which not every kernel loads.
+ */
+static int
+t_probe_each(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	const int		 features[] = {
+		QQ_SOCK_CONN, QQ_DNS, QQ_SHM, QQ_TTY, QQ_PTRACE,
+		QQ_MODULE_LOAD, QQ_GETPID, QQ_MPROTECT
+	};
+	const int		 base = qa->flags;
+	size_t			 i;
+
+	for (i = 0; i < nitems(features); i++) {
+		qa->flags = base | features[i];
+		if (quark_queue_open(&qq, qa) != 0)
+			err(1, "%s: quark_queue_open with flag 0x%x",
+			    t->name, features[i]);
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
+/*
  * CI boxes are small, so quark_queue_open() only allocates the 4 MiB
  * floor. Create a 64 MiB ringbuf so RLIMIT_MEMLOCK / memcg accounting
  * is exercised on every kernel we test.
@@ -5232,6 +5259,130 @@ t_ecs_date(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * ECS puts the effective ids in process.{user,group} and the real and saved
+ * ones next to them, not inside process.user. The same goes for the parent
+ * and the leaders. The bare queue has no passwd or group entries, so the
+ * names are not checked. The ids are keywords in ECS, so strings.
+ */
+static int
+t_ecs_process_user(const struct test *t, struct quark_queue_attr *qa)
+{
+	const char		*keys[] = {
+		"user", "real_user", "saved_user",
+		"group", "real_group", "saved_group"
+	};
+	const char		*nested[] = {
+		"parent", "group_leader", "session_leader", "entry_leader"
+	};
+	struct quark_queue	 qq;
+	struct quark_process	*qps[1 + nitems(nested)];
+	struct quark_event	 event;
+	const char		*legacy[] = {
+		"group", "real_user", "real_group", "saved_user", "saved_group"
+	};
+	cJSON			*json, *proc, *id;
+	char			 want[16], *ecs = NULL;
+	size_t			 ecs_len = 0, i, j;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_ENTRY_LEADER;
+	/* qps[0] is the process, the others its parent and leaders */
+	for (i = 0; i < nitems(qps); i++) {
+		qps[i] = test_process_event(&qq, 100 + i, "/");
+		qps[i]->flags |= QUARK_F_PROC;
+		/* Distinct ids, i * 10 + the index in keys[] */
+		qps[i]->proc_euid = i * 10;
+		qps[i]->proc_uid = i * 10 + 1;
+		qps[i]->proc_suid = i * 10 + 2;
+		qps[i]->proc_egid = i * 10 + 3;
+		qps[i]->proc_gid = i * 10 + 4;
+		qps[i]->proc_sgid = i * 10 + 5;
+	}
+	qps[0]->proc_ppid = qps[1]->pid;
+	qps[0]->proc_pgid = qps[2]->pid;
+	qps[0]->proc_sid = qps[3]->pid;
+	qps[0]->proc_entry_leader = qps[4]->pid;
+
+	bzero(&event, sizeof(event));
+	event.process = qps[0];
+	assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+	json = cJSON_Parse(ecs);
+	assert(json != NULL);
+	for (i = 0; i < nitems(qps); i++) {
+		proc = cJSON_GetObjectItemCaseSensitive(json, "process");
+		if (i > 0)
+			proc = cJSON_GetObjectItemCaseSensitive(proc,
+			    nested[i - 1]);
+		for (j = 0; j < nitems(keys); j++) {
+			id = cJSON_GetObjectItemCaseSensitive(
+			    cJSON_GetObjectItemCaseSensitive(proc, keys[j]),
+			    "id");
+			snprintf(want, sizeof(want), "%zu", i * 10 + j);
+			if (!cJSON_IsString(id) || strcmp(id->valuestring, want))
+				errx(1, "%s %s.id is not \"%s\" in:\n%s",
+				    i > 0 ? nested[i - 1] : "process",
+				    keys[j], want, ecs);
+		}
+		/* user only has id and name, nothing nested */
+		for (j = 0; j < nitems(legacy); j++)
+			if (cJSON_GetObjectItemCaseSensitive(
+			    cJSON_GetObjectItemCaseSensitive(proc, "user"),
+			    legacy[j]) != NULL)
+				errx(1, "%s user.%s in:\n%s",
+				    i > 0 ? nested[i - 1] : "process",
+				    legacy[j], ecs);
+	}
+	cJSON_Delete(json);
+	free(ecs);
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * file.{uid,gid,inode} are keywords in ECS, so strings. The inode is 64 bits
+ * wide and must not be truncated.
+ */
+static int
+t_ecs_file_ids(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct quark_file	 file;
+	struct quark_event	 event = {
+		.events = QUARK_EV_FILE,
+		.file = &file
+	};
+	cJSON			*json, *f;
+	char			*ecs = NULL;
+	size_t			 ecs_len = 0, i;
+	const char		*keys[] = { "uid", "gid", "inode" };
+	const char		*want[] = { "1001", "1002", "18446744073709551615" };
+
+	quark_queue_init_bare(&qq);
+	bzero(&file, sizeof(file));
+	file.path = "/tmp/file";
+	file.op_mask = QUARK_FILE_OP_MODIFY;
+	file.uid = 1001;
+	file.gid = 1002;
+	file.inode = UINT64_MAX;
+	assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+	json = cJSON_Parse(ecs);
+	assert(json != NULL);
+	for (i = 0; i < nitems(keys); i++) {
+		f = cJSON_GetObjectItemCaseSensitive(
+		    cJSON_GetObjectItemCaseSensitive(json, "file"), keys[i]);
+		if (!cJSON_IsString(f) || strcmp(f->valuestring, want[i]))
+			errx(1, "file.%s is not \"%s\" in:\n%s",
+			    keys[i], want[i], ecs);
+	}
+	cJSON_Delete(json);
+	free(ecs);
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
 static int
 t_rule_path(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -6502,6 +6653,15 @@ t_map_freeze(const struct test *t, struct quark_queue_attr *qa)
 	assert(bpf_map_delete_elem(fd, &key64) == -EPERM);
 	close(fd);
 
+	quark_queue_close(&qq);
+
+	/* The init buffer comes with QQ_FILE, which not every kernel loads */
+	qa->flags |= QQ_FILE;
+	if (quark_queue_open(&qq, qa) != 0) {
+		warn("%s: no QQ_FILE, skipping the init buffer", __func__);
+		return (0);
+	}
+
 	/* init buffer: frozen and read-only for programs */
 	fd = find_map(&info, BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), 0, 1,
 	    "elastic_ebpf_events_init_buffer");
@@ -7640,6 +7800,7 @@ struct test all_tests[] = {
 	T(t_test_fs),
 	T_EBPF(t_probe),
 	T_EBPF(t_probe_all),
+	T_EBPF(t_probe_each),
 	T_EBPF(t_ringbuf_max),
 	T_KPROBE(t_probe),
 	T_NOVA(t_probe),
@@ -7718,6 +7879,8 @@ struct test all_tests[] = {
 	T(t_hanson),
 	T(t_hanson_escape),
 	T(t_ecs_date),
+	T(t_ecs_process_user),
+	T(t_ecs_file_ids),
 	T_EBPF(t_rule_path),
 	T_EBPF(t_rule_exec_change),
 	T_EBPF(t_rule_path2),
