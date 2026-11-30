@@ -2801,56 +2801,90 @@ mknod_path(char *buf, size_t len, const char *dir, const char *name)
 #ifdef __x86_64__
 /*
  * 1 if the kernel takes 32-bit syscalls. Without them, CONFIG_IA32_EMULATION
- * off or ia32_emulation=0, int $0x80 kills the task: try it in a child.
+ * off or ia32_emulation=0, int $0x80 faults instead of returning ENOSYS: probe
+ * in a child with getpid, which gives no event a test waits for.
  */
 static int
-ia32_syscalls(void)
+have_ia32_syscalls(void)
 {
-	pid_t	pid;
-	int	status;
+	pid_t child;
+	long ret;
+	int status;
 
-	if ((pid = fork()) == -1)
-		err(1, "fork");
-	if (pid == 0) {
-		long	r = 20;		/* __NR_getpid of i386 */
-
-		__asm__ volatile ("int $0x80"
-		    : "+a" (r)
-		    :
-		    : "memory", "cc", "r8", "r9", "r10", "r11");
-		_exit(r > 0 ? 0 : 1);
+	if ((child = fork()) == -1)
+		err(1, "fork ia32 probe");
+	if (child == 0) {
+		if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == -1)
+			err(1, "disable ia32 probe core dumps");
+		__asm__ volatile("int $0x80"
+		    : "=a" (ret)
+		    : "0" (20) /* i386 getpid */
+		    : "r8", "r9", "r10", "r11", "memory", "cc");
+		if ((int)ret != getpid())
+			errx(1, "ia32 getpid returned %d", (int)ret);
+		_exit(0);
 	}
-	if (waitpid(pid, &status, 0) == -1)
-		err(1, "waitpid");
+	while (waitpid(child, &status, 0) == -1) {
+		if (errno != EINTR)
+			err(1, "waitpid ia32 probe");
+	}
+	if (WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV)
+		return (0);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "ia32 ABI probe failed");
+	return (1);
+}
 
-	return (WIFEXITED(status) && WEXITSTATUS(status) == 0);
+/*
+ * A page below 4GB, or NULL. MAP_32BIT can fail with ENOMEM though its window
+ * has room, as on 6.2 with a queue open: then try fixed addresses below 4GB.
+ * Kernels before 4.17 take MAP_FIXED_NOREPLACE as a hint, check the address.
+ */
+static char *
+low_page(void)
+{
+	static const unsigned long	 hints[] = {
+		0x10000000, 0x20000000, 0x30000000, 0x90000000, 0xc0000000
+	};
+	char				*p;
+	size_t				 i;
+
+	p = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+	if (p != MAP_FAILED)
+		return (p);
+	warn("mmap MAP_32BIT, trying fixed addresses");
+	for (i = 0; i < nitems(hints); i++) {
+		p = mmap((void *)hints[i], 4096, PROT_READ | PROT_WRITE,
+		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+		if (p == MAP_FAILED)
+			continue;
+		if ((unsigned long)p < 0x100000000UL - 4096)
+			return (p);
+		if (munmap(p, 4096) == -1)
+			err(1, "munmap");
+	}
+
+	return (NULL);
 }
 
 /*
  * mknod(2) as a 32-bit task makes it, through int $0x80 and the ia32 syscall
- * table, which takes 32-bit pointers: the path goes in a page below 4GB.
- * Only call it if ia32_syscalls() says the kernel takes them.
+ * table, which takes 32-bit pointers: the path goes in buf, a page from
+ * low_page(). Only call it if have_ia32_syscalls() says the kernel takes them.
  */
 static int
-mknod_ia32(const char *path, mode_t mode)
+mknod_ia32(char *buf, const char *path, mode_t mode)
 {
-	char	*buf;
 	long	 r;
 
-	if (strlen(path) >= 4096)
+	if (strlcpy(buf, path, 4096) >= 4096)
 		errx(1, "path too long");
-	buf = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
-	if (buf == MAP_FAILED)
-		err(1, "mmap");
-	strlcpy(buf, path, 4096);
 	r = 14;			/* __NR_mknod of i386 */
 	__asm__ volatile ("int $0x80"
 	    : "+a" (r)
 	    : "b" (buf), "c" (mode), "d" (0)
 	    : "memory", "cc", "r8", "r9", "r10", "r11");
-	if (munmap(buf, 4096) == -1)
-		err(1, "munmap");
 	if (r < 0) {
 		errno = -r;
 		return (-1);
@@ -2873,6 +2907,7 @@ file_mknod_run(struct quark_queue_attr *qa)
 	char				 moved[sizeof(dir) + 8];
 #ifdef __x86_64__
 	char				 ia32[sizeof(dir) + 8];
+	char				*low;
 	int				 has_ia32;
 #endif
 	mode_t				 omask;
@@ -2886,7 +2921,7 @@ file_mknod_run(struct quark_queue_attr *qa)
 #ifdef __x86_64__
 	mknod_path(ia32, sizeof(ia32), dir, "ia32");
 	/* Before the queue, the child is not a file event */
-	has_ia32 = ia32_syscalls();
+	has_ia32 = have_ia32_syscalls();
 #endif
 	mknod_path(reg, sizeof(reg), dir, "reg");
 	mknod_path(notype, sizeof(notype), dir, "notype");
@@ -2926,9 +2961,13 @@ file_mknod_run(struct quark_queue_attr *qa)
 	/* A 32-bit task, the syscall kprobes need the ia32 wrapper */
 	if (!has_ia32)
 		warnx("no 32-bit syscalls, skipping the ia32 mknod");
+	else if ((low = low_page()) == NULL)
+		warnx("no page below 4GB, skipping the ia32 mknod");
 	else {
-		if (mknod_ia32(ia32, S_IFREG | 0644) == -1)
+		if (mknod_ia32(low, ia32, S_IFREG | 0644) == -1)
 			err(1, "mknod ia32 %s", ia32);
+		if (munmap(low, 4096) == -1)
+			err(1, "munmap");
 		if (stat(ia32, &st) == -1)
 			err(1, "stat");
 		assert_no_bpf_state(&qq, "mknod ia32");
@@ -9713,48 +9752,13 @@ bpf_load_call(struct bpf_load_results *results, u32 cmd,
 }
 
 #ifdef __x86_64__
-/*
- * Without ia32 emulation, int $0x80 faults instead of returning ENOSYS.
- * Probe in a child with getpid, which cannot emit a BPF load event.
- */
-static int
-bpf_load_have_compat(void)
-{
-	pid_t child;
-	long ret;
-	int status;
-
-	if ((child = fork()) == -1)
-		err(1, "fork ia32 probe");
-	if (child == 0) {
-		if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == -1)
-			err(1, "disable ia32 probe core dumps");
-		__asm__ volatile("int $0x80"
-		    : "=a" (ret)
-		    : "0" (20) /* i386 getpid */
-		    : "r8", "r9", "r10", "r11", "memory", "cc");
-		if ((int)ret != getpid())
-			errx(1, "ia32 getpid returned %d", (int)ret);
-		_exit(0);
-	}
-	while (waitpid(child, &status, 0) == -1) {
-		if (errno != EINTR)
-			err(1, "waitpid ia32 probe");
-	}
-	if (WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV)
-		return (0);
-	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-		errx(1, "ia32 ABI probe failed");
-	return (1);
-}
-
 /* A 64-bit process can enter the real ia32 syscall ABI through int $0x80. */
 static int
 bpf_load_compat(union bpf_attr *attr, u32 size)
 {
 	long ret;
 
-	if (!bpf_load_have_compat()) {
+	if (!have_ia32_syscalls()) {
 		errno = ENOSYS;
 		return (-1);
 	}
@@ -10060,26 +10064,27 @@ bpf_load_child(struct bpf_load_results *results, int have_syscall)
 
 #ifdef __x86_64__
 	/* Every embedded pointer as well as the attr must fit the ia32 ABI. */
-	uattr = mmap(NULL, (size_t)pagesize, PROT_READ | PROT_WRITE,
-	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
-	if (uattr == MAP_FAILED)
-		err(1, "mmap compat attr");
-	memcpy((char *)uattr + sizeof(attr), insns, sizeof(insns));
-	memcpy((char *)uattr + sizeof(attr) + sizeof(insns), "GPL", 4);
-	bpf_load_attr(uattr, (void *)((char *)uattr + sizeof(attr)),
-	    nitems(insns), "quark_t_compat");
-	((union bpf_attr *)uattr)->license = (u64)(uintptr_t)((char *)uattr +
-	    sizeof(attr) + sizeof(insns));
-	fd = bpf_load_compat(uattr, sizeof(attr));
-	saved_errno = errno;
-	if (fd == -1 && saved_errno == ENOSYS)
-		warnx("%s: ia32 ABI unavailable, skipping compat load", __func__);
+	if ((uattr = low_page()) == NULL)
+		warnx("%s: no page below 4GB, skipping compat load", __func__);
 	else {
-		assert(fd >= 0);
-		bpf_load_result(results, fd, saved_errno, uattr, 1, 0);
+		memcpy((char *)uattr + sizeof(attr), insns, sizeof(insns));
+		memcpy((char *)uattr + sizeof(attr) + sizeof(insns), "GPL", 4);
+		bpf_load_attr(uattr, (void *)((char *)uattr + sizeof(attr)),
+		    nitems(insns), "quark_t_compat");
+		((union bpf_attr *)uattr)->license =
+		    (u64)(uintptr_t)((char *)uattr + sizeof(attr) + sizeof(insns));
+		fd = bpf_load_compat(uattr, sizeof(attr));
+		saved_errno = errno;
+		if (fd == -1 && saved_errno == ENOSYS)
+			warnx("%s: ia32 ABI unavailable, skipping compat load",
+			    __func__);
+		else {
+			assert(fd >= 0);
+			bpf_load_result(results, fd, saved_errno, uattr, 1, 0);
+		}
+		if (munmap(uattr, 4096) == -1)
+			err(1, "munmap compat attr");
 	}
-	if (munmap(uattr, (size_t)pagesize) == -1)
-		err(1, "munmap compat attr");
 #endif
 
 	/* Keep a successful non-LOAD operation among the fixture calls. */

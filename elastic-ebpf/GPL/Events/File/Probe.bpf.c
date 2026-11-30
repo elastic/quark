@@ -2051,9 +2051,11 @@ static void mknod_armed__add(u64 v)
     u32 zero = 0;
     u64 *n   = bpf_map_lookup_elem(&mknod_armed, &zero);
 
-    // The result is not used: an atomic add that 4.18 has
+    // Relaxed with the result unused compiles to BPF_XADD, lock +=, that
+    // 4.18 has. __sync_fetch_and_add() compiles to atomic_fetch_add with
+    // -mcpu=v3, the default of clang 20, and kernels before 5.12 reject it.
     if (n)
-        __sync_fetch_and_add(n, v);
+        (void)__atomic_fetch_add(n, v, __ATOMIC_RELAXED);
 }
 
 /*
