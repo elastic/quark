@@ -1249,19 +1249,65 @@ t_probe_all(const struct test *t, struct quark_queue_attr *qa)
  * floor. Create a 64 MiB ringbuf so RLIMIT_MEMLOCK / memcg accounting
  * is exercised on every kernel we test.
  */
+static void
+ringbuf_max_dump(const char *when)
+{
+	const char	*files[] = {
+		"/proc/sys/kernel/osrelease",
+		"/proc/meminfo",
+		"/proc/buddyinfo",
+		"/sys/fs/cgroup/memory.stat",
+	};
+	char		 line[256];
+	FILE		*f;
+	size_t		 i;
+
+	fprintf(stderr, "--- t_ringbuf_max memory %s ---\n", when);
+	for (i = 0; i < nitems(files); i++) {
+		if ((f = fopen(files[i], "r")) == NULL) {
+			fprintf(stderr, "%s: %s\n", files[i], strerror(errno));
+			continue;
+		}
+		fprintf(stderr, "== %s\n", files[i]);
+		while (fgets(line, sizeof(line), f) != NULL)
+			fputs(line, stderr);
+		fclose(f);
+	}
+}
+
 static int
 t_ringbuf_max(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue	 qq;
-	int			 fd;
+	int			 fd, saved, retry;
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "%s: quark_queue_open", t->name);
 
 	fd = bpf_map_create(BPF_MAP_TYPE_RINGBUF, "quark_test_ringbuf",
 	    0, 0, 1U << 26, NULL);
-	if (fd < 0)
+	if (fd < 0) {
+		/*
+		 * Diagnostics: CI guests are gone after the run, so print
+		 * what the memory looked like, then retry to tell
+		 * not-yet-freed memory from a guest that is too small.
+		 */
+		saved = errno;
+		ringbuf_max_dump("at failure");
+		for (retry = 1; retry <= 5 && fd < 0; retry++) {
+			sleep(1);
+			fd = bpf_map_create(BPF_MAP_TYPE_RINGBUF,
+			    "quark_test_ringbuf", 0, 0, 1U << 26, NULL);
+			fprintf(stderr, "t_ringbuf_max: retry %d after %ds: %s\n",
+			    retry, retry, fd < 0 ? strerror(errno) : "ok");
+		}
+		if (fd < 0)
+			ringbuf_max_dump("after retries");
+		else
+			close(fd);
+		errno = saved;
 		err(1, "%s: bpf_map_create 64MiB ringbuf", t->name);
+	}
 	close(fd);
 
 	quark_queue_close(&qq);
