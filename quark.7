@@ -348,9 +348,13 @@ The guest has 512 MiB of memory unless
 .Ev KRUN_MEM
 sets another size, as in
 .Ql KRUN_MEM=1G .
-Kexec handover is always disabled with
-.Ql kho=off :
-on kernels that support it, it reserves memory that the tests need.
+Kexec handover is disabled by default with
+.Ql kho=off ,
+since on kernels that support it, it reserves memory that the tests need.
+.Ev KRUN_APPEND
+comes later on the command line, so
+.Ql KRUN_APPEND=kho=on
+turns it back on.
 .Pp
 These scripts require KVM access and therefore must be executed on a host
 kernel as root.

@@ -312,9 +312,11 @@ Kernel parameters can be added through the <code class="Ev">KRUN_APPEND</code>
 </div>
 The guest has 512 MiB of memory unless <code class="Ev">KRUN_MEM</code> sets
   another size, as in &#x2018;<code class="Li">KRUN_MEM=1G</code>&#x2019;. Kexec
-  handover is always disabled with
-  &#x2018;<code class="Li">kho=off</code>&#x2019;: on kernels that support it,
-  it reserves memory that the tests need.
+  handover is disabled by default with
+  &#x2018;<code class="Li">kho=off</code>&#x2019;, since on kernels that support
+  it, it reserves memory that the tests need.
+  <code class="Ev">KRUN_APPEND</code> comes later on the command line, so
+  &#x2018;<code class="Li">KRUN_APPEND=kho=on</code>&#x2019; turns it back on.
 <p class="Pp">These scripts require KVM access and therefore must be executed on
     a host kernel as root. They are unsuitable for container environments; the
     <span class="Pa">docker</span> targets only build
