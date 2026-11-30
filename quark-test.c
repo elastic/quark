@@ -634,7 +634,7 @@ usage(void)
 {
 	fprintf(stderr, "usage: %s -h\n",
 	    program_invocation_short_name);
-	fprintf(stderr, "usage: %s [-1bKkRtv] [-x test] [tests ...]\n",
+	fprintf(stderr, "usage: %s [-1bKkRtv] [-x test[,...]] [tests ...]\n",
 	    program_invocation_short_name);
 	fprintf(stderr, "usage: %s -l\n",
 	    program_invocation_short_name);
@@ -9562,6 +9562,24 @@ toggle_test(const char *name, int excluded)
 #define exclude_test(_n) toggle_test(_n, 1)
 #define include_test(_n) toggle_test(_n, 0)
 
+/*
+ * Exclude each test of a comma separated list. CI passes the arguments on the
+ * guest kernel command line, and old kernels panic past 32 init arguments, so
+ * a long list must fit in one argument.
+ */
+static void
+exclude_tests(const char *arg)
+{
+	char	*list, *name, *last;
+
+	if ((list = strdup(arg)) == NULL)
+		err(1, "strdup");
+	for (name = strtok_r(list, ",", &last); name != NULL;
+	     name = strtok_r(NULL, ",", &last))
+		exclude_test(name);
+	free(list);
+}
+
 static int
 run_test_doit(struct test *t, struct quark_queue_attr *qa)
 {
@@ -9974,7 +9992,7 @@ main(int argc, char *argv[])
 			display_version();
 			break;	/* NOTREACHED */
 		case 'x':
-			exclude_test(optarg);
+			exclude_tests(optarg);
 			break;
 		default:
 			usage();
