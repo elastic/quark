@@ -169,7 +169,8 @@ LIBQUARK_SRCS:=			\
 	nova_queue.c		\
 	qbtf.c			\
 	quark.c			\
-	qutil.c
+	qutil.c			\
+	sha256.c
 # CJSON
 # We build the source directly as it's just one file
 ifndef SYSLIB

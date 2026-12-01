@@ -383,3 +383,11 @@ Changes from 0.11 to 0.12
   o Go: QQ_RELATIONS, and Process got Parent, GroupLeader, SessionLeader
     and EntryLeader, filled by GetEvent, Lookup and Snapshot when the
     queue has it.
+  o quark_process.proc_entity_id is now derived from sha256(boot_id, pid,
+    start time in clock ticks) so a process gets the same id whether seen by
+    an event or by /proc, and ids don't repeat across hosts or boots. Still
+    16 characters + NUL. A leading '!' means the boot id was unavailable.
+  o An event whose start time differs, in clock ticks, from the one cached
+    for its pid is now a different process, as after a lost exit: it gets a
+    new quark_process{}, with its own proc_entity_id and proc_time_boot,
+    like a fork for a pid that exited. Not done with QQ_THREAD_EVENTS.

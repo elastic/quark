@@ -1756,6 +1756,7 @@ fork_exec_exit(const struct test *t, struct quark_queue_attr *qa, int relative)
 	assert(qp->proc_entry_leader != 0);
 	assert(qp->proc_entry_leader_type != QUARK_ELT_UNKNOWN);
 	assert(strlen(qp->proc_entity_id) == 16);
+	assert(qp->proc_entity_id[0] != '!');
 	/* XXX TODO check tty_major and tty_minor for self in the future */
 #if 0
 	assert(qp->proc_tty_major != QUARK_TTY_UNKNOWN);
@@ -1844,6 +1845,191 @@ fork_exec_exit(const struct test *t, struct quark_queue_attr *qa, int relative)
 	    cJSON_GetObjectItemCaseSensitive(json_process, "parent"), parent);
 	cJSON_Delete(json);
 	free(ecs);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * Recompute entity_id from /proc only, independently of the library, so the
+ * algorithm is pinned and the event path is checked against what a /proc
+ * scrape of the same process sees.
+ */
+static void
+expected_entity_id(pid_t pid, char out[17])
+{
+	char		 path[64], buf[4096], bootid[64];
+	char		*p;
+	FILE		*f;
+	size_t		 n;
+	unsigned long long starttime;
+	struct qsha256	 ctx;
+	u8		 digest[QSHA256_DIGEST_LEN];
+	u32		 pid_le;
+	u64		 ticks_le;
+	int		 i;
+
+	/* boot_id */
+	if ((f = fopen("/proc/sys/kernel/random/boot_id", "r")) == NULL)
+		err(1, "boot_id");
+	if (fgets(bootid, sizeof(bootid), f) == NULL)
+		err(1, "boot_id read");
+	fclose(f);
+	bootid[strcspn(bootid, "\n")] = 0;
+
+	/* starttime is field 22, comm may hold spaces, so skip past ')' */
+	snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+	if ((f = fopen(path, "r")) == NULL)
+		err(1, "%s", path);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = 0;
+	if ((p = strrchr(buf, ')')) == NULL)
+		errx(1, "bad stat");
+	p += 2;				/* now at field 3 */
+	for (i = 3; i < 22; i++) {
+		if ((p = strchr(p, ' ')) == NULL)
+			errx(1, "bad stat");
+		p++;
+	}
+	starttime = strtoull(p, NULL, 10);
+
+	pid_le = htole32(pid);
+	ticks_le = htole64(starttime);
+	qsha256_init(&ctx);
+	qsha256_update(&ctx, bootid, strlen(bootid));
+	qsha256_update(&ctx, &pid_le, sizeof(pid_le));
+	qsha256_update(&ctx, &ticks_le, sizeof(ticks_le));
+	qsha256_final(&ctx, digest);
+	if (qb64_ntop(digest, 12, out, 17) == -1)
+		errx(1, "qb64_ntop");
+}
+
+static int
+t_entity_id(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	const struct quark_process	*qp;
+	char				 expected[17];
+	int				 pfd[2];
+	pid_t				 child;
+	u8				 digest[QSHA256_DIGEST_LEN];
+	struct qsha256			 ctx;
+	char				 hex[2 * QSHA256_DIGEST_LEN + 1];
+	int				 i;
+
+	/* SHA-256("abc"), FIPS 180-4 */
+	qsha256_init(&ctx);
+	qsha256_update(&ctx, "a", 1);
+	qsha256_update(&ctx, "bc", 2);
+	qsha256_final(&ctx, digest);
+	for (i = 0; i < QSHA256_DIGEST_LEN; i++)
+		snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+	assert(!strcmp(hex, "ba7816bf8f01cfea414140de5dae2223"
+	    "b00361a396177a9cb410ff61f20015ad"));
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	/* Seen by /proc scrape when the queue opened */
+	qp = quark_process_lookup(&qq, getpid());
+	assert(qp != NULL);
+	assert(qp->flags & QUARK_F_PROC);
+	expected_entity_id(getpid(), expected);
+	assert(!strcmp(qp->proc_entity_id, expected));
+
+	/*
+	 * Seen by events, start time in nanoseconds. The child stays alive
+	 * until we computed the expected value from its /proc entry.
+	 */
+	if (pipe(pfd) == -1)
+		err(1, "pipe");
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		char c;
+
+		close(pfd[1]);
+		(void)read(pfd[0], &c, 1);
+		_exit(0);
+	}
+	close(pfd[0]);
+	expected_entity_id(child, expected);
+	close(pfd[1]);
+	qev = drain_for_pid(&qq, child);
+	assert(qev->process != NULL);
+	assert(qev->process->flags & QUARK_F_PROC);
+	assert(!strcmp(qev->process->proc_entity_id, expected));
+	if (waitpid(child, NULL, 0) == -1)
+		err(1, "waitpid");
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * A fork on a pid we still have cached from a process whose exit we never saw
+ * (or saw but gc didn't collect) is a different process: it must get its own
+ * entity_id, while events of the same process, with a start time differing
+ * below clock tick resolution, must keep it.
+ */
+static const struct quark_event *
+inject_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime)
+{
+	struct raw_event	*raw;
+
+	if ((raw = raw_event_alloc(type)) == NULL)
+		err(1, "raw_event_alloc");
+	raw->pid = pid;
+	raw->tid = pid;
+	raw->time = ns_clock();
+	raw->task.start_boottime = start_boottime;
+	raw->task.ppid = 1;
+	if (raw_event_insert(qq, raw) == -1)
+		errx(1, "raw_event_insert");
+
+	return (drain_for_pid(qq, pid));
+}
+
+static int
+t_entity_id_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	char				 first[17], second[17];
+	/* Not a pid that exists, we're the only ones to know about it */
+	const u32			 pid = 4000000 - 1;
+	const u64			 tick = NS_PER_S / sysconf(_SC_CLK_TCK);
+	const u64			 start1 = 1000 * NS_PER_S + 3 * tick;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1 + 1234);
+	assert(qev->process != NULL);
+	assert(qev->process->proc_entity_id[0] != 0);
+	strlcpy(first, qev->process->proc_entity_id, sizeof(first));
+
+	/* Same process, different sub-tick precision, same id */
+	qev = inject_task(&qq, RAW_EXIT_THREAD, pid, start1 + 5678);
+	assert(!strcmp(qev->process->proc_entity_id, first));
+	assert(qev->process->flags & QUARK_F_EXIT);
+
+	/* The exit was seen, but gc hasn't collected: a new process */
+	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1 + 10 * tick);
+	assert(qev->process->proc_entity_id[0] != 0);
+	assert(strcmp(qev->process->proc_entity_id, first));
+	assert(!(qev->process->flags & QUARK_F_EXIT));
+	assert(qev->process->proc_time_boot == start1 + 10 * tick);
+	strlcpy(second, qev->process->proc_entity_id, sizeof(second));
+
+	/* Its exit is lost, the next process is only seen by its own exit */
+	qev = inject_task(&qq, RAW_EXIT_THREAD, pid, start1 + 20 * tick);
+	assert(strcmp(qev->process->proc_entity_id, second));
+	assert(strcmp(qev->process->proc_entity_id, first));
 
 	quark_queue_close(&qq);
 
@@ -9390,6 +9576,10 @@ struct test all_tests[] = {
 	T_NOVA(t_probe),
 	T_KPROBE(t_kprobe_clockid),
 	T_EBPF(t_cloexec),
+	T_EBPF(t_entity_id),
+	T_KPROBE(t_entity_id),
+	T_EBPF(t_entity_id_pid_reuse),
+	T_KPROBE(t_entity_id_pid_reuse),
 	T_KPROBE(t_cloexec),
 	T_EBPF(t_os_release),
 	T_KPROBE(t_os_release),

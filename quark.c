@@ -120,6 +120,8 @@ RB_GENERATE(group_by_gid, quark_group, entry, quark_group_cmp);
  */
 struct quark {
 	unsigned int	hz;
+	/* Kernel boot UUID, set once by quark_init(), empty if unreadable */
+	char		boot_id[40];
 } quark;
 
 static inline unsigned int
@@ -891,12 +893,37 @@ process_by_pid_cmp(struct quark_process *a, struct quark_process *b)
 	return (0);
 }
 
+/*
+ * entity_id identifies a process across every way quark can learn about it
+ * (events or /proc) and across hosts and boots:
+ *
+ *	base64(sha256(boot_id || pid_le32 || start_ticks_le64)[0:12])
+ *
+ * start_ticks is the start time in clock ticks since boot. That is the
+ * resolution of /proc/<pid>/stat starttime, the coarsest source, and the
+ * kernel derives it by dividing start_boottime by NS_PER_S / hz, so doing
+ * the same to the nanosecond value coming from eBPF yields the very same
+ * number. This is what makes the id independent of how the process was seen.
+ *
+ * boot_id is /proc/sys/kernel/random/boot_id, a random UUID regenerated on
+ * every boot. It is not namespaced, so every container on a node reads the
+ * host's. If it can't be read the id is still stable, but only unique within
+ * the host and boot: it is marked by a leading '!', as it's not a base64
+ * character.
+ *
+ * 12 bytes of digest is 16 base64 characters with no padding, which is what
+ * proc_entity_id[17] holds; the marker costs one of them.
+ */
 static void
 process_entity_id(struct quark_process *qp)
 {
+	struct qsha256	ctx;
+	u8		digest[QSHA256_DIGEST_LEN];
 	u32		pid32_le;
-	u64		ns_le;
-	u8		digest[sizeof(pid32_le) + sizeof(ns_le)];
+	u64		ticks_le;
+	unsigned int	hz;
+	int		degraded;
+	char		b64[17];
 
 	/* No proc_time_boot, bail */
 	if ((qp->flags & QUARK_F_PROC) == 0)
@@ -904,15 +931,28 @@ process_entity_id(struct quark_process *qp)
 	/* Already computed, bail */
 	if (qp->proc_entity_id[0] != 0)
 		return;
+	if ((hz = quark_hz()) == 0)
+		return;
 
+	degraded = quark.boot_id[0] == 0;
 	pid32_le = htole32(qp->pid);
-	ns_le = htole64(qp->proc_time_boot);
+	ticks_le = htole64(qp->proc_time_boot / (NS_PER_S / hz));
 
-	memcpy(digest, &pid32_le, sizeof(pid32_le));
-	memcpy(digest + sizeof(pid32_le), &ns_le, sizeof(ns_le));
-	if (qb64_ntop(digest, sizeof(digest), qp->proc_entity_id,
-	    sizeof(qp->proc_entity_id)) == -1)
-		qp->proc_entity_id[0] = 0;
+	qsha256_init(&ctx);
+	qsha256_update(&ctx, quark.boot_id, strlen(quark.boot_id));
+	qsha256_update(&ctx, &pid32_le, sizeof(pid32_le));
+	qsha256_update(&ctx, &ticks_le, sizeof(ticks_le));
+	qsha256_final(&ctx, digest);
+
+	if (qb64_ntop(digest, 12, b64, sizeof(b64)) == -1)
+		return;
+	/* The marker replaces the last character */
+	if (degraded) {
+		qp->proc_entity_id[0] = '!';
+		memcpy(qp->proc_entity_id + 1, b64, 15);
+		qp->proc_entity_id[16] = 0;
+	} else
+		memcpy(qp->proc_entity_id, b64, sizeof(b64));
 }
 
 /*
@@ -3135,6 +3175,53 @@ quark_cmdline_iter_next(struct quark_cmdline_iter *qcmdi)
 	return (arg);
 }
 
+/*
+ * A start time that differs from the cached one, in clock ticks, means the pid
+ * now belongs to another process: we lost the exit of the one we knew. That
+ * happens when the ring buffer overflows, and before gc collected an entry
+ * whose exit we did see. Ticks, because an entry that was scraped from /proc
+ * only has that resolution, while events have nanoseconds.
+ *
+ * Not with QQ_THREAD_EVENTS, there a kprobe sample comes from a thread, whose
+ * start time is its own and not the process'.
+ */
+static int
+process_start_changed(struct quark_queue *qq, const struct quark_process *qp,
+    u64 start_boottime)
+{
+	u64		tick_ns;
+	unsigned int	hz;
+
+	if (qq->flags & QQ_THREAD_EVENTS)
+		return (0);
+	if ((hz = quark_hz()) == 0)
+		return (0);
+	if (qp->proc_time_boot == 0 || start_boottime == 0)
+		return (0);
+	tick_ns = NS_PER_S / hz;
+
+	return (qp->proc_time_boot / tick_ns != start_boottime / tick_ns);
+}
+
+/* The task of a raw event, or NULL if it carries none */
+static const struct raw_task *
+raw_event_task(const struct raw_event *src)
+{
+	switch (src->type) {
+	case RAW_WAKE_UP_NEW_TASK:
+	case RAW_EXIT_THREAD:
+	case RAW_ID_CHANGE:
+	case RAW_GETPID:
+		return (&src->task);
+	case RAW_EXEC:
+		if (src->exec.flags & RAW_EXEC_F_EXT)
+			return (&src->exec.ext.task);
+		/* FALLTHROUGH */
+	default:
+		return (NULL);
+	}
+}
+
 static void
 raw_event_process1(struct quark_queue *qq, struct raw_event *src,
     struct quark_event *dst)
@@ -3230,11 +3317,12 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		qp->proc_cap_bset = raw_task->cap_bset;
 		qp->proc_cap_ambient = raw_task->cap_ambient;
 		/*
-		 * Never change proc_time_boot after set, if we get
+		 * Never change proc_time_boot for the same process, if we get
 		 * proc_time_boot from /proc it has less precision, so the
 		 * values would differ after an exec/exit. It makes more sense
 		 * for this to be immutable than to "upgrade" to the higher
-		 * precision one.
+		 * precision one. A different process on the same pid gets it
+		 * replaced, see raw_event_process().
 		 */
 		if (qp->proc_time_boot == 0)
 			qp->proc_time_boot = raw_task->start_boottime;
@@ -3317,20 +3405,26 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 	struct quark_event	*dst;
 	struct raw_event	*agg;
 	struct quark_process	*qp;
+	const struct raw_task	*raw_task;
 
 	dst = &qq->event_storage;
 
 	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
+	raw_task = raw_event_task(src);
 	/*
 	 * A fork for a PID we saw exit is a reused PID, the old process gives
 	 * it away but stays until freed, relations might point to it. So does
 	 * a retained one on any event, a new process whose fork went unseen. A
 	 * kprobe thread event is a fork of a live process from the same opid,
-	 * the exit of one of its threads sets QUARK_F_EXIT.
+	 * the exit of one of its threads sets QUARK_F_EXIT. An event with a
+	 * start time that differs from the cached one is also a new process,
+	 * its predecessor's exit was lost.
 	 */
 	if (qp->retained || (src->type == RAW_WAKE_UP_NEW_TASK &&
-	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid)) {
+	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid) ||
+	    (raw_task != NULL &&
+	    process_start_changed(qq, qp, raw_task->start_boottime))) {
 		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
 		process_unlink_container(qp);
 		/* Not queued if only a thread exit was seen, it would leak */
@@ -4587,6 +4681,29 @@ const quark_can_aggregate_fn base_agg_matrix_min[RAW_NUM_TYPES][RAW_NUM_TYPES] =
 };
 
 static int
+read_boot_id(char *dst, size_t dst_len)
+{
+	char	*buf;
+	size_t	 len;
+
+	if ((buf = load_file_path_nostat("/proc/sys/kernel/random/boot_id",
+	    &len)) == NULL)
+		return (-1);
+	/* chomp, a UUID is 36 characters */
+	while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == 0))
+		len--;
+	if (len == 0 || len >= dst_len) {
+		free(buf);
+		return (-1);
+	}
+	memcpy(dst, buf, len);
+	dst[len] = 0;
+	free(buf);
+
+	return (0);
+}
+
+static int
 quark_init(void)
 {
 	unsigned int	hz;
@@ -4606,6 +4723,9 @@ quark_init(void)
 		qwarnx("can't sample the boottime epoch");
 		return (errno = ERANGE, -1);
 	}
+	/* Best effort, entity_id is marked degraded without it */
+	if (read_boot_id(quark.boot_id, sizeof(quark.boot_id)) == -1)
+		quark.boot_id[0] = 0;
 	quark_hz_set(hz);
 
 	return (0);

@@ -81,4 +81,18 @@ void		*reallocarray(void *, size_t, size_t);
 int		qb64_ntop(u_char const *, size_t, char *, size_t);
 int 		qb64_pton(char const *, u_char *, size_t);
 
+/*
+ * SHA-256, see sha256.c
+ */
+#define QSHA256_DIGEST_LEN	32
+struct qsha256 {
+	u32	h[8];
+	u64	len;
+	u8	buf[64];
+	size_t	buflen;
+};
+void		qsha256_init(struct qsha256 *);
+void		qsha256_update(struct qsha256 *, const void *, size_t);
+void		qsha256_final(struct qsha256 *, u8 [QSHA256_DIGEST_LEN]);
+
 #endif	/* _COMPAT_H */
