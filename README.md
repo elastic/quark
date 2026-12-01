@@ -75,7 +75,7 @@ An internal cache of processes is kept that can be looked up via [quark\_process
 
 [*PATHS*](#PATHS)
 
-The EBPF backend builds paths from the root directory of the process, which [chroot(2)](https://linux.die.net/man/2/chroot) changes. With `QQ_MNTNS_PATHS`, see [quark\_queue\_open(3)](https://elastic.github.io/quark/quark_queue_open.3.html), it builds them from the root of its mount namespace, which [chroot(2)](https://linux.die.net/man/2/chroot) does not change.
+The EBPF backend builds paths from the root directory of the process, which [chroot(2)](https://linux.die.net/man/2/chroot) changes. With `QQ_MNTNS_PATHS`, see [quark\_queue\_open(3)](https://elastic.github.io/quark/quark_queue_open.3.html), it builds them from the root of the process's mount namespace, which [chroot(2)](https://linux.die.net/man/2/chroot) does not change.
 
 [*TRANSPARENCY*](#TRANSPARENCY)
 
