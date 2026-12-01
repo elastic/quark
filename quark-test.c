@@ -20,6 +20,7 @@
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 
 #include <linux/fs.h>
@@ -41,6 +42,7 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <limits.h>
+#include <poll.h>
 #include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1186,6 +1188,112 @@ fork_sock_write(u16 port, int type, u16 *bound_port)
 	    bound_port));
 }
 
+enum disconnect_how {
+	DISCONNECT_REFUSED,
+	DISCONNECT_REFUSED_NONBLOCK,
+	DISCONNECT_ABORT,
+	DISCONNECT_UNSPEC,
+};
+
+/*
+ * Fork a child that connects to the af loopback in a way that has the kernel
+ * call tcp_disconnect() on its socket:
+ *  REFUSED		nothing listens and connect() blocks until it fails.
+ *  REFUSED_NONBLOCK	nothing listens, the child waits for the socket to
+ *			become writable and calls connect() again to learn
+ *			the error, as HAProxy does.
+ *  ABORT		the child writes PATTERN and closes with a zero linger
+ *			timeout, tcp_close() then calls tcp_disconnect().
+ *  UNSPEC		the child writes PATTERN and disconnects with
+ *			connect(AF_UNSPEC) before closing the socket.
+ */
+static pid_t
+fork_sock_disconnect(int af, enum disconnect_how how, u16 *port)
+{
+	struct sockaddr_storage	ss;
+	struct sockaddr		unspec;
+	socklen_t		sslen;
+	struct pollfd		pfd;
+	struct linger		lg;
+	pid_t			child;
+	int			status, bound_fd, fd, nonblock;
+
+	assert_localhost();
+
+	sslen = sockaddr_local(af, 0, 0, &ss);
+	if ((bound_fd = socket(af, SOCK_STREAM, 0)) == -1)
+		err(1, "socket");
+	if (bind(bound_fd, (struct sockaddr *)&ss, sslen) == -1)
+		err(1, "bind");
+	if ((how == DISCONNECT_ABORT || how == DISCONNECT_UNSPEC) &&
+	    listen(bound_fd, 1) == -1)
+		err(1, "listen");
+	sslen = sizeof(ss);
+	if (getsockname(bound_fd, (struct sockaddr *)&ss, &sslen) == -1)
+		err(1, "getsockname");
+	*port = sockaddr_port(&ss);
+
+	if ((child = fork()) == -1) {
+		err(1, "fork");
+	} else if (child == 0) { /* child */
+		nonblock = how == DISCONNECT_REFUSED_NONBLOCK;
+		if ((fd = socket(af, SOCK_STREAM | (nonblock ? SOCK_NONBLOCK : 0),
+		    0)) == -1)
+			err(1, "socket");
+		switch (how) {
+		case DISCONNECT_REFUSED_NONBLOCK:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == 0)
+				errx(1, "connect succeeded");
+			if (errno != EINPROGRESS)
+				err(1, "connect");
+			pfd.fd = fd;
+			pfd.events = POLLOUT;
+			if (poll(&pfd, 1, 5000) != 1)
+				err(1, "poll");
+			/* FALLTHROUGH */
+		case DISCONNECT_REFUSED:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == 0)
+				errx(1, "connect succeeded");
+			if (errno != ECONNREFUSED)
+				err(1, "connect");
+			break;
+		case DISCONNECT_ABORT:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == -1)
+				err(1, "connect");
+			if (qwrite(fd, PATTERN, strlen(PATTERN)) == -1)
+				err(1, "qwrite");
+			lg.l_onoff = 1;
+			lg.l_linger = 0;
+			if (setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg,
+			    sizeof(lg)) == -1)
+				err(1, "setsockopt SO_LINGER");
+			break;
+		case DISCONNECT_UNSPEC:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == -1)
+				err(1, "connect");
+			if (qwrite(fd, PATTERN, strlen(PATTERN)) == -1)
+				err(1, "qwrite");
+			bzero(&unspec, sizeof(unspec));
+			unspec.sa_family = AF_UNSPEC;
+			if (connect(fd, &unspec, sizeof(unspec)) == -1)
+				err(1, "connect AF_UNSPEC");
+			break;
+		}
+		close(fd);
+
+		exit(0);
+	}
+
+	/* parent */
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "child didn't exit cleanly");
+	close(bound_fd);
+
+	return (child);
+}
+
 static int
 ruleset_from_string1(struct quark_ruleset *ruleset, char *s,
     char *err_buf, size_t err_buf_len)
@@ -1244,6 +1352,87 @@ t_probe_all(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
+ * Maps are only created for the features that use them, and a program
+ * doesn't load without a map it refers to, so each feature must open on its
+ * own. The file tests do that for QQ_FILE, which not every kernel loads.
+ */
+static int
+t_probe_each(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	const int		 features[] = {
+		QQ_SOCK_CONN, QQ_DNS, QQ_SHM, QQ_TTY, QQ_PTRACE,
+		QQ_MODULE_LOAD, QQ_GETPID, QQ_MPROTECT
+	};
+	const int		 base = qa->flags;
+	size_t			 i;
+
+	for (i = 0; i < nitems(features); i++) {
+		qa->flags = base | features[i];
+		if (quark_queue_open(&qq, qa) != 0)
+			err(1, "%s: quark_queue_open with flag 0x%x",
+			    t->name, features[i]);
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
+static void
+dump_file(const char *path)
+{
+	char	 line[256];
+	FILE	*f;
+
+	if ((f = fopen(path, "r")) == NULL) {
+		fprintf(stderr, "%s: %s\n", path, strerror(errno));
+		return;
+	}
+	fprintf(stderr, "== %s\n", path);
+	while (fgets(line, sizeof(line), f) != NULL)
+		fputs(line, stderr);
+	fclose(f);
+}
+
+/*
+ * Print what the memory looked like when the ringbuf could not be
+ * created. CI guests are gone after the run, so the log is all we get.
+ */
+static void
+ringbuf_max_dump(void)
+{
+	char	 line[PATH_MAX], path[PATH_MAX + 64];
+	char	*cg = NULL;
+	FILE	*f;
+
+	dump_file("/proc/sys/kernel/osrelease");
+	dump_file("/proc/meminfo");
+	dump_file("/proc/buddyinfo");
+
+	/* The ringbuf is charged to our cgroup, which may have a limit */
+	if ((f = fopen("/proc/self/cgroup", "r")) != NULL) {
+		while (fgets(line, sizeof(line), f) != NULL) {
+			if (strncmp(line, "0::", 3) == 0) {
+				line[strcspn(line, "\n")] = 0;
+				cg = line + 3;
+				break;
+			}
+		}
+		fclose(f);
+	}
+	if (cg == NULL) {
+		fprintf(stderr, "no cgroup v2 path in /proc/self/cgroup\n");
+		return;
+	}
+	if (strcmp(cg, "/") == 0)
+		cg = "";
+	snprintf(path, sizeof(path), "/sys/fs/cgroup%s/memory.max", cg);
+	dump_file(path);
+	snprintf(path, sizeof(path), "/sys/fs/cgroup%s/memory.stat", cg);
+	dump_file(path);
+}
+
+/*
  * CI boxes are small, so quark_queue_open() only allocates the 4 MiB
  * floor. Create a 64 MiB ringbuf so RLIMIT_MEMLOCK / memcg accounting
  * is exercised on every kernel we test.
@@ -1252,15 +1441,29 @@ static int
 t_ringbuf_max(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue	 qq;
-	int			 fd;
+	int			 fd, retry;
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "%s: quark_queue_open", t->name);
 
-	fd = bpf_map_create(BPF_MAP_TYPE_RINGBUF, "quark_test_ringbuf",
-	    0, 0, 1U << 26, NULL);
-	if (fd < 0)
-		err(1, "%s: bpf_map_create 64MiB ringbuf", t->name);
+	/*
+	 * Memory freed by earlier tests may not be back yet, so retry a
+	 * transient failure before reporting it.
+	 */
+	for (retry = 0; retry <= 5; retry++) {
+		if (retry > 0)
+			sleep(1);
+		fd = bpf_map_create(BPF_MAP_TYPE_RINGBUF, "quark_test_ringbuf",
+		    0, 0, 1U << 26, NULL);
+		if (fd >= 0)
+			break;
+	}
+	if (fd < 0) {
+		warn("%s: bpf_map_create 64MiB ringbuf, %d retries",
+		    t->name, retry - 1);
+		ringbuf_max_dump();
+		errx(1, "%s: bpf_map_create 64MiB ringbuf", t->name);
+	}
 	close(fd);
 
 	quark_queue_close(&qq);
@@ -1669,12 +1872,12 @@ suspend_vm(int secs)
 }
 
 /*
- * Process start times are CLOCK_BOOTTIME like event times. The kernel also
- * keeps a CLOCK_MONOTONIC start (task_struct.start_time) and only a host
- * that has slept tells the two apart: a monotonic start of a process
- * forked after a suspend is behind by the total time asleep. In the test
- * initramfs, sleep a few seconds first if the VM never did. Elsewhere only
- * test if the host already slept.
+ * Process start and exit times are CLOCK_BOOTTIME like event times. The kernel
+ * also keeps a CLOCK_MONOTONIC start (task_struct.start_time), perf stamps
+ * with CLOCK_MONOTONIC too, and only a host that has slept tells the two
+ * apart: a monotonic time after a suspend is behind by the total time asleep.
+ * In the test initramfs, sleep a few seconds first if the VM never did.
+ * Elsewhere only test if the host already slept.
  */
 #define SUSPEND_SECS	3
 #define SUSPEND_MIN_NS	(1000ULL * 1000ULL * 1000ULL)
@@ -1699,21 +1902,33 @@ t_suspend(const struct test *t, struct quark_queue_attr *qa)
 		return (0);
 	}
 
+	/* Standalone exit, its event time is the exit time */
+	qa->flags |= QQ_MIN_AGG;
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
 
 	before = ns_clock();
 	child = fork_exec_nop1(0, 0);
-	qev = drain_for_pid(&qq, child);
+	/* A monotonic event time would be behind before by asleep */
+	do {
+		qev = drain_for_pid(&qq, child);
+		assert(qev->time >= before);
+		assert(qev->time <= ns_clock());
+	} while (!(qev->events & QUARK_EV_EXIT));
 	after = ns_clock();
 
-	assert(qev->time >= before);
-	assert(qev->time <= after);
 	qp = qev->process;
 	assert(qp != NULL);
 	assert(qp->flags & QUARK_F_PROC);
 	/* A monotonic start would be behind before by asleep */
 	assert_start_time(&qq, qa, qp, before, after);
+	/*
+	 * A monotonic exit time would be behind the exit event by asleep,
+	 * raw_event_insert() only bumps the event up to 999ns on collisions
+	 */
+	assert(qp->flags & QUARK_F_EXIT);
+	assert(qp->exit_time_event <= qev->time);
+	assert(qev->time - qp->exit_time_event < 1000);
 
 	quark_queue_close(&qq);
 
@@ -2671,6 +2886,270 @@ t_shmget(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+#ifndef NO_MEMFD
+#define HUGETLB_SHMFLG	(IPC_CREAT | SHM_HUGETLB | SHM_NORESERVE | 0600)
+
+/*
+ * The kernel registers hugetlbfs only when it supports at least one huge
+ * page size, failing to read the list is an error, not a lack of support.
+ */
+static int
+hugetlbfs_registered(void)
+{
+	FILE	*f;
+	char	*line, *fs;
+	size_t	 linecap;
+	int	 found;
+
+	if ((f = fopen("/proc/filesystems", "r")) == NULL)
+		err(1, "fopen /proc/filesystems");
+	line = NULL;
+	linecap = 0;
+	found = 0;
+	while (getline(&line, &linecap, f) != -1) {
+		line[strcspn(line, "\n")] = 0;
+		fs = strrchr(line, '\t');
+		fs = fs != NULL ? fs + 1 : line;
+		if (!strcmp(fs, "hugetlbfs")) {
+			found = 1;
+			break;
+		}
+	}
+	if (ferror(f))
+		err(1, "getline /proc/filesystems");
+	free(line);
+	fclose(f);
+
+	return (found);
+}
+
+/*
+ * Create and remove a SHM_HUGETLB segment, SHM_NORESERVE lets it succeed
+ * without reserved huge pages. Only success proves hugetlb_file_setup() was
+ * called, shmget(2) can fail before it (shmall, LSM) while SHMGET is still
+ * emitted at syscall entry.
+ */
+static int
+shmget_hugetlb(void)
+{
+	int	id;
+
+	if ((id = shmget(IPC_PRIVATE, 2 * 1024 * 1024, HUGETLB_SHMFLG)) == -1)
+		return (-1);
+	if (shmctl(id, IPC_RMID, NULL) == -1)
+		err(1, "shmctl");
+
+	return (0);
+}
+
+/* The next event of this process must be the SHMGET of shmget_hugetlb() */
+static void
+expect_shmget_hugetlb(struct quark_queue *qq)
+{
+	const struct quark_event	*qev;
+	const struct quark_shm		*qshm;
+
+	if (shmget_hugetlb() == -1)
+		err(1, "shmget(SHM_HUGETLB)");
+	qev = drain_for_pid(qq, getpid());
+	assert(qev->events & QUARK_EV_SHM);
+	qshm = qev->shm;
+	assert(qshm->kind == QUARK_SHM_SHMGET);
+	assert(qshm->shmget_key == IPC_PRIVATE);
+	assert(qshm->shmget_shmflg == HUGETLB_SHMFLG);
+}
+
+/* The default huge page size, the one MAP_HUGETLB uses without MAP_HUGE_* */
+static size_t
+default_hugepagesize(void)
+{
+	FILE	*f;
+	char	*line;
+	size_t	 linecap, kb;
+
+	if ((f = fopen("/proc/meminfo", "r")) == NULL)
+		err(1, "fopen /proc/meminfo");
+	line = NULL;
+	linecap = 0;
+	kb = 0;
+	while (getline(&line, &linecap, f) != -1) {
+		if (sscanf(line, "Hugepagesize: %zu kB", &kb) == 1)
+			break;
+	}
+	if (ferror(f))
+		err(1, "getline /proc/meminfo");
+	free(line);
+	fclose(f);
+	if (kb == 0)
+		errx(1, "no Hugepagesize in /proc/meminfo");
+
+	return (kb * 1024);
+}
+
+/*
+ * Map and unmap anonymous huge pages. The kernel sets up their file with
+ * hugetlb_file_setup(), named anon_hugepage, before it maps anything, and
+ * MAP_NORESERVE lets it succeed without reserved huge pages. Unlike
+ * shmget_hugetlb() it needs no privileges. It yields no event.
+ */
+static void
+mmap_hugetlb(void)
+{
+	void	*p;
+	size_t	 len;
+
+	len = default_hugepagesize();
+	p = mmap(NULL, len, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_NORESERVE, -1, 0);
+	if (p == MAP_FAILED)
+		err(1, "mmap(MAP_HUGETLB)");
+	if (munmap(p, len) == -1)
+		err(1, "munmap");
+}
+
+/*
+ * The next event of this process must be the MEMFD_CREATE of a memfd_create(2)
+ * of name without flags. With stale state a bogus MEMFD_CREATE for the
+ * preceding file setup, like SYSV00000000 of shmget(2) or anon_hugepage of
+ * mmap(2), comes first.
+ */
+static void
+expect_memfd_sentinel(struct quark_queue *qq, const char *name)
+{
+	const struct quark_event	*qev;
+	const struct quark_shm		*qshm;
+	char				 path[64];
+	int				 fd;
+
+	if ((fd = memfd_create(name, 0)) == -1)
+		err(1, "memfd_create");
+	close(fd);
+	snprintf(path, sizeof(path), "memfd:%s", name);
+	qev = drain_for_pid(qq, getpid());
+	assert(qev->events & QUARK_EV_SHM);
+	qshm = qev->shm;
+	assert(qshm->kind == QUARK_SHM_MEMFD_CREATE);
+	assert(!strcmp(qshm->path, path));
+	assert(qshm->memfd_create_flags == 0);
+}
+#endif	/* NO_MEMFD */
+
+/*
+ * memfd_create(2) events are emitted from {shmem,hugetlb}_file_setup() using
+ * state saved at syscall entry. A SHM_HUGETLB shmget(2) and a MAP_HUGETLB
+ * mmap(2) also go through hugetlb_file_setup(), so after a memfd_create(2),
+ * successful or not, they must not yield a bogus MEMFD_CREATE. A MFD_HUGETLB
+ * memfd_create(2) must still yield its MEMFD_CREATE.
+ */
+static int
+t_memfd_stale_state(const struct test *t, struct quark_queue_attr *qa)
+{
+#ifdef NO_MEMFD
+	warnx("%s: compiled with NO_MEMFD, skipping", __func__);
+	return (0);
+#else
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	const struct quark_shm		*qshm;
+	int				 fd, hugetlb;
+
+	/* Without hugetlb QQ_SHM may not load, its probes hook hugetlb */
+	if (!hugetlbfs_registered()) {
+		warnx("%s: no hugetlb support, skipping", __func__);
+		return (0);
+	}
+
+	/*
+	 * The shmget(2) check needs SHM_HUGETLB segments: valgrind drops the
+	 * flag, and creating one needs CAP_IPC_LOCK or vm.hugetlb_shm_group
+	 * membership, a runner that can load BPF may have neither. Without
+	 * them, still run the other checks. Any other failure is an error, see
+	 * shmget_hugetlb().
+	 */
+	hugetlb = 1;
+	if (in_valgrind) {
+		warnx("%s: valgrind ignores SHM_HUGETLB, skipping shmget checks",
+		    __func__);
+		hugetlb = 0;
+	} else if (shmget_hugetlb() == -1) {
+		if (errno != EPERM)
+			err(1, "shmget(SHM_HUGETLB)");
+		warnx("%s: can't create SHM_HUGETLB segments, skipping shmget "
+		    "checks", __func__);
+		hugetlb = 0;
+	}
+
+	qa->flags |= QQ_SHM;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	/* A memfd_create(2) that sets up its file */
+	if ((fd = memfd_create("t_memfd_stale_state-first", MFD_CLOEXEC)) == -1) {
+		if (errno == ENOTSUP || errno == ENOSYS) {
+			warn("old kernel, skipping memfd_create");
+			quark_queue_close(&qq);
+
+			return (0);
+		}
+		err(1, "memfd_create");
+	}
+	close(fd);
+	qev = drain_for_pid(&qq, getpid());
+	assert(qev->events & QUARK_EV_SHM);
+	qshm = qev->shm;
+	assert(qshm->kind == QUARK_SHM_MEMFD_CREATE);
+	assert(qshm->memfd_create_flags == MFD_CLOEXEC);
+	assert(!strcmp(qshm->path, "memfd:t_memfd_stale_state-first"));
+
+	/*
+	 * A MFD_HUGETLB memfd_create(2) sets up its file with
+	 * hugetlb_file_setup(), this is the only check that the hugetlb hook
+	 * emits, the ones below only check that it doesn't. It needs neither
+	 * privileges nor reserved huge pages, the kernel checks those for
+	 * SHM_HUGETLB only and passes VM_NORESERVE with size 0.
+	 */
+	if ((fd = memfd_create("t_memfd_stale_state-huge",
+	    MFD_HUGETLB | MFD_CLOEXEC)) == -1) {
+		if (errno != ENODEV && errno != ENOENT)
+			err(1, "memfd_create(MFD_HUGETLB)");
+		warn("%s: no default huge page size, skipping MFD_HUGETLB",
+		    __func__);
+	} else {
+		close(fd);
+		qev = drain_for_pid(&qq, getpid());
+		assert(qev->events & QUARK_EV_SHM);
+		qshm = qev->shm;
+		assert(qshm->kind == QUARK_SHM_MEMFD_CREATE);
+		assert(qshm->memfd_create_flags == (MFD_HUGETLB | MFD_CLOEXEC));
+		assert(!strcmp(qshm->path, "memfd:t_memfd_stale_state-huge"));
+	}
+
+	if (hugetlb) {
+		expect_shmget_hugetlb(&qq);
+		expect_memfd_sentinel(&qq, "t_memfd_stale_state-sentinel1");
+	}
+
+	/*
+	 * A memfd_create(2) that fails before setting up a file, no flag uses
+	 * the top bit without MFD_HUGETLB, so it yields no event but its state
+	 * is saved at syscall entry all the same and outlives the syscall. The
+	 * next file setup of this thread finds it, only the name tells it
+	 * apart from a memfd. Without privileges, as the mmap(2) needs none.
+	 */
+	if ((fd = memfd_create("t_memfd_stale_state-einval", 1U << 31)) != -1)
+		errx(1, "memfd_create with an invalid flag succeeded");
+	if (errno != EINVAL)
+		err(1, "memfd_create with an invalid flag");
+	mmap_hugetlb();
+	expect_memfd_sentinel(&qq, "t_memfd_stale_state-sentinel2");
+
+	quark_queue_close(&qq);
+
+	return (0);
+#endif	/* NO_MEMFD */
+}
+
 /* Ordinary dedup tests do not need an ext4 image or inode-number reuse. */
 static void
 test_fs_tmpfs(struct test_fs *fs)
@@ -3397,6 +3876,303 @@ t_sock_conn(const struct test *t, struct quark_queue_attr *qa)
 	assert(qev->events == QUARK_EV_EXIT);
 
 	quark_queue_close(&qq);
+
+	return (0);
+}
+
+static void
+sock_conn_disconnect(struct quark_queue *qq, int af, enum disconnect_how how)
+{
+	const struct quark_event	*qev;
+	struct quark_sockaddr		 local;
+	pid_t				 child;
+	u64				 sent;
+	u16				 port;
+
+	child = fork_sock_disconnect(af, how, &port);
+	if (how == DISCONNECT_ABORT || how == DISCONNECT_UNSPEC)
+		sent = strlen(PATTERN);
+	else
+		sent = 0;
+
+	/* QUARK_EV_FORK */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_FORK);
+
+	/* SOCK_CONN_ESTABLISHED */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_SOCK_CONN_ESTABLISHED);
+	assert(qev->socket != NULL);
+	assert(qev->socket->conn_origin == SOCK_CONN_CONNECT);
+	assert(qev->socket->local.af == af);
+	assert(qev->socket->remote.af == af);
+	assert(qev->socket->remote.port == port);
+	local = qev->socket->local;
+
+	/*
+	 * SOCK_CONN_CLOSED must carry the tuple of the connect, otherwise quark
+	 * makes up a socket for it and the one above is never closed.
+	 */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_SOCK_CONN_CLOSED);
+	assert(qev->socket != NULL);
+	assert(qev->socket->conn_origin == SOCK_CONN_CONNECT);
+	assert(qev->socket->close_time > 0);
+	assert(qev->socket->local.port == local.port);
+	assert(!memcmp(&qev->socket->local.u, &local.u, sizeof(local.u)));
+	assert(qev->socket->remote.port == port);
+	assert(qev->socket->bytes_received == 0);
+	assert(qev->socket->bytes_sent == sent);
+
+	/* QUARK_EV_EXIT, the close must not be reported twice */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_EXIT);
+}
+
+static int
+t_sock_conn_disconnect(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		qq;
+	const int			afs[] = { AF_INET, AF_INET6 };
+	const enum disconnect_how	hows[] = {
+		DISCONNECT_REFUSED, DISCONNECT_REFUSED_NONBLOCK,
+		DISCONNECT_ABORT, DISCONNECT_UNSPEC
+	};
+	size_t				i, j;
+
+	qa->flags |= QQ_SOCK_CONN;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	for (i = 0; i < nitems(afs); i++) {
+		if (afs[i] == AF_INET6 && !have_ipv6()) {
+			warnx("%s: no IPv6 support, skipping AF_INET6", t->name);
+			continue;
+		}
+		for (j = 0; j < nitems(hows); j++)
+			sock_conn_disconnect(&qq, afs[i], hows[j]);
+	}
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+static void
+assert_no_bpf_state(struct quark_queue *qq, const char *step)
+{
+	const char	*op;
+
+	if ((op = bpf_queue_test_state_present(qq)) != NULL)
+		errx(1, "state map entry leaked after %s (%s)", step, op);
+}
+
+static void
+state_map_tcp_connect(struct quark_queue *qq, int af, const char *step)
+{
+	struct sockaddr_storage		 ss;
+	const struct quark_event	*qev;
+	socklen_t			 sslen;
+	int				 lfd, cfd;
+
+	lfd = local_listen(af, 0, SOCK_STREAM, 0);
+	sslen = sizeof(ss);
+	if (getsockname(lfd, (struct sockaddr *)&ss, &sslen) == -1)
+		err(1, "getsockname");
+	if ((cfd = socket(af, SOCK_STREAM, 0)) == -1)
+		err(1, "socket");
+	if (connect(cfd, (struct sockaddr *)&ss, sslen) == -1)
+		err(1, "connect");
+	assert_no_bpf_state(qq, step);
+	close(cfd);
+	close(lfd);
+
+	qev = drain_for_pid(qq, getpid());
+	assert(qev->events == QUARK_EV_SOCK_CONN_ESTABLISHED);
+	assert(qev->socket != NULL);
+	assert(qev->socket->conn_origin == SOCK_CONN_CONNECT);
+	assert(qev->socket->remote.af == af);
+	assert(qev->socket->remote.port == sockaddr_port(&ss));
+
+	qev = drain_for_pid(qq, getpid());
+	assert(qev->events == QUARK_EV_SOCK_CONN_CLOSED);
+	assert(qev->socket != NULL);
+	assert(qev->socket->remote.af == af);
+	assert(qev->socket->remote.port == sockaddr_port(&ss));
+}
+
+/*
+ * Exercise every operation that stores per-thread state in the shared BPF
+ * state map and verify that no entry for the calling thread remains in the
+ * map, regardless of op.
+ */
+static void
+run_bpf_state_map(struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	const struct quark_file		*qf;
+	struct stat			 st;
+	struct iovec			 iov;
+	char				 path[] = "/tmp/quark-test.XXXXXX";
+	char				 newpath[sizeof(path) + 6];
+	char				 gone[sizeof(path) + 5];
+	char				 buf[] = "x";
+	int				 fd, pfd[2];
+
+	if (pipe(pfd) == -1)
+		err(1, "pipe");
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	/* FS_CREATE */
+	if ((fd = mkstemp(path)) == -1)
+		err(1, "mkstemp");
+	if (fstat(fd, &st) == -1)
+		err(1, "fstat");
+	assert_no_bpf_state(&qq, "create");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_CREATE, 0, path);
+
+	/* CHMOD */
+	if (chmod(path, 0640) == -1)
+		err(1, "chmod");
+	assert_no_bpf_state(&qq, "chmod");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_PERMS, path);
+
+	/* WRITE: regular file and non-regular file (early return) */
+	if (write(fd, buf, 1) != 1)
+		err(1, "write");
+	assert_no_bpf_state(&qq, "write");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_CONTENT, path);
+	if (write(pfd[1], buf, 1) != 1)
+		err(1, "write pipe");
+	assert_no_bpf_state(&qq, "write pipe");
+
+	/* WRITEV: regular file and non-regular file (early return) */
+	iov.iov_base = buf;
+	iov.iov_len = 1;
+	if (writev(fd, &iov, 1) != 1)
+		err(1, "writev");
+	assert_no_bpf_state(&qq, "writev");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_CONTENT, path);
+	if (writev(pfd[1], &iov, 1) != 1)
+		err(1, "writev pipe");
+	assert_no_bpf_state(&qq, "writev pipe");
+
+	/* TRUNCATE */
+	if (ftruncate(fd, 0) == -1)
+		err(1, "ftruncate");
+	assert_no_bpf_state(&qq, "ftruncate");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_CONTENT, path);
+
+	/* CHOWN */
+	if (chown(path, getuid(), getgid()) == -1)
+		err(1, "chown");
+	assert_no_bpf_state(&qq, "chown");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_OWNER, path);
+
+	/* RENAME: failed (ENOENT) and succeeded */
+	if (snprintf(newpath, sizeof(newpath), "%s.moved", path) >=
+	    (int)sizeof(newpath))
+		errx(1, "newpath too long");
+	if (snprintf(gone, sizeof(gone), "%s.gone", path) >= (int)sizeof(gone))
+		errx(1, "gone too long");
+	if (rename(gone, newpath) != -1 || errno != ENOENT)
+		err(1, "rename %s", gone);
+	assert_no_bpf_state(&qq, "failed rename");
+	if (rename(path, newpath) == -1)
+		err(1, "rename");
+	assert_no_bpf_state(&qq, "rename");
+	qev = drain_for_pid(&qq, getpid());
+	assert(qev->events == QUARK_EV_FILE);
+	qf = qev->file;
+	assert(qf != NULL);
+	assert(qf->inode == st.st_ino);
+	assert(qf->op_mask == QUARK_FILE_OP_MOVE);
+	assert_file_path(qf, newpath);
+	assert(qf->old_path != NULL && strcmp(qf->old_path, path) == 0);
+
+	/* UNLINK: failed (ENOENT) and succeeded */
+	if (unlink(gone) != -1 || errno != ENOENT)
+		err(1, "unlink %s", gone);
+	assert_no_bpf_state(&qq, "failed unlink");
+	if (unlink(newpath) == -1)
+		err(1, "unlink");
+	assert_no_bpf_state(&qq, "unlink");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, newpath);
+
+	/* TCP_V4_CONNECT */
+	state_map_tcp_connect(&qq, AF_INET, "tcp_v4_connect");
+
+	/* TCP_V6_CONNECT */
+	if (have_ipv6())
+		state_map_tcp_connect(&qq, AF_INET6, "tcp_v6_connect");
+	else
+		warnx("%s: no IPv6 support, skipping TCP_V6_CONNECT", __func__);
+
+#ifndef NO_MEMFD
+	/* MEMFD_CREATE */
+	if (qa->flags & QQ_SHM) {
+		const struct quark_shm	*qshm;
+		int			 mfd;
+
+		if ((mfd = memfd_create("t_bpf_state_map", MFD_CLOEXEC)) == -1) {
+			if (errno != ENOTSUP && errno != ENOSYS)
+				err(1, "memfd_create");
+			warn("old kernel, skipping memfd_create");
+		} else {
+			close(mfd);
+			assert_no_bpf_state(&qq, "memfd_create");
+			qev = drain_for_pid(&qq, getpid());
+			assert(qev->events & QUARK_EV_SHM);
+			qshm = qev->shm;
+			assert(qshm != NULL);
+			assert(qshm->kind == QUARK_SHM_MEMFD_CREATE);
+			assert(qshm->memfd_create_flags == MFD_CLOEXEC);
+			assert(!strcmp(qshm->path, "memfd:t_bpf_state_map"));
+		}
+	}
+#endif
+
+	quark_queue_close(&qq);
+	close(pfd[0]);
+	close(pfd[1]);
+	close(fd);
+}
+
+static int
+t_bpf_state_map(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue_attr	 kqa;
+
+	qa->flags |= QQ_FILE | QQ_SOCK_CONN;
+#ifndef NO_MEMFD
+	if (hugetlbfs_registered())
+		qa->flags |= QQ_SHM;
+	else
+		warnx("%s: no hugetlb support, skipping MEMFD_CREATE", __func__);
+#endif
+	run_bpf_state_map(qa);
+
+	/*
+	 * Also test the kprobe fallback when QUARK_BPF_KPROBE is not already
+	 * set, so default runs exercise the seven kprobe-only states too.
+	 */
+	if (getenv("QUARK_BPF_KPROBE") == NULL) {
+		kqa = *qa;
+		if (setenv("QUARK_BPF_KPROBE", "1", 1) == -1)
+			err(1, "setenv");
+		run_bpf_state_map(&kqa);
+		if (unsetenv("QUARK_BPF_KPROBE") == -1)
+			err(1, "unsetenv");
+	}
 
 	return (0);
 }
@@ -4586,6 +5362,55 @@ t_backend_flags(const struct test *t, struct quark_queue_attr *unused)
 	return (0);
 }
 
+/* A failed diagnostic write must preserve the nova validation error. */
+static void
+check_nova_ruleset_errno(struct quark_queue_attr *attr)
+{
+	struct quark_queue	 qq;
+	char			*verbose_env;
+	int			 full_fd, stderr_fd, saved_verbose;
+	int			 r, saved_errno, stderr_error;
+
+	verbose_env = getenv("QUARK_VERBOSE");
+	if (verbose_env != NULL) {
+		if ((verbose_env = strdup(verbose_env)) == NULL)
+			err(1, "copy QUARK_VERBOSE");
+		if (unsetenv("QUARK_VERBOSE") == -1)
+			err(1, "unset QUARK_VERBOSE");
+	}
+	saved_verbose = quark_verbose;
+	quark_verbose = QUARK_VL_WARN;
+
+	if ((stderr_fd = dup(STDERR_FILENO)) == -1)
+		err(1, "dup stderr");
+	if ((full_fd = open("/dev/full", O_WRONLY | O_CLOEXEC)) == -1)
+		err(1, "open /dev/full");
+	if (dup2(full_fd, STDERR_FILENO) == -1)
+		err(1, "redirect stderr");
+	close(full_fd);
+	clearerr(stderr);
+
+	errno = 0;
+	r = quark_queue_open(&qq, attr);
+	saved_errno = errno;
+	stderr_error = ferror(stderr);
+
+	if (dup2(stderr_fd, STDERR_FILENO) == -1)
+		err(1, "restore stderr");
+	close(stderr_fd);
+	clearerr(stderr);
+	quark_verbose = saved_verbose;
+	if (verbose_env != NULL) {
+		if (setenv("QUARK_VERBOSE", verbose_env, 1) == -1)
+			err(1, "restore QUARK_VERBOSE");
+		free(verbose_env);
+	}
+
+	assert(stderr_error);
+	assert(r == -1);
+	assert(saved_errno == ENOTSUP);
+}
+
 static int
 t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 {
@@ -4612,6 +5437,10 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		assert(errno == ENOTSUP);
 		quark_ruleset_clear(&ruleset);
 	}
+
+	ruleset_from_string(&ruleset, policies[0]);
+	check_nova_ruleset_errno(&attr);
+	quark_ruleset_clear(&ruleset);
 
 	quark_ruleset_init(&ruleset);
 	for (i = 0; i < NOVA_MAX_RULES + 1; i++)
@@ -4710,6 +5539,185 @@ t_hanson_escape(const struct test *t, struct quark_queue_attr *qa)
 		    buf, expected);
 	}
 	free(buf);
+
+	return (0);
+}
+
+/*
+ * The digits after the dot of an ECS date are a decimal fraction of a
+ * second, so milliseconds always take three of them: 5ms is .005 and
+ * not .5 which parses as 'half a second'.
+ */
+static int
+t_ecs_date(const struct test *t, struct quark_queue_attr *qa)
+{
+	/* 2016-05-23T08:05:34Z */
+	const u64	base = 1463990734ULL * NS_PER_S;
+	const struct {
+		u64		 ns;
+		const char	*expected;
+	} cases[] = {
+		{ 0,			"2016-05-23T08:05:34.000Z" },
+		{ MS_TO_NS(5),		"2016-05-23T08:05:34.005Z" },
+		{ MS_TO_NS(50),		"2016-05-23T08:05:34.050Z" },
+		{ MS_TO_NS(99),		"2016-05-23T08:05:34.099Z" },
+		{ MS_TO_NS(100),	"2016-05-23T08:05:34.100Z" },
+		{ MS_TO_NS(853),	"2016-05-23T08:05:34.853Z" },
+		/* Truncated, never rounded into the next second */
+		{ NS_PER_S - 1,		"2016-05-23T08:05:34.999Z" },
+	};
+	const char	*keys[] = { "ctime", "mtime", "atime" };
+	size_t		 i, j;
+
+	for (i = 0; i < nitems(cases); i++) {
+		struct quark_queue	 qq;
+		struct quark_file	 file;
+		struct quark_event	 event = {
+			.events = QUARK_EV_FILE,
+			.file = &file
+		};
+		char			 want[64], *ecs = NULL;
+		size_t			 ecs_len = 0;
+
+		quark_queue_init_bare(&qq);
+		bzero(&file, sizeof(file));
+		file.path = "/tmp/file";
+		file.op_mask = QUARK_FILE_OP_MODIFY;
+		file.ctime = file.mtime = file.atime = base + cases[i].ns;
+		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+		for (j = 0; j < nitems(keys); j++) {
+			snprintf(want, sizeof(want), "\"%s\":\"%s\"",
+			    keys[j], cases[i].expected);
+			if (strstr(ecs, want) == NULL)
+				errx(1, "no %s in:\n%s", want, ecs);
+		}
+		free(ecs);
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
+/*
+ * ECS puts the effective ids in process.{user,group} and the real and saved
+ * ones next to them, not inside process.user. The same goes for the parent
+ * and the leaders. The bare queue has no passwd or group entries, so the
+ * names are not checked. The ids are keywords in ECS, so strings.
+ */
+static int
+t_ecs_process_user(const struct test *t, struct quark_queue_attr *qa)
+{
+	const char		*keys[] = {
+		"user", "real_user", "saved_user",
+		"group", "real_group", "saved_group"
+	};
+	const char		*nested[] = {
+		"parent", "group_leader", "session_leader", "entry_leader"
+	};
+	struct quark_queue	 qq;
+	struct quark_process	*qps[1 + nitems(nested)];
+	struct quark_event	 event;
+	const char		*legacy[] = {
+		"group", "real_user", "real_group", "saved_user", "saved_group"
+	};
+	cJSON			*json, *proc, *id;
+	char			 want[16], *ecs = NULL;
+	size_t			 ecs_len = 0, i, j;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_ENTRY_LEADER;
+	/* qps[0] is the process, the others its parent and leaders */
+	for (i = 0; i < nitems(qps); i++) {
+		qps[i] = test_process_event(&qq, 100 + i, "/");
+		qps[i]->flags |= QUARK_F_PROC;
+		/* Distinct ids, i * 10 + the index in keys[] */
+		qps[i]->proc_euid = i * 10;
+		qps[i]->proc_uid = i * 10 + 1;
+		qps[i]->proc_suid = i * 10 + 2;
+		qps[i]->proc_egid = i * 10 + 3;
+		qps[i]->proc_gid = i * 10 + 4;
+		qps[i]->proc_sgid = i * 10 + 5;
+	}
+	qps[0]->proc_ppid = qps[1]->pid;
+	qps[0]->proc_pgid = qps[2]->pid;
+	qps[0]->proc_sid = qps[3]->pid;
+	qps[0]->proc_entry_leader = qps[4]->pid;
+
+	bzero(&event, sizeof(event));
+	event.process = qps[0];
+	assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+	json = cJSON_Parse(ecs);
+	assert(json != NULL);
+	for (i = 0; i < nitems(qps); i++) {
+		proc = cJSON_GetObjectItemCaseSensitive(json, "process");
+		if (i > 0)
+			proc = cJSON_GetObjectItemCaseSensitive(proc,
+			    nested[i - 1]);
+		for (j = 0; j < nitems(keys); j++) {
+			id = cJSON_GetObjectItemCaseSensitive(
+			    cJSON_GetObjectItemCaseSensitive(proc, keys[j]),
+			    "id");
+			snprintf(want, sizeof(want), "%zu", i * 10 + j);
+			if (!cJSON_IsString(id) || strcmp(id->valuestring, want))
+				errx(1, "%s %s.id is not \"%s\" in:\n%s",
+				    i > 0 ? nested[i - 1] : "process",
+				    keys[j], want, ecs);
+		}
+		/* user only has id and name, nothing nested */
+		for (j = 0; j < nitems(legacy); j++)
+			if (cJSON_GetObjectItemCaseSensitive(
+			    cJSON_GetObjectItemCaseSensitive(proc, "user"),
+			    legacy[j]) != NULL)
+				errx(1, "%s user.%s in:\n%s",
+				    i > 0 ? nested[i - 1] : "process",
+				    legacy[j], ecs);
+	}
+	cJSON_Delete(json);
+	free(ecs);
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * file.{uid,gid,inode} are keywords in ECS, so strings. The inode is 64 bits
+ * wide and must not be truncated.
+ */
+static int
+t_ecs_file_ids(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct quark_file	 file;
+	struct quark_event	 event = {
+		.events = QUARK_EV_FILE,
+		.file = &file
+	};
+	cJSON			*json, *f;
+	char			*ecs = NULL;
+	size_t			 ecs_len = 0, i;
+	const char		*keys[] = { "uid", "gid", "inode" };
+	const char		*want[] = { "1001", "1002", "18446744073709551615" };
+
+	quark_queue_init_bare(&qq);
+	bzero(&file, sizeof(file));
+	file.path = "/tmp/file";
+	file.op_mask = QUARK_FILE_OP_MODIFY;
+	file.uid = 1001;
+	file.gid = 1002;
+	file.inode = UINT64_MAX;
+	assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+	json = cJSON_Parse(ecs);
+	assert(json != NULL);
+	for (i = 0; i < nitems(keys); i++) {
+		f = cJSON_GetObjectItemCaseSensitive(
+		    cJSON_GetObjectItemCaseSensitive(json, "file"), keys[i]);
+		if (!cJSON_IsString(f) || strcmp(f->valuestring, want[i]))
+			errx(1, "file.%s is not \"%s\" in:\n%s",
+			    keys[i], want[i], ecs);
+	}
+	cJSON_Delete(json);
+	free(ecs);
+	quark_queue_close(&qq);
 
 	return (0);
 }
@@ -7013,6 +8021,15 @@ t_map_freeze(const struct test *t, struct quark_queue_attr *qa)
 	assert(bpf_map_delete_elem(fd, &key64) == -EPERM);
 	close(fd);
 
+	quark_queue_close(&qq);
+
+	/* The init buffer comes with QQ_FILE, which not every kernel loads */
+	qa->flags |= QQ_FILE;
+	if (quark_queue_open(&qq, qa) != 0) {
+		warn("%s: no QQ_FILE, skipping the init buffer", __func__);
+		return (0);
+	}
+
 	/* init buffer: frozen and read-only for programs */
 	fd = find_map(&info, BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), 0, 1,
 	    "elastic_ebpf_events_init_buffer");
@@ -8151,6 +9168,7 @@ struct test all_tests[] = {
 	T(t_test_fs),
 	T_EBPF(t_probe),
 	T_EBPF(t_probe_all),
+	T_EBPF(t_probe_each),
 	T_EBPF(t_ringbuf_max),
 	T_KPROBE(t_probe),
 	T_NOVA(t_probe),
@@ -8179,6 +9197,7 @@ struct test all_tests[] = {
 	T_EBPF(t_detached_mount_exec),
 	T_EBPF(t_chroot_escape_exec),
 	T_EBPF(t_shmget),
+	T_EBPF(t_memfd_stale_state),
 	T_EBPF(t_mprotect),
 	T_EBPF(t_mprotect_retry),
 	T_EBPF(t_mprotect_file_identity),
@@ -8186,6 +9205,8 @@ struct test all_tests[] = {
 	T_EBPF(t_tty_load),
 	T_EBPF(t_tty),
 	T_EBPF(t_sock_conn),
+	T_EBPF(t_sock_conn_disconnect),
+	T_EBPF(t_bpf_state_map),
 	T_EBPF(t_dns),
 	T_EBPF(t_dns6),
 	T_EBPF(t_dns6_exthdrs),
@@ -8227,6 +9248,9 @@ struct test all_tests[] = {
 	T(t_container_remove),
 	T(t_hanson),
 	T(t_hanson_escape),
+	T(t_ecs_date),
+	T(t_ecs_process_user),
+	T(t_ecs_file_ids),
 	T_EBPF(t_rule_path),
 	T_EBPF(t_rule_exec_change),
 	T_EBPF(t_rule_path2),

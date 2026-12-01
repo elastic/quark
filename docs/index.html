@@ -310,6 +310,13 @@ Kernel parameters can be added through the <code class="Ev">KRUN_APPEND</code>
 <div class="Bd Pp Li">
 <pre>$ KRUN_APPEND=ipv6.disable=1 ./krun-ubuntu.sh initramfs.gz 24.04 quark-test</pre>
 </div>
+The guest has 512 MiB of memory unless <code class="Ev">KRUN_MEM</code> sets
+  another size, as in &#x2018;<code class="Li">KRUN_MEM=1G</code>&#x2019;. Kexec
+  handover is disabled by default with
+  &#x2018;<code class="Li">kho=off</code>&#x2019;, since on kernels that support
+  it, it reserves memory that the tests need.
+  <code class="Ev">KRUN_APPEND</code> comes later on the command line, so
+  &#x2018;<code class="Li">KRUN_APPEND=kho=on</code>&#x2019; turns it back on.
 <p class="Pp">These scripts require KVM access and therefore must be executed on
     a host kernel as root. They are unsuitable for container environments; the
     <span class="Pa">docker</span> targets only build
@@ -470,7 +477,7 @@ main(void)
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">November 3, 2026</td>
+    <td class="foot-date">November 30, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

@@ -35,7 +35,9 @@ The storage for the returned
 .Vt quark_event
 is static and must not be modified.
 .It
-Evaluates the ruleset on the event, if a ruleset is active.
+Evaluates the ruleset on the event if a ruleset is active and
+.Dv QQ_BYPASS
+is clear.
 A matching
 .Cm drop
 rule stops evaluation and drops the event only if it has no tags.
@@ -226,7 +228,15 @@ is unset, the respective members are invalid/unknown.
 members are valid.
 .It Dv QUARK_F_EXIT
 .Em exit_code
-is valid.
+and
+.Em exit_time_event
+are valid.
+.Em exit_time_event
+is in nanoseconds of CLOCK_BOOTTIME, like event times, see
+.Dv QQ_KPROBE
+in
+.Xr quark_queue_open 3
+for samples read across a suspend.
 .It Dv QUARK_F_COMM
 .Em comm
 is valid.
@@ -256,6 +266,19 @@ A borrowed pointer to the ruleset that evaluated the event, or
 .Dv NULL
 if no ruleset evaluated it.
 The caller owns the ruleset and must keep it valid until the queue closes.
+.Pp
+Rule evaluation updates the ruleset counters.
+Use a separate ruleset for each concurrently driven queue, or serialize
+all access to the shared ruleset across queues.
+.Pp
+Opening a queue evaluates the ruleset against its initial process cache.
+This can increment the hit and evaluation counters for
+.Cm poison
+rules.
+Quark resets the counters for all other rules after the scan.
+To measure live-event counts, read the counters after opening the queue
+and use those values as the baseline.
+Use separate rulesets to keep independent counts for each queue.
 .El
 .Sh MEMORY PROTOCOL
 The returned
