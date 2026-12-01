@@ -1952,7 +1952,8 @@ t_entity_id(const struct test *t, struct quark_queue_attr *qa)
 		char c;
 
 		close(pfd[1]);
-		(void)read(pfd[0], &c, 1);
+		if (read(pfd[0], &c, 1) == -1)
+			_exit(1);
 		_exit(0);
 	}
 	close(pfd[0]);
