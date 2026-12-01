@@ -19,9 +19,9 @@ fi
 download initramfs.gz .
 
 echo updating packages...
-sudo apt-get -qq update -y
+sudo apt-get -o Acquire::Retries=5 -qq update -y
 echo installing packages...
-sudo apt-get -qq install -y --no-install-recommends	\
+sudo apt-get -o Acquire::Retries=5 -qq install -y --no-install-recommends	\
      cpio						\
      cpu-checker					\
      lynx 						\
