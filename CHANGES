@@ -348,8 +348,9 @@ Changes from 0.11 to 0.12
   o New queue flag QQ_MNTNS_PATHS (-R in quark-mon). The EBPF backend
     then builds paths from the root of the mount namespace of the
     process, so that chroot(2) does not change them. Off by default.
-  o Added quark_process.proc_entity_id, the ECS process.entity_id, also
-    available as Proc.EntityID in the Go bindings.
+  o The Go bindings (go/quark) learned Proc.EntityID, mirroring
+    quark_process.proc_entity_id, which is now documented in
+    quark_queue_get_event(3). It is the ECS process.entity_id.
   o New QQ_RELATIONS flag, opt-in, quark-mon -p sets it. With it,
     quark_process{} has parent, group_leader, session_leader and
     entry_leader, pointers to the related processes, NULL if unknown or
@@ -389,4 +390,6 @@ Changes from 0.11 to 0.12
   o An event whose start time differs, in clock ticks, from the one cached
     for its pid is now a different process, as after a lost exit: it gets a
     new quark_process{}, with its own proc_entity_id and proc_time_boot,
-    like a fork for a pid that exited. Not done with QQ_THREAD_EVENTS.
+    like a fork for a pid that exited. An event from an older process than
+    the cached one is dropped. Not done with QQ_THREAD_EVENTS, nor in a
+    time namespace.

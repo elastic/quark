@@ -22,6 +22,7 @@
 #include <dirent.h>
 #include <err.h>
 #include <errno.h>
+#include <sched.h>
 #include <ifaddrs.h>
 #include <fcntl.h>
 #include <fts.h>
@@ -122,6 +123,10 @@ struct quark {
 	unsigned int	hz;
 	/* Kernel boot UUID, set once by quark_init(), empty if unreadable */
 	char		boot_id[40];
+	/* quark_init() state: 0 not done, 1 running, 2 done */
+	int		init;
+	/* In a time namespace, /proc and events disagree on start times */
+	int		timens;
 } quark;
 
 static inline unsigned int
@@ -3177,30 +3182,42 @@ quark_cmdline_iter_next(struct quark_cmdline_iter *qcmdi)
 
 /*
  * A start time that differs from the cached one, in clock ticks, means the pid
- * now belongs to another process: we lost the exit of the one we knew. That
+ * belongs to another process: we lost the exit of the one we knew. That
  * happens when the ring buffer overflows, and before gc collected an entry
  * whose exit we did see. Ticks, because an entry that was scraped from /proc
  * only has that resolution, while events have nanoseconds.
  *
+ * Returns > 0 if the event is from a newer process than the cached one, < 0
+ * if from an older one, a historical event for a pid that was reused while we
+ * were starting, and 0 if the same or unknown.
+ *
  * Not with QQ_THREAD_EVENTS, there a kprobe sample comes from a thread, whose
- * start time is its own and not the process'.
+ * start time is its own and not the process'. Neither in a time namespace,
+ * where /proc start times are shifted.
  */
 static int
-process_start_changed(struct quark_queue *qq, const struct quark_process *qp,
-    u64 start_boottime)
+start_boottime_cmp(unsigned int hz, u64 cached, u64 start_boottime)
 {
-	u64		tick_ns;
-	unsigned int	hz;
+	u64	tick_ns, a, b;
 
-	if (qq->flags & QQ_THREAD_EVENTS)
-		return (0);
-	if ((hz = quark_hz()) == 0)
-		return (0);
-	if (qp->proc_time_boot == 0 || start_boottime == 0)
+	if (hz == 0 || cached == 0 || start_boottime == 0)
 		return (0);
 	tick_ns = NS_PER_S / hz;
+	a = cached / tick_ns;
+	b = start_boottime / tick_ns;
 
-	return (qp->proc_time_boot / tick_ns != start_boottime / tick_ns);
+	return (b > a ? 1 : b < a ? -1 : 0);
+}
+
+static int
+process_start_cmp(struct quark_queue *qq, const struct quark_process *qp,
+    u64 start_boottime)
+{
+	if ((qq->flags & QQ_THREAD_EVENTS) || quark.timens)
+		return (0);
+
+	return (start_boottime_cmp(quark_hz(), qp->proc_time_boot,
+	    start_boottime));
 }
 
 /* The task of a raw event, or NULL if it carries none */
@@ -3213,6 +3230,8 @@ raw_event_task(const struct raw_event *src)
 	case RAW_ID_CHANGE:
 	case RAW_GETPID:
 		return (&src->task);
+	case RAW_EXEC_CONNECTOR:
+		return (&src->exec_connector.task);
 	case RAW_EXEC:
 		if (src->exec.flags & RAW_EXEC_F_EXT)
 			return (&src->exec.ext.task);
@@ -3406,8 +3425,10 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 	struct raw_event	*agg;
 	struct quark_process	*qp;
 	const struct raw_task	*raw_task;
+	int			 start_cmp;
 
 	dst = &qq->event_storage;
+	start_cmp = 0;
 
 	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
@@ -3421,10 +3442,15 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 	 * start time that differs from the cached one is also a new process,
 	 * its predecessor's exit was lost.
 	 */
+	if (raw_task != NULL) {
+		start_cmp = process_start_cmp(qq, qp, raw_task->start_boottime);
+		/* A historical event, the newer process we know stays */
+		if (start_cmp < 0)
+			return (NULL);
+	}
 	if (qp->retained || (src->type == RAW_WAKE_UP_NEW_TASK &&
 	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid) ||
-	    (raw_task != NULL &&
-	    process_start_changed(qq, qp, raw_task->start_boottime))) {
+	    start_cmp > 0) {
 		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
 		process_unlink_container(qp);
 		/* Not queued if only a thread exit was seen, it would leak */
@@ -4703,13 +4729,30 @@ read_boot_id(char *dst, size_t dst_len)
 	return (0);
 }
 
+/* Not zero if the boottime of this time namespace has an offset */
 static int
-quark_init(void)
+quark_timens_shifted(void)
+{
+	FILE		*f;
+	char		 name[32];
+	long long	 sec, nsec;
+	int		 shifted;
+
+	shifted = 0;
+	if ((f = fopen("/proc/self/timens_offsets", "r")) == NULL)
+		return (0);
+	while (fscanf(f, "%31s %lld %lld", name, &sec, &nsec) == 3)
+		if (!strcmp(name, "boottime") && (sec != 0 || nsec != 0))
+			shifted = 1;
+	fclose(f);
+
+	return (shifted);
+}
+
+static int
+quark_init_once(void)
 {
 	unsigned int	hz;
-
-	if (quark_hz())
-		return (0);
 
 	if ((hz = sysconf(_SC_CLK_TCK)) == (unsigned int)-1) {
 		qwarn("sysconf(_SC_CLK_TCK)");
@@ -4726,9 +4769,40 @@ quark_init(void)
 	/* Best effort, entity_id is marked degraded without it */
 	if (read_boot_id(quark.boot_id, sizeof(quark.boot_id)) == -1)
 		quark.boot_id[0] = 0;
+	quark.timens = quark_timens_shifted();
 	quark_hz_set(hz);
 
 	return (0);
+}
+
+/*
+ * Every queue calls this on open, only one thread initializes, the others wait
+ * for it. The acquire load pairs with the release store of the state, so a
+ * thread that returns sees boot_id and timens.
+ */
+static int
+quark_init(void)
+{
+	int	expected, r, state;
+
+	for (;;) {
+		state = __atomic_load_n(&quark.init, __ATOMIC_ACQUIRE);
+		if (state == 2)
+			return (0);
+		if (state == 1) {
+			sched_yield();
+			continue;
+		}
+		expected = 0;
+		if (!__atomic_compare_exchange_n(&quark.init, &expected, 1, 0,
+		    __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+			continue;
+		r = quark_init_once();
+		/* On failure the next opener tries again */
+		__atomic_store_n(&quark.init, r == 0 ? 2 : 0, __ATOMIC_RELEASE);
+
+		return (r);
+	}
 }
 
 #define P(_f, ...)					\
@@ -5535,9 +5609,18 @@ static int
 can_aggregate(struct quark_queue *qq, struct raw_event *p, struct raw_event *c)
 {
 	quark_can_aggregate_fn	 can_agg_fn;
+	const struct raw_task	*pt, *ct;
 
 	/* Different pids can't aggregate */
 	if (p->pid != c->pid)
+		return (0);
+
+	/* Nor can different processes that took over the same pid */
+	if (!(qq->flags & QQ_THREAD_EVENTS) && !quark.timens &&
+	    (pt = raw_event_task(p)) != NULL &&
+	    (ct = raw_event_task(c)) != NULL &&
+	    start_boottime_cmp(quark_hz(), pt->start_boottime,
+	    ct->start_boottime) != 0)
 		return (0);
 
 	if (p->type >= RAW_NUM_TYPES || c->type >= RAW_NUM_TYPES ||

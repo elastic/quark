@@ -1756,7 +1756,6 @@ fork_exec_exit(const struct test *t, struct quark_queue_attr *qa, int relative)
 	assert(qp->proc_entry_leader != 0);
 	assert(qp->proc_entry_leader_type != QUARK_ELT_UNKNOWN);
 	assert(strlen(qp->proc_entity_id) == 16);
-	assert(qp->proc_entity_id[0] != '!');
 	/* XXX TODO check tty_major and tty_minor for self in the future */
 #if 0
 	assert(qp->proc_tty_major != QUARK_TTY_UNKNOWN);
@@ -1870,12 +1869,13 @@ expected_entity_id(pid_t pid, char out[17])
 	u64		 ticks_le;
 	int		 i;
 
-	/* boot_id */
-	if ((f = fopen("/proc/sys/kernel/random/boot_id", "r")) == NULL)
-		err(1, "boot_id");
-	if (fgets(bootid, sizeof(bootid), f) == NULL)
-		err(1, "boot_id read");
-	fclose(f);
+	/* boot_id, degraded when quark can't read it either */
+	bootid[0] = 0;
+	if ((f = fopen("/proc/sys/kernel/random/boot_id", "r")) != NULL) {
+		if (fgets(bootid, sizeof(bootid), f) == NULL)
+			bootid[0] = 0;
+		fclose(f);
+	}
 	bootid[strcspn(bootid, "\n")] = 0;
 
 	/* starttime is field 22, comm may hold spaces, so skip past ')' */
@@ -1904,6 +1904,12 @@ expected_entity_id(pid_t pid, char out[17])
 	qsha256_final(&ctx, digest);
 	if (qb64_ntop(digest, 12, out, 17) == -1)
 		errx(1, "qb64_ntop");
+	/* The marker replaces the last character */
+	if (bootid[0] == 0) {
+		memmove(out + 1, out, 15);
+		out[0] = '!';
+		out[16] = 0;
+	}
 }
 
 static int
@@ -2088,6 +2094,66 @@ static int
 t_entity_id_reuse_getpid(const struct test *t, struct quark_queue_attr *qa)
 {
 	return (entity_id_reuse_event(qa, RAW_GETPID));
+}
+
+static void
+queue_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime)
+{
+	struct raw_event	*raw;
+
+	if ((raw = raw_event_alloc(type)) == NULL)
+		err(1, "raw_event_alloc");
+	raw->pid = pid;
+	raw->tid = pid;
+	raw->time = ns_clock();
+	raw->task.start_boottime = start_boottime;
+	raw->task.ppid = 1;
+	if (raw_event_insert(qq, raw) == -1)
+		errx(1, "raw_event_insert");
+}
+
+/*
+ * Two occupants of a pid with both their events queued, they must not
+ * aggregate, the second gets its own entity_id. Then an event of an older
+ * occupant, as from a pid that was reused while we were starting, is dropped
+ * and leaves the newer one alone.
+ */
+static int
+t_entity_id_pid_reuse_queued(const struct test *t,
+    struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	char				 first[17], second[17];
+	const u32			 pid = 0x7ffffff0;
+	const u64			 tick = NS_PER_S / sysconf(_SC_CLK_TCK);
+	const u64			 start1 = 1000 * NS_PER_S + 3 * tick;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1);
+	strlcpy(first, qev->process->proc_entity_id, sizeof(first));
+
+	queue_task(&qq, RAW_ID_CHANGE, pid, start1);
+	queue_task(&qq, RAW_ID_CHANGE, pid, start1 + 10 * tick);
+	qev = drain_for_pid(&qq, pid);
+	assert(!strcmp(qev->process->proc_entity_id, first));
+	qev = drain_for_pid(&qq, pid);
+	assert(strcmp(qev->process->proc_entity_id, first));
+	strlcpy(second, qev->process->proc_entity_id, sizeof(second));
+
+	/* The older one is dropped, the getpid after it is ours */
+	queue_task(&qq, RAW_EXIT_THREAD, pid, start1);
+	queue_task(&qq, RAW_GETPID, pid, start1 + 10 * tick);
+	qev = drain_for_pid(&qq, pid);
+	assert(qev->events == QUARK_EV_GETPID);
+	assert(!strcmp(qev->process->proc_entity_id, second));
+	assert(!(qev->process->flags & QUARK_F_EXIT));
+
+	quark_queue_close(&qq);
+
+	return (0);
 }
 
 static int
@@ -9638,6 +9704,8 @@ struct test all_tests[] = {
 	T_KPROBE(t_entity_id_reuse_id_change),
 	T_EBPF(t_entity_id_reuse_getpid),
 	T_KPROBE(t_entity_id_reuse_getpid),
+	T_EBPF(t_entity_id_pid_reuse_queued),
+	T_KPROBE(t_entity_id_pid_reuse_queued),
 	T_KPROBE(t_cloexec),
 	T_EBPF(t_os_release),
 	T_KPROBE(t_os_release),
