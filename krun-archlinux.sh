@@ -90,12 +90,14 @@ fetch_kernel()
 	VMLINUZ="$vmlinuz"
 }
 
-# Each attempt extracts into its own directory, so a failed one can't
-# leave behind a kernel that a later attempt would pick up.
+# Each attempt extracts into its own directory, removed if the attempt
+# fails, so it can't leave behind a kernel that a later attempt would
+# pick up, nor a partial download that fills /tmp.
 VMLINUZ=
 for i in "${!MIRRORS[@]}"; do
 	mkdir "$TMPDIR/$i"
 	fetch_kernel "${MIRRORS[$i]}" "$TMPDIR/$i" && break
+	rm -rf "${TMPDIR:?}/$i"
 done
 [[ -n "$VMLINUZ" ]] || die "Can't fetch kernel package from any mirror"
 
