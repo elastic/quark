@@ -2858,8 +2858,6 @@ t_chroot_escape_exec(const struct test *t, struct quark_queue_attr *qa)
 #define CGROUP2_SUPER_MAGIC	0x63677270
 #endif
 
-#define CGROUP_ROOT_CONTROL	"/sys/fs/cgroup/cgroup.subtree_control"
-
 /* Is word one of the space separated words of the one-line file path? */
 static int
 cgroup_has_word(const char *path, const char *word)
@@ -3036,7 +3034,7 @@ ctr_cgroup_usable(const struct test *t)
 		warnx("%s: no cgroup v2, skipping cgroup checks", t->name);
 		return (0);
 	}
-	if (cgroup_has_word(CGROUP_ROOT_CONTROL, "pids"))
+	if (cgroup_has_word("/sys/fs/cgroup/cgroup.subtree_control", "pids"))
 		return (1);
 	if (getenv("QUARK_INITRAMFS") != NULL &&
 	    cgroup_has_word("/sys/fs/cgroup/cgroup.controllers", "pids"))
@@ -3225,6 +3223,11 @@ t_container_mntns(const struct test *t, struct quark_queue_attr *qa)
 		if ((qev->events & QUARK_EV_FILE) &&
 		    (qev->file->op_mask & QUARK_FILE_OP_CREATE)) {
 			assert_file_path(qev->file, files[i]);
+			if (with_cgroup) {
+				snprintf(what, sizeof(what),
+				    "cgroup of file process %d", i);
+				assert_str(what, qp->cgroup, cgroup);
+			}
 			seen_file[i] = 1;
 		}
 	}
@@ -3233,8 +3236,6 @@ t_container_mntns(const struct test *t, struct quark_queue_attr *qa)
 
 	return (0);
 }
-
-#undef CGROUP_ROOT_CONTROL
 
 static int
 t_shmget(const struct test *t, struct quark_queue_attr *qa)
