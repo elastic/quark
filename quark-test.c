@@ -1192,6 +1192,7 @@ enum disconnect_how {
 	DISCONNECT_REFUSED,
 	DISCONNECT_REFUSED_NONBLOCK,
 	DISCONNECT_ABORT,
+	DISCONNECT_UNSPEC,
 };
 
 /*
@@ -1203,11 +1204,14 @@ enum disconnect_how {
  *			the error, as HAProxy does.
  *  ABORT		the child writes PATTERN and closes with a zero linger
  *			timeout, tcp_close() then calls tcp_disconnect().
+ *  UNSPEC		the child writes PATTERN and disconnects with
+ *			connect(AF_UNSPEC) before closing the socket.
  */
 static pid_t
 fork_sock_disconnect(int af, enum disconnect_how how, u16 *port)
 {
 	struct sockaddr_storage	ss;
+	struct sockaddr		unspec;
 	socklen_t		sslen;
 	struct pollfd		pfd;
 	struct linger		lg;
@@ -1221,7 +1225,8 @@ fork_sock_disconnect(int af, enum disconnect_how how, u16 *port)
 		err(1, "socket");
 	if (bind(bound_fd, (struct sockaddr *)&ss, sslen) == -1)
 		err(1, "bind");
-	if (how == DISCONNECT_ABORT && listen(bound_fd, 1) == -1)
+	if ((how == DISCONNECT_ABORT || how == DISCONNECT_UNSPEC) &&
+	    listen(bound_fd, 1) == -1)
 		err(1, "listen");
 	sslen = sizeof(ss);
 	if (getsockname(bound_fd, (struct sockaddr *)&ss, &sslen) == -1)
@@ -1262,6 +1267,16 @@ fork_sock_disconnect(int af, enum disconnect_how how, u16 *port)
 			if (setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg,
 			    sizeof(lg)) == -1)
 				err(1, "setsockopt SO_LINGER");
+			break;
+		case DISCONNECT_UNSPEC:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == -1)
+				err(1, "connect");
+			if (qwrite(fd, PATTERN, strlen(PATTERN)) == -1)
+				err(1, "qwrite");
+			bzero(&unspec, sizeof(unspec));
+			unspec.sa_family = AF_UNSPEC;
+			if (connect(fd, &unspec, sizeof(unspec)) == -1)
+				err(1, "connect AF_UNSPEC");
 			break;
 		}
 		close(fd);
@@ -3871,9 +3886,14 @@ sock_conn_disconnect(struct quark_queue *qq, int af, enum disconnect_how how)
 	const struct quark_event	*qev;
 	struct quark_sockaddr		 local;
 	pid_t				 child;
+	u64				 sent;
 	u16				 port;
 
 	child = fork_sock_disconnect(af, how, &port);
+	if (how == DISCONNECT_ABORT || how == DISCONNECT_UNSPEC)
+		sent = strlen(PATTERN);
+	else
+		sent = 0;
 
 	/* QUARK_EV_FORK */
 	qev = drain_for_pid(qq, child);
@@ -3901,6 +3921,8 @@ sock_conn_disconnect(struct quark_queue *qq, int af, enum disconnect_how how)
 	assert(qev->socket->local.port == local.port);
 	assert(!memcmp(&qev->socket->local.u, &local.u, sizeof(local.u)));
 	assert(qev->socket->remote.port == port);
+	assert(qev->socket->bytes_received == 0);
+	assert(qev->socket->bytes_sent == sent);
 
 	/* QUARK_EV_EXIT, the close must not be reported twice */
 	qev = drain_for_pid(qq, child);
@@ -3913,7 +3935,8 @@ t_sock_conn_disconnect(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_queue		qq;
 	const int			afs[] = { AF_INET, AF_INET6 };
 	const enum disconnect_how	hows[] = {
-		DISCONNECT_REFUSED, DISCONNECT_REFUSED_NONBLOCK, DISCONNECT_ABORT
+		DISCONNECT_REFUSED, DISCONNECT_REFUSED_NONBLOCK,
+		DISCONNECT_ABORT, DISCONNECT_UNSPEC
 	};
 	size_t				i, j;
 
