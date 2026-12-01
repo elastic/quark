@@ -66,7 +66,9 @@ readonly UBUNTU_VERSION ARCH INITRAMFS
 need_bins curl awk ar tar gunzip sha256sum
 command -v zstd >/dev/null && HAVE_ZSTD=1 || HAVE_ZSTD=0
 
-CURL_OPTS=(--fail --silent --show-error --location --proto '=https' --tlsv1.2)
+# Give up on a stalled mirror: no connection in 30s, or under 1KiB/s for 60s.
+CURL_OPTS=(--fail --silent --show-error --location --proto '=https' --tlsv1.2
+    --connect-timeout 30 --speed-limit 1024 --speed-time 60)
 
 # ---------- version → codename ---------------------------------------
 
