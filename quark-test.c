@@ -2000,8 +2000,8 @@ t_entity_id_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_queue		 qq;
 	const struct quark_event	*qev;
 	char				 first[17], second[17];
-	/* Not a pid that exists, we're the only ones to know about it */
-	const u32			 pid = 4000000 - 1;
+	/* Above any pid_max (4194304), we're the only ones to know about it */
+	const u32			 pid = 0x7ffffff0;
 	const u64			 tick = NS_PER_S / sysconf(_SC_CLK_TCK);
 	const u64			 start1 = 1000 * NS_PER_S + 3 * tick;
 
@@ -2034,6 +2034,59 @@ t_entity_id_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 	quark_queue_close(&qq);
 
 	return (0);
+}
+
+/*
+ * Pid reuse seen first by an id change or getpid event: the entry must not
+ * keep the previous process' entity_id, poison tag or entry leader.
+ */
+static int
+entity_id_reuse_event(struct quark_queue_attr *qa, int type)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	struct quark_process		*qp;
+	char				 first[17];
+	const u32			 pid = 0x7ffffff0;
+	const u64			 tick = NS_PER_S / sysconf(_SC_CLK_TCK);
+	const u64			 start1 = 1000 * NS_PER_S + 3 * tick;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1);
+	assert(qev->process != NULL);
+	assert(qev->process->proc_entity_id[0] != 0);
+	strlcpy(first, qev->process->proc_entity_id, sizeof(first));
+	qp = (struct quark_process *)qev->process;
+	qp->poison_tag = 1805;
+	qp->proc_entry_leader = 4242;
+	qp->proc_entry_leader_type = QUARK_ELT_TERM;
+
+	/* Exit lost, a new process shows up through this event only */
+	qev = inject_task(&qq, type, pid, start1 + 10 * tick);
+	assert(qev->process != NULL);
+	assert(qev->process->proc_entity_id[0] != 0);
+	assert(strcmp(qev->process->proc_entity_id, first));
+	assert(qev->process->proc_time_boot == start1 + 10 * tick);
+	assert(qev->process->poison_tag == 0);
+	assert(qev->process->proc_entry_leader != 4242);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+static int
+t_entity_id_reuse_id_change(const struct test *t, struct quark_queue_attr *qa)
+{
+	return (entity_id_reuse_event(qa, RAW_ID_CHANGE));
+}
+
+static int
+t_entity_id_reuse_getpid(const struct test *t, struct quark_queue_attr *qa)
+{
+	return (entity_id_reuse_event(qa, RAW_GETPID));
 }
 
 static int
@@ -9580,6 +9633,10 @@ struct test all_tests[] = {
 	T_KPROBE(t_entity_id),
 	T_EBPF(t_entity_id_pid_reuse),
 	T_KPROBE(t_entity_id_pid_reuse),
+	T_EBPF(t_entity_id_reuse_id_change),
+	T_KPROBE(t_entity_id_reuse_id_change),
+	T_EBPF(t_entity_id_reuse_getpid),
+	T_KPROBE(t_entity_id_reuse_getpid),
 	T_KPROBE(t_cloexec),
 	T_EBPF(t_os_release),
 	T_KPROBE(t_os_release),
