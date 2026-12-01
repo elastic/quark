@@ -1030,6 +1030,8 @@ struct quark_queue {
 	struct quark_ruleset		*ruleset;
 	quark_can_aggregate_fn		 agg_matrix[RAW_NUM_TYPES][RAW_NUM_TYPES];
 	int				 flags;
+	/* kprobe start_boottime is seconds, see quark_queue_open() */
+	int				 start_secs;
 	int				 length;
 	int				 max_length;
 	u64				 cache_grace_time;	/* in ns */

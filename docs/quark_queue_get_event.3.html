@@ -224,10 +224,11 @@
           is a 16 character NUL terminated string identifying the process,
           unique across hosts and boots. A process that takes over the pid of
           one whose exit was missed gets its own id, unless both started in the
-          same clock tick, or with <code class="Dv">QQ_THREAD_EVENTS</code> or
-          in a time namespace, where this isn't detected. If the boot id can't
-          be read, the id starts with &#x2018;!&#x2019; and is only unique
-          within the host and boot. It is the ECS
+          same clock tick, or with <code class="Dv">QQ_THREAD_EVENTS</code>, in
+          a time namespace or with <code class="Dv">QQ_KPROBE</code> before
+          Linux 3.17, where this isn't detected. If the boot id can't be read,
+          the id starts with &#x2018;!&#x2019; and is only unique within the
+          host and boot. It is the ECS
           <a class="permalink" href="#process.entity_id"><i class="Em" id="process.entity_id">process.entity_id</i></a>.</dd>
       <dt id="QUARK_F_EXIT"><a class="permalink" href="#QUARK_F_EXIT"><code class="Dv">QUARK_F_EXIT</code></a></dt>
       <dd><a class="permalink" href="#exit_code"><i class="Em" id="exit_code">exit_code</i></a>

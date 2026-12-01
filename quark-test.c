@@ -1946,6 +1946,12 @@ t_entity_id(const struct test *t, struct quark_queue_attr *qa)
 	expected_entity_id(getpid(), expected);
 	assert(!strcmp(qp->proc_entity_id, expected));
 
+	if (qq.start_secs) {
+		warnx("%s: kprobe before 3.17, skipping events", __func__);
+		quark_queue_close(&qq);
+		return (0);
+	}
+
 	/*
 	 * Seen by events, start time in nanoseconds. The child stays alive
 	 * until we computed the expected value from its /proc entry.
@@ -2014,6 +2020,12 @@ t_entity_id_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
+	/* Event start times are seconds before 3.17 kprobe, no reuse detection */
+	if (qq.start_secs) {
+		warnx("%s: kprobe before 3.17, skipping", __func__);
+		quark_queue_close(&qq);
+		return (0);
+	}
 
 	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1 + 1234);
 	assert(qev->process != NULL);
@@ -2060,6 +2072,12 @@ entity_id_reuse_event(struct quark_queue_attr *qa, int type)
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
+	/* Event start times are seconds before 3.17 kprobe, no reuse detection */
+	if (qq.start_secs) {
+		warnx("%s: kprobe before 3.17, skipping", __func__);
+		quark_queue_close(&qq);
+		return (0);
+	}
 
 	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1);
 	assert(qev->process != NULL);
@@ -2131,6 +2149,12 @@ t_entity_id_pid_reuse_queued(const struct test *t,
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
+	/* Event start times are seconds before 3.17 kprobe, no reuse detection */
+	if (qq.start_secs) {
+		warnx("%s: kprobe before 3.17, skipping", __func__);
+		quark_queue_close(&qq);
+		return (0);
+	}
 
 	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1);
 	strlcpy(first, qev->process->proc_entity_id, sizeof(first));

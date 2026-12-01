@@ -233,8 +233,10 @@ is a 16 character NUL terminated string identifying the process, unique across
 hosts and boots.
 A process that takes over the pid of one whose exit was missed gets its own id,
 unless both started in the same clock tick, or with
-.Dv QQ_THREAD_EVENTS
-or in a time namespace, where this isn't detected.
+.Dv QQ_THREAD_EVENTS ,
+in a time namespace or with
+.Dv QQ_KPROBE
+before Linux 3.17, where this isn't detected.
 If the boot id can't be read, the id starts with
 .Sq \&!
 and is only unique within the host and boot.

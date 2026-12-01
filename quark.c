@@ -3193,7 +3193,8 @@ quark_cmdline_iter_next(struct quark_cmdline_iter *qcmdi)
  *
  * Not with QQ_THREAD_EVENTS, there a kprobe sample comes from a thread, whose
  * start time is its own and not the process'. Neither in a time namespace,
- * where /proc start times are shifted.
+ * where /proc start times are shifted, nor with kprobe before 3.17, where
+ * events only have seconds, see start_secs.
  */
 static int
 start_boottime_cmp(unsigned int hz, u64 cached, u64 start_boottime)
@@ -3213,7 +3214,7 @@ static int
 process_start_cmp(struct quark_queue *qq, const struct quark_process *qp,
     u64 start_boottime)
 {
-	if ((qq->flags & QQ_THREAD_EVENTS) || quark.timens)
+	if ((qq->flags & QQ_THREAD_EVENTS) || qq->start_secs || quark.timens)
 		return (0);
 
 	return (start_boottime_cmp(quark_hz(), qp->proc_time_boot,
@@ -5157,6 +5158,7 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	struct timespec		 unused;
 	char			*ver;
 	int			 backends;
+	unsigned int		 major, minor;
 
 	if ((ver = getenv("QUARK_VERBOSE")) != NULL) {
 		const char *errstr;
@@ -5381,6 +5383,15 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	 */
 	if (quark_sysinfo_init(&qq->sysinfo) == -1)
 		qwarn("Can't init quark_sysinfo, not fatal");
+	/*
+	 * Before 3.17 task_struct.real_start_time is a struct timespec and the
+	 * kprobe backend reads only its tv_sec. Start times of events and /proc
+	 * can't be compared there.
+	 */
+	if ((qq->flags & QQ_KPROBE) && qq->sysinfo.uts_release != NULL &&
+	    sscanf(qq->sysinfo.uts_release, "%u.%u", &major, &minor) == 2 &&
+	    (major < 3 || (major == 3 && minor < 17)))
+		qq->start_secs = 1;
 
 	/*
 	 * Pass rules on all processes, so we can have match on poison rules
@@ -5616,7 +5627,7 @@ can_aggregate(struct quark_queue *qq, struct raw_event *p, struct raw_event *c)
 		return (0);
 
 	/* Nor can different processes that took over the same pid */
-	if (!(qq->flags & QQ_THREAD_EVENTS) && !quark.timens &&
+	if (!(qq->flags & QQ_THREAD_EVENTS) && !qq->start_secs && !quark.timens &&
 	    (pt = raw_event_task(p)) != NULL &&
 	    (ct = raw_event_task(c)) != NULL &&
 	    start_boottime_cmp(quark_hz(), pt->start_boottime,

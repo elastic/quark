@@ -391,5 +391,5 @@ Changes from 0.11 to 0.12
     for its pid is now a different process, as after a lost exit: it gets a
     new quark_process{}, with its own proc_entity_id and proc_time_boot,
     like a fork for a pid that exited. An event from an older process than
-    the cached one is dropped. Not done with QQ_THREAD_EVENTS, nor in a
-    time namespace.
+    the cached one is dropped. Not done with QQ_THREAD_EVENTS, in a time
+    namespace, nor with KPROBE before 3.17, whose start times are seconds.
