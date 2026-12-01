@@ -249,7 +249,15 @@ out:
     return r;
 }
 
-static int tcp_close__enter(struct sock *sk)
+/*
+ * tcp_disconnect() clears the local address and the remote port, so a
+ * connection it ends must be reported from there or the close won't match the
+ * connect. That happens when a blocking connect() fails, or when connect() is
+ * called again on a socket whose connection failed. tcp_close() also calls it
+ * on an abortive close, after reporting the close itself, so only sockets
+ * still in sk_to_tgid are reported from tcp_disconnect().
+ */
+static int tcp_conn_closed(struct sock *sk, bool disconnect)
 {
     if (ebpf_events_is_trusted_pid())
         goto out;
@@ -259,8 +267,16 @@ static int tcp_close__enter(struct sock *sk)
     u64 bytes_received  = BPF_CORE_READ(tp, bytes_received);
 
     // Only process sockets we added, but since storage is limited, fall back to
-    // looking at bytes if we're full
-    if (bpf_map_delete_elem(&sk_to_tgid, &sk) != 0 && bytes_sent == 0 && bytes_received == 0)
+    // looking at bytes if we're full. That fallback can't be used for
+    // disconnects, since tcp_disconnect() can't tell whether tcp_close()
+    // already reported the socket. If the map is full, the close of a
+    // disconnected socket is lost rather than reported twice.
+    if (bpf_map_delete_elem(&sk_to_tgid, &sk) != 0 &&
+        (disconnect || (bytes_sent == 0 && bytes_received == 0)))
+        goto out;
+
+    // Disconnected, already reported by tcp_disconnect()
+    if (BPF_CORE_READ(sk, __sk_common.skc_dport) == 0)
         goto out;
 
     struct ebpf_net_event *event = get_zeroed_event_buffer(sizeof(*event));
@@ -286,7 +302,7 @@ int BPF_PROG(fentry__tcp_close, struct sock *sk, long timeout)
     int r;
 
     preempt_disable();
-    r = tcp_close__enter(sk);
+    r = tcp_conn_closed(sk, false);
     preempt_enable();
 
     return r;
@@ -298,7 +314,31 @@ int BPF_KPROBE(kprobe__tcp_close, struct sock *sk, long timeout)
     int r;
 
     preempt_disable();
-    r = tcp_close__enter(sk);
+    r = tcp_conn_closed(sk, false);
+    preempt_enable();
+
+    return r;
+}
+
+SEC("fentry/tcp_disconnect")
+int BPF_PROG(fentry__tcp_disconnect, struct sock *sk, int flags)
+{
+    int r;
+
+    preempt_disable();
+    r = tcp_conn_closed(sk, true);
+    preempt_enable();
+
+    return r;
+}
+
+SEC("kprobe/tcp_disconnect")
+int BPF_KPROBE(kprobe__tcp_disconnect, struct sock *sk, int flags)
+{
+    int r;
+
+    preempt_disable();
+    r = tcp_conn_closed(sk, true);
     preempt_enable();
 
     return r;
