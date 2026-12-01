@@ -41,7 +41,11 @@ shift
 [[ -f $INITRAMFS ]] || die "Initramfs not found: $INITRAMFS"
 [[ -f ./krun.sh ]] || die "Required launcher ./krun.sh is missing"
 
-URL="https://mirror.rackspace.com/archlinux/core/os/x86_64"
+# Tried in order; a mirror can list a package yet refuse to serve it.
+MIRRORS=(
+	"https://geo.mirror.pkgbuild.com/core/os/x86_64"
+	"https://mirror.rackspace.com/archlinux/core/os/x86_64"
+)
 
 log "Searching for Arch Linux kernel..."
 
@@ -50,19 +54,40 @@ readonly TMPDIR
 cleanup()	{ [[ -d "$TMPDIR" ]] && rm -rf "$TMPDIR"; }
 trap cleanup EXIT
 
-log "Fetching package list from $URL"
-PKGURL=$(lynx -dump -listonly "$URL" | grep "/linux-[0-9].*\.pkg\.tar" | grep -v "\.sig") || die "Can't fetch package list"
-PKGURL=${PKGURL##* }
-PKG=$(basename "$PKGURL")
+# Download and extract the linux package from mirror $1 into $TMPDIR.
+fetch_kernel()
+{
+	local url="$1" pkgurl pkg
 
-log "URL: $URL"
-log "PKGURL: $PKGURL"
-log "Downloading kernel package: $PKG"
+	log "Fetching package list from $url"
+	pkgurl=$(lynx -dump -listonly "$url" | grep "/linux-[0-9].*\.pkg\.tar" | grep -v "\.sig") || {
+		log_error "Can't fetch package list from $url"
+		return 1
+	}
+	pkgurl=${pkgurl##* }
+	pkg=$(basename "$pkgurl")
 
-cd "$TMPDIR"
-curl -s "$PKGURL" -o "$PKG"
-zstd -dc "$PKG" | tar -x
-cd -
+	log "PKGURL: $pkgurl"
+	log "Downloading kernel package: $pkg"
+
+	curl -fsSL "$pkgurl" -o "$TMPDIR/$pkg" || {
+		log_error "Can't download $pkgurl"
+		return 1
+	}
+	zstd -dc "$TMPDIR/$pkg" | tar -x -C "$TMPDIR" || {
+		log_error "Can't extract $pkg"
+		return 1
+	}
+}
+
+FOUND=0
+for URL in "${MIRRORS[@]}"; do
+	if fetch_kernel "$URL"; then
+		FOUND=1
+		break
+	fi
+done
+(( FOUND )) || die "Can't fetch kernel package from any mirror"
 
 VMLINUZ=$(find "$TMPDIR" -name "vmlinuz" | head -1)
 [[ -f "$VMLINUZ" ]] || die "vmlinuz not found in package"
