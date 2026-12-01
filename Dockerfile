@@ -1,6 +1,6 @@
 FROM ubuntu:26.04
 ENV HOME=/tmp/quark-builder
-RUN apt-get update && apt-get install -y		\
+RUN apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y	\
 	bison						\
 	bpftool                                         \
 	clang						\
