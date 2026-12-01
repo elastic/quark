@@ -115,7 +115,6 @@ and
 retain its host process ID, invoking thread ID and process start time even
 when the process cache has no entry.
 The start time uses CLOCK_BOOTTIME, like
-.Tg proc_time_boot
 .Em proc_time_boot .
 .Pp
 .Em valid
@@ -230,24 +229,9 @@ is unset, the respective members are invalid/unknown.
 .Em proc_
 members are valid.
 .Em proc_entity_id
-is a 16 character NUL terminated string identifying the process.
-It is the first 96 bits of the SHA-256 of the kernel boot id
-.Pq Pa /proc/sys/kernel/random/boot_id ,
-.Em pid
-and
-.Em proc_time_boot
-in clock ticks, base64 encoded.
-The start time is reduced to clock ticks, the resolution of
-.Pa /proc/<pid>/stat ,
-so a process gets the same id whether it was seen by an event or found in
-.Pa /proc .
-The boot id is shared by all containers on a host, which makes the id unique
-across hosts and boots.
-The start time is the one in the process' events, a process that takes over
-the pid of one whose exit was missed gets its own id.
-Both properties assume quark runs in the initial time namespace, as
-.Pa /proc
-reports start times shifted by the reader's.
+is a 16 character NUL terminated string identifying the process, unique across
+hosts and boots.
+A process that takes over the pid of one whose exit was missed gets its own id.
 If the boot id can't be read, the id starts with
 .Sq \&!
 and is only unique within the host and boot.
