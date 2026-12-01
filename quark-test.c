@@ -2212,7 +2212,16 @@ t_exit_tgid(const struct test *t, struct quark_queue_attr *qa)
 		qev = drain_for_pid(&qq, pid);
 		assert(qev->process != NULL);
 		assert(qev->events & QUARK_EV_FORK);
-		assert(qev->events & QUARK_EV_EXIT);
+		/*
+		 * The exit is merged into the fork only if it is queued within
+		 * the hold time, and a slow child (under valgrind, on a busy
+		 * host) can miss it, so read until the exit of pid. An exit
+		 * reported for the tid never comes, and drain_for_pid() fails.
+		 */
+		while (!(qev->events & QUARK_EV_EXIT)) {
+			qev = drain_for_pid(&qq, pid);
+			assert(qev->process != NULL);
+		}
 	}
 
 	quark_queue_close(&qq);
