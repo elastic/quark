@@ -4,6 +4,8 @@
 package quark
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -49,10 +51,17 @@ func TestQuark(t *testing.T) {
 		require.NotEmpty(t, pid1.Comm)
 		require.NotEmpty(t, pid1.Cwd)
 		require.True(t, pid1.Proc.Valid)
-		var id [12]byte
-		binary.LittleEndian.PutUint32(id[0:], pid1.Pid)
-		binary.LittleEndian.PutUint64(id[4:], pid1.Proc.TimeBoot)
-		require.Equal(t, base64.StdEncoding.EncodeToString(id[:]), pid1.Proc.EntityID)
+		// Recompute from /proc: sha256(boot_id || pid_le32 || start_ticks_le64)[0:12]
+		bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		require.NoError(t, err)
+		// USER_HZ is 100 on every Linux architecture quark supports
+		ticks := pid1.Proc.TimeBoot / (1_000_000_000 / 100)
+		in := bytes.TrimSpace(bootID)
+		in = binary.LittleEndian.AppendUint32(in, pid1.Pid)
+		in = binary.LittleEndian.AppendUint64(in, ticks)
+		sum := sha256.Sum256(in)
+		require.Len(t, pid1.Proc.EntityID, 16)
+		require.Equal(t, base64.StdEncoding.EncodeToString(sum[:12]), pid1.Proc.EntityID)
 	})
 
 	t.Run("Relations", func(t *testing.T) {
