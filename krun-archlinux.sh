@@ -54,10 +54,11 @@ readonly TMPDIR
 cleanup()	{ [[ -d "$TMPDIR" ]] && rm -rf "$TMPDIR"; }
 trap cleanup EXIT
 
-# Download and extract the linux package from mirror $1 into $TMPDIR.
+# Download and extract the linux package from mirror $1 into directory $2,
+# which must exist, and set VMLINUZ to the kernel image found there.
 fetch_kernel()
 {
-	local url="$1" pkgurl pkg
+	local url="$1" dir="$2" pkgurl pkg vmlinuz
 
 	log "Fetching package list from $url"
 	pkgurl=$(lynx -dump -listonly "$url" | grep "/linux-[0-9].*\.pkg\.tar" | grep -v "\.sig") || {
@@ -70,27 +71,33 @@ fetch_kernel()
 	log "PKGURL: $pkgurl"
 	log "Downloading kernel package: $pkg"
 
-	curl -fsSL "$pkgurl" -o "$TMPDIR/$pkg" || {
+	# Give up on a stalled mirror: under 1KiB/s for 60s.
+	curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
+	    "$pkgurl" -o "$dir/$pkg" || {
 		log_error "Can't download $pkgurl"
 		return 1
 	}
-	zstd -dc "$TMPDIR/$pkg" | tar -x -C "$TMPDIR" || {
+	zstd -dc "$dir/$pkg" | tar -x -C "$dir" || {
 		log_error "Can't extract $pkg"
 		return 1
 	}
+
+	vmlinuz=$(find "$dir" -name "vmlinuz" | head -1)
+	[[ -f "$vmlinuz" ]] || {
+		log_error "vmlinuz not found in $pkg"
+		return 1
+	}
+	VMLINUZ="$vmlinuz"
 }
 
-FOUND=0
-for URL in "${MIRRORS[@]}"; do
-	if fetch_kernel "$URL"; then
-		FOUND=1
-		break
-	fi
+# Each attempt extracts into its own directory, so a failed one can't
+# leave behind a kernel that a later attempt would pick up.
+VMLINUZ=
+for i in "${!MIRRORS[@]}"; do
+	mkdir "$TMPDIR/$i"
+	fetch_kernel "${MIRRORS[$i]}" "$TMPDIR/$i" && break
 done
-(( FOUND )) || die "Can't fetch kernel package from any mirror"
-
-VMLINUZ=$(find "$TMPDIR" -name "vmlinuz" | head -1)
-[[ -f "$VMLINUZ" ]] || die "vmlinuz not found in package"
+[[ -n "$VMLINUZ" ]] || die "Can't fetch kernel package from any mirror"
 
 log "Target vmlinuz: $VMLINUZ"
 
