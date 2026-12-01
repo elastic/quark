@@ -1359,6 +1359,7 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 			if (ipv6_supported())
 				bpf_program__set_autoload(p->progs.fexit__tcp_v6_connect, 1);
 			bpf_program__set_autoload(p->progs.fentry__tcp_close, 1);
+			bpf_program__set_autoload(p->progs.fentry__tcp_disconnect, 1);
 		} else {
 			bpf_program__set_autoload(p->progs.kretprobe__inet_csk_accept, 1);
 			bpf_program__set_autoload(p->progs.kprobe__tcp_v4_connect, 1);
@@ -1368,6 +1369,7 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 				bpf_program__set_autoload(p->progs.kretprobe__tcp_v6_connect, 1);
 			}
 			bpf_program__set_autoload(p->progs.kprobe__tcp_close, 1);
+			bpf_program__set_autoload(p->progs.kprobe__tcp_disconnect, 1);
 		}
 
 		if (relo_ret(btf, &p->rodata->ret__inet_csk_accept__,
