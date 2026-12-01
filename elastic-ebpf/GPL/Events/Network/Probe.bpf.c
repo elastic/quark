@@ -267,7 +267,10 @@ static int tcp_conn_closed(struct sock *sk, bool disconnect)
     u64 bytes_received  = BPF_CORE_READ(tp, bytes_received);
 
     // Only process sockets we added, but since storage is limited, fall back to
-    // looking at bytes if we're full
+    // looking at bytes if we're full. That fallback can't be used for
+    // disconnects, since tcp_disconnect() can't tell whether tcp_close()
+    // already reported the socket. If the map is full, the close of a
+    // disconnected socket is lost rather than reported twice.
     if (bpf_map_delete_elem(&sk_to_tgid, &sk) != 0 &&
         (disconnect || (bytes_sent == 0 && bytes_received == 0)))
         goto out;

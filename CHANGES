@@ -334,3 +334,11 @@ Changes from 0.11 to 0.12
     saved_group}.id under process, process.parent and the process leaders,
     and file.{uid,gid,inode}. Consumers that decode them as numbers must
     accept a string.
+  o The EBPF backend now sends QUARK_EV_SOCK_CONN_CLOSED when the kernel
+    disconnects a TCP socket: a blocking connect(2) that fails, connect(2)
+    called again on a socket whose connection failed, or connect(2) with
+    AF_UNSPEC. This can come before the descriptor is closed, the later
+    close isn't reported, and a socket that connects again gets a new
+    QUARK_EV_SOCK_CONN_ESTABLISHED. These closes used to carry a zeroed
+    local address and remote port, so they matched no connection and
+    quark kept the established socket forever.
