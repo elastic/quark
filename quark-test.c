@@ -42,6 +42,7 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <limits.h>
+#include <poll.h>
 #include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1185,6 +1186,112 @@ fork_sock_write(u16 port, int type, u16 *bound_port)
 {
 	return (fork_sock_write_af(AF_INET, AF_INET, port, type, 0,
 	    bound_port));
+}
+
+enum disconnect_how {
+	DISCONNECT_REFUSED,
+	DISCONNECT_REFUSED_NONBLOCK,
+	DISCONNECT_ABORT,
+	DISCONNECT_UNSPEC,
+};
+
+/*
+ * Fork a child that connects to the af loopback in a way that has the kernel
+ * call tcp_disconnect() on its socket:
+ *  REFUSED		nothing listens and connect() blocks until it fails.
+ *  REFUSED_NONBLOCK	nothing listens, the child waits for the socket to
+ *			become writable and calls connect() again to learn
+ *			the error, as HAProxy does.
+ *  ABORT		the child writes PATTERN and closes with a zero linger
+ *			timeout, tcp_close() then calls tcp_disconnect().
+ *  UNSPEC		the child writes PATTERN and disconnects with
+ *			connect(AF_UNSPEC) before closing the socket.
+ */
+static pid_t
+fork_sock_disconnect(int af, enum disconnect_how how, u16 *port)
+{
+	struct sockaddr_storage	ss;
+	struct sockaddr		unspec;
+	socklen_t		sslen;
+	struct pollfd		pfd;
+	struct linger		lg;
+	pid_t			child;
+	int			status, bound_fd, fd, nonblock;
+
+	assert_localhost();
+
+	sslen = sockaddr_local(af, 0, 0, &ss);
+	if ((bound_fd = socket(af, SOCK_STREAM, 0)) == -1)
+		err(1, "socket");
+	if (bind(bound_fd, (struct sockaddr *)&ss, sslen) == -1)
+		err(1, "bind");
+	if ((how == DISCONNECT_ABORT || how == DISCONNECT_UNSPEC) &&
+	    listen(bound_fd, 1) == -1)
+		err(1, "listen");
+	sslen = sizeof(ss);
+	if (getsockname(bound_fd, (struct sockaddr *)&ss, &sslen) == -1)
+		err(1, "getsockname");
+	*port = sockaddr_port(&ss);
+
+	if ((child = fork()) == -1) {
+		err(1, "fork");
+	} else if (child == 0) { /* child */
+		nonblock = how == DISCONNECT_REFUSED_NONBLOCK;
+		if ((fd = socket(af, SOCK_STREAM | (nonblock ? SOCK_NONBLOCK : 0),
+		    0)) == -1)
+			err(1, "socket");
+		switch (how) {
+		case DISCONNECT_REFUSED_NONBLOCK:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == 0)
+				errx(1, "connect succeeded");
+			if (errno != EINPROGRESS)
+				err(1, "connect");
+			pfd.fd = fd;
+			pfd.events = POLLOUT;
+			if (poll(&pfd, 1, 5000) != 1)
+				err(1, "poll");
+			/* FALLTHROUGH */
+		case DISCONNECT_REFUSED:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == 0)
+				errx(1, "connect succeeded");
+			if (errno != ECONNREFUSED)
+				err(1, "connect");
+			break;
+		case DISCONNECT_ABORT:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == -1)
+				err(1, "connect");
+			if (qwrite(fd, PATTERN, strlen(PATTERN)) == -1)
+				err(1, "qwrite");
+			lg.l_onoff = 1;
+			lg.l_linger = 0;
+			if (setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg,
+			    sizeof(lg)) == -1)
+				err(1, "setsockopt SO_LINGER");
+			break;
+		case DISCONNECT_UNSPEC:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == -1)
+				err(1, "connect");
+			if (qwrite(fd, PATTERN, strlen(PATTERN)) == -1)
+				err(1, "qwrite");
+			bzero(&unspec, sizeof(unspec));
+			unspec.sa_family = AF_UNSPEC;
+			if (connect(fd, &unspec, sizeof(unspec)) == -1)
+				err(1, "connect AF_UNSPEC");
+			break;
+		}
+		close(fd);
+
+		exit(0);
+	}
+
+	/* parent */
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "child didn't exit cleanly");
+	close(bound_fd);
+
+	return (child);
 }
 
 static int
@@ -4149,6 +4256,85 @@ t_sock_conn(const struct test *t, struct quark_queue_attr *qa)
 	/* QUARK_EV_EXIT */
 	qev = drain_for_pid(&qq, child);
 	assert(qev->events == QUARK_EV_EXIT);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+static void
+sock_conn_disconnect(struct quark_queue *qq, int af, enum disconnect_how how)
+{
+	const struct quark_event	*qev;
+	struct quark_sockaddr		 local;
+	pid_t				 child;
+	u64				 sent;
+	u16				 port;
+
+	child = fork_sock_disconnect(af, how, &port);
+	if (how == DISCONNECT_ABORT || how == DISCONNECT_UNSPEC)
+		sent = strlen(PATTERN);
+	else
+		sent = 0;
+
+	/* QUARK_EV_FORK */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_FORK);
+
+	/* SOCK_CONN_ESTABLISHED */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_SOCK_CONN_ESTABLISHED);
+	assert(qev->socket != NULL);
+	assert(qev->socket->conn_origin == SOCK_CONN_CONNECT);
+	assert(qev->socket->local.af == af);
+	assert(qev->socket->remote.af == af);
+	assert(qev->socket->remote.port == port);
+	local = qev->socket->local;
+
+	/*
+	 * SOCK_CONN_CLOSED must carry the tuple of the connect, otherwise quark
+	 * makes up a socket for it and the one above is never closed.
+	 */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_SOCK_CONN_CLOSED);
+	assert(qev->socket != NULL);
+	assert(qev->socket->conn_origin == SOCK_CONN_CONNECT);
+	assert(qev->socket->close_time > 0);
+	assert(qev->socket->local.port == local.port);
+	assert(!memcmp(&qev->socket->local.u, &local.u, sizeof(local.u)));
+	assert(qev->socket->remote.port == port);
+	assert(qev->socket->bytes_received == 0);
+	assert(qev->socket->bytes_sent == sent);
+
+	/* QUARK_EV_EXIT, the close must not be reported twice */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_EXIT);
+}
+
+static int
+t_sock_conn_disconnect(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		qq;
+	const int			afs[] = { AF_INET, AF_INET6 };
+	const enum disconnect_how	hows[] = {
+		DISCONNECT_REFUSED, DISCONNECT_REFUSED_NONBLOCK,
+		DISCONNECT_ABORT, DISCONNECT_UNSPEC
+	};
+	size_t				i, j;
+
+	qa->flags |= QQ_SOCK_CONN;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	for (i = 0; i < nitems(afs); i++) {
+		if (afs[i] == AF_INET6 && !have_ipv6()) {
+			warnx("%s: no IPv6 support, skipping AF_INET6", t->name);
+			continue;
+		}
+		for (j = 0; j < nitems(hows); j++)
+			sock_conn_disconnect(&qq, afs[i], hows[j]);
+	}
 
 	quark_queue_close(&qq);
 
@@ -8253,6 +8439,7 @@ struct test all_tests[] = {
 	T_EBPF(t_tty_load),
 	T_EBPF(t_tty),
 	T_EBPF(t_sock_conn),
+	T_EBPF(t_sock_conn_disconnect),
 	T_EBPF(t_bpf_state_map),
 	T_EBPF(t_dns),
 	T_EBPF(t_dns6),
