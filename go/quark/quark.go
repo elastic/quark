@@ -138,7 +138,7 @@ type ContainerInfo struct {
 
 // Process represents a single process.
 type Process struct {
-	Pid       uint32 // Always present
+	Pid       uint32 // Always present, zero only in an Event without a process
 	Proc      Proc   // Only meaningful if Proc.Valid (QUARK_F_PROC)
 	Exit      Exit   // Only meaningful if Exit.Valid (QUARK_F_EXIT)
 	Comm      string
@@ -278,7 +278,8 @@ type Tty struct {
 // event, Process is the context of the Event. Process is zero-valued, with
 // Pid 0, when quark has no process for it, which happens for UDP flows of
 // an unknown owner and for any other event whose process is not in the
-// cache, having aged out or never been learned.
+// cache, having aged out or never been learned. Fork, exec and exit events
+// always have one.
 type Event struct {
 	Events     uint64
 	Process    Process
