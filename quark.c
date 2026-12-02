@@ -690,6 +690,7 @@ process_entity_id(struct quark_queue *qq, struct quark_process *qp)
 	u32		pid32_le;
 	u64		ticks_le;
 	u8		msg[sizeof(pid32_le) + sizeof(ticks_le)], digest[16];
+	unsigned int	hz;
 
 	/* No proc_time_boot, bail */
 	if ((qp->flags & QUARK_F_PROC) == 0)
@@ -697,9 +698,12 @@ process_entity_id(struct quark_queue *qq, struct quark_process *qp)
 	/* Already computed, bail */
 	if (qp->proc_entity_id[0] != 0)
 		return;
+	/* No queue was opened, as in some tests */
+	if ((hz = quark_hz()) == 0)
+		return;
 
 	pid32_le = htole32(qp->pid);
-	ticks_le = htole64(qp->proc_time_boot / (NS_PER_S / quark_hz()));
+	ticks_le = htole64(qp->proc_time_boot / (NS_PER_S / hz));
 
 	memcpy(msg, &pid32_le, sizeof(pid32_le));
 	memcpy(msg + sizeof(pid32_le), &ticks_le, sizeof(ticks_le));
