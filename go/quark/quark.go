@@ -104,6 +104,7 @@ type Proc struct {
 	IpcInonum       uint32
 	MntInonum       uint32
 	NetInonum       uint32
+	EntityID        string
 	Valid           bool
 }
 
@@ -528,11 +529,14 @@ func (queue *Queue) Close() {
 	queue.tagNames = nil
 }
 
+// GetEvent returns the next event. The boolean is false if no event is
+// available. An event without a process is skipped, unless it has a tag,
+// then its Process is the zero value.
 func (queue *Queue) GetEvent() (Event, bool) {
 	var event Event
 
 	cev := C.quark_queue_get_event(queue.quarkQueue)
-	if cev == nil || cev.process == nil {
+	if cev == nil || (cev.process == nil && cev.tags == 0) {
 		return event, false
 	}
 
@@ -860,6 +864,7 @@ func processFromC(cProcess *C.struct_quark_process) Process {
 			IpcInonum:       uint32(cProcess.proc_ipc_inonum),
 			MntInonum:       uint32(cProcess.proc_mnt_inonum),
 			NetInonum:       uint32(cProcess.proc_net_inonum),
+			EntityID:        C.GoString(&cProcess.proc_entity_id[0]),
 			Valid:           true,
 		}
 	}

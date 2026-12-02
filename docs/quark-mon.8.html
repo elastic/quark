@@ -346,8 +346,9 @@ tag log {
 drop on any</pre>
 </div>
 <p class="Pp">Save the ruleset to <span class="Pa">rules.conf</span>. To capture
-    file events and apply the ruleset, run</p>
-<div class="Bd Bd-indent"><code class="Li">quark-mon -F -r
+    file events and apply the ruleset, without the unfiltered initial snapshot,
+    run</p>
+<div class="Bd Bd-indent"><code class="Li">quark-mon -Fs -r
   rules.conf</code></div>
 <p class="Pp">A block sets its tag when no <code class="Cm">except on</code>
     line matches and one <code class="Cm">on</code> line matches. An
@@ -387,7 +388,9 @@ drop on any</pre>
     <code class="Cm">event.scope</code>, <code class="Cm">pod.name</code> and
     <code class="Cm">container.image</code>. The NOVA backend rejects these
     three fields, <code class="Cm">file.exec_change</code>, value lists with
-    more than one value and tag blocks.</p>
+    more than one value and tag blocks. The kprobe backend has no file events,
+    so it accepts <code class="Cm">file.path</code> and
+    <code class="Cm">file.exec_change</code>, but they never match.</p>
 </section>
 </section>
 <section class="Sh">
@@ -436,6 +439,17 @@ drop on any</pre>
   <li>An event without a process, or from a process with an unknown or empty
       cgroup.</li>
 </ul>
+<p class="Pp">The scope comes from the cgroup that quark last saw for the
+    process, at fork, exec or exit, or when quark started. A process that moves
+    to another cgroup without an exec keeps its old scope until its next
+  exec.</p>
+<p class="Pp">For the processes that exist when quark starts, quark reads the
+    cgroup from <span class="Pa">/proc</span>. The kernel shows it relative to
+    the cgroup namespace of quark, even with the host PID namespace or a host
+    <span class="Pa">/proc</span>. In a private cgroup namespace, a host process
+    that already exists is <code class="Cm">unknown</code> until it execs. If
+    quark runs in a container that has its own systemd, the units of that
+    container can be <code class="Cm">host</code>.</p>
 <p class="Pp">Containers outside Kubernetes are not a supported use case. The
     field is only supported by the EBPF backend.</p>
 </section>
@@ -496,7 +510,7 @@ drop on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">November 27, 2026</td>
+    <td class="foot-date">December 2, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

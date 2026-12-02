@@ -367,8 +367,9 @@ drop on any
 .Pp
 Save the ruleset to
 .Pa rules.conf .
-To capture file events and apply the ruleset, run
-.Dl quark-mon -F -r rules.conf
+To capture file events and apply the ruleset, without the unfiltered
+initial snapshot, run
+.Dl quark-mon -Fs -r rules.conf
 .Pp
 A block sets its tag when no
 .Cm except on
@@ -440,6 +441,11 @@ and
 The NOVA backend rejects these three fields,
 .Cm file.exec_change ,
 value lists with more than one value and tag blocks.
+The kprobe backend has no file events, so it accepts
+.Cm file.path
+and
+.Cm file.exec_change ,
+but they never match.
 .Sh CONTAINER SCOPE
 The
 .Cm event.scope
@@ -502,6 +508,24 @@ and any other layout, such as
 An event without a process, or from a process with an unknown or empty
 cgroup.
 .El
+.Pp
+The scope comes from the cgroup that quark last saw for the process, at
+fork, exec or exit, or when quark started.
+A process that moves to another cgroup without an exec keeps its old
+scope until its next exec.
+.Pp
+For the processes that exist when quark starts, quark reads the cgroup
+from
+.Pa /proc .
+The kernel shows it relative to the cgroup namespace of quark, even with
+the host PID namespace or a host
+.Pa /proc .
+In a private cgroup namespace, a host process that already exists is
+.Cm unknown
+until it execs.
+If quark runs in a container that has its own systemd, the units of
+that container can be
+.Cm host .
 .Pp
 Containers outside Kubernetes are not a supported use case.
 The field is only supported by the EBPF backend.
