@@ -1582,8 +1582,8 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	 *
 	 * udp_max_flows is the size of each map, the flows of one period. A
 	 * flow is a (socket, 5-tuple). With a 48 byte key and a 56 byte value
-	 * plus hash overhead the default of 65536 is on the order of 10MB of
-	 * kernel memory per map at full capacity, allocated lazily on demand
+	 * plus hash overhead the default of 8192 is about 1.4MB of kernel
+	 * memory per map at full capacity, allocated lazily on demand
 	 * (BPF_F_NO_PREALLOC).
 	 */
 	if (qq->flags & QQ_UDP_FLOW) {

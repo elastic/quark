@@ -4742,7 +4742,7 @@ quark_queue_default_attr(struct quark_queue_attr *qa)
 	qa->hold_time = 1000;		/* one second */
 	qa->udp_agg_time = 3000;	/* three seconds, under cache_grace_time */
 	qa->udp_idle_time = 30000;	/* thirty seconds */
-	qa->udp_max_flows = 65536;	/* per period */
+	qa->udp_max_flows = 8192;	/* per period */
 	qa->max_env = 4096;		/* one page per process */
 	qa->kubefd = -1;		/* disabled */
 	qa->ruleset = NULL;		/* no rules */
