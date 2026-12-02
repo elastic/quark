@@ -348,3 +348,10 @@ Changes from 0.11 to 0.12
   o The Go bindings (go/quark) learned Proc.EntityID, mirroring
     quark_process.proc_entity_id, which is now documented in
     quark_queue_get_event(3). It is the ECS process.entity_id.
+  o The EBPF backend attaches its process exit probe as a kprobe, also when
+    fentry works, so a default queue now uses kprobes. Under bursts of
+    exits on a preemptible kernel (full, lazy or rt preemption), the kernel
+    skipped the fentry exit program as recursion: quark never saw those
+    exits, didn't count them as lost, and kept the processes cached
+    forever. The exit is still fentry if the kprobe can't be attached, or
+    kprobes are disabled in /sys/kernel/debug/kprobes/enabled.

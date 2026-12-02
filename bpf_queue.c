@@ -1272,6 +1272,41 @@ bpf_maps_freeze(struct bpf_probes *p)
 	}
 }
 
+/*
+ * The exit kprobe, or fentry if kprobes are disabled, where a kprobe attaches
+ * but never fires, or if the kprobe can't be attached.
+ */
+static int
+bpf_attach_exit(struct bpf_probes *p)
+{
+	int	fd;
+	char	c;
+
+	c = '1';
+	if ((fd = open("/sys/kernel/debug/kprobes/enabled", O_RDONLY)) != -1) {
+		if (read(fd, &c, 1) != 1)
+			c = '1';
+		close(fd);
+	}
+	if (c != '0') {
+		p->links.kprobe__disassociate_ctty =
+		    bpf_program__attach(p->progs.kprobe__disassociate_ctty);
+		if (p->links.kprobe__disassociate_ctty != NULL)
+			return (0);
+		qwarn("bpf_program__attach kprobe__disassociate_ctty, "
+		    "exit uses fentry");
+	} else
+		qwarnx("kprobes are disabled, exit uses fentry");
+	p->links.fentry__disassociate_ctty =
+	    bpf_program__attach(p->progs.fentry__disassociate_ctty);
+	if (p->links.fentry__disassociate_ctty == NULL) {
+		qwarn("bpf_program__attach fentry__disassociate_ctty");
+		return (-1);
+	}
+
+	return (0);
+}
+
 static int
 bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 {
@@ -1341,14 +1376,18 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	bpf_program__set_autoload(p->progs.tracepoint_syscalls_sys_exit_setsid, 1);
 
 	/*
-	 * Exit is always a kprobe: an fentry program is preemptible, and the
-	 * kernel skips it for any task exiting on that cpu meanwhile, as
-	 * recursion. A lost exit leaves the process cached forever.
+	 * Exit is a kprobe if it can be: an fentry program is preemptible, and
+	 * the kernel skips it for any task exiting on that cpu meanwhile, as
+	 * recursion. A lost exit leaves the process cached forever. With
+	 * fentry both are loaded, bpf_attach_exit() picks one.
 	 */
 	bpf_program__set_autoload(p->progs.kprobe__disassociate_ctty, 1);
-	if (use_fentry)
+	if (use_fentry) {
+		bpf_program__set_autoload(p->progs.fentry__disassociate_ctty, 1);
+		bpf_program__set_autoattach(p->progs.fentry__disassociate_ctty, 0);
+		bpf_program__set_autoattach(p->progs.kprobe__disassociate_ctty, 0);
 		bpf_program__set_autoload(p->progs.fentry__commit_creds, 1);
-	else
+	} else
 		bpf_program__set_autoload(p->progs.kprobe__commit_creds, 1);
 
 	/* Used in process probes, so always on */
@@ -1724,6 +1763,8 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 		qwarn("bpf_probes__attach");
 		goto fail;
 	}
+	if (use_fentry && bpf_attach_exit(p) == -1)
+		goto fail;
 
 	bqq->ringbuf = ring_buffer__new(bpf_map__fd(p->maps.ringbuf),
 	    bpf_ringbuf_cb, qq, NULL);
