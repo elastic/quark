@@ -340,7 +340,10 @@ Changes from 0.11 to 0.12
     to match every value. A word with a quote or a \-escaped character
     in it is always a value, so \any is the same as "any".
   o quark_event_dump() prints a TAGS line with the tag names of an event,
-    and go/quark has them in Event.Tags.
+    and go/quark has them in Event.Tags. Change in behavior:
+    Queue.GetEvent() returns a tagged event that has no process, with a
+    zero Process, so Process.Pid is 0. It still skips an untagged event
+    without a process.
   o The EBPF backend now reports process start times, proc_time_boot
     and bpf.start_time_ns, in CLOCK_BOOTTIME like event times and the
     kprobe backend. They were CLOCK_MONOTONIC, which stops during
@@ -396,6 +399,9 @@ Changes from 0.11 to 0.12
     quark kept the established socket forever. Sockets that were already
     connected when quark started, or not tracked because the probe's
     socket map was full, still get no close when disconnected.
+  o New queue flag QQ_MNTNS_PATHS (-R in quark-mon). The EBPF backend
+    then builds paths from the root of the mount namespace of the
+    process, so that chroot(2) does not change them. Off by default.
   o The Go bindings (go/quark) learned Proc.EntityID, mirroring
     quark_process.proc_entity_id, which is now documented in
     quark_queue_get_event(3). It is the ECS process.entity_id.
