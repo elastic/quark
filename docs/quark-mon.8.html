@@ -25,7 +25,7 @@
 <table class="Nm">
   <tr>
     <td><code class="Nm">quark-mon</code></td>
-    <td>[<code class="Fl">-BbDEeFGgHhkLMNnSsTtuv</code>]
+    <td>[<code class="Fl">-BbDEeFGgHhkLMNnRSsTtuv</code>]
       [<code class="Fl">-C</code> <var class="Ar">filename</var>]
       [<code class="Fl">-K</code> <var class="Ar">kubeconfig</var>]
       [<code class="Fl">-l</code> <var class="Ar">maxlength</var>]
@@ -167,6 +167,10 @@
   <dt id="P"><a class="permalink" href="#P"><code class="Fl">-P</code></a>
     <var class="Ar">ppid</var></dt>
   <dd>Display only events where parent pid is <var class="Ar">ppid</var>.</dd>
+  <dt id="R"><a class="permalink" href="#R"><code class="Fl">-R</code></a></dt>
+  <dd>Build paths from the root of the mount namespace, see
+      <code class="Dv">QQ_MNTNS_PATHS</code> in
+      <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.</dd>
   <dt id="S"><a class="permalink" href="#S"><code class="Fl">-S</code></a></dt>
   <dd>Enable socket events (experimental).</dd>
   <dt id="s"><a class="permalink" href="#s"><code class="Fl">-s</code></a></dt>
@@ -174,7 +178,15 @@
   <dt id="r"><a class="permalink" href="#r"><code class="Fl">-r</code></a>
     <var class="Ar">rulefile</var></dt>
   <dd>Read rules from <var class="Ar">rulefile</var>, use <i class="Em">-</i>
-      for stdin. See <a class="Sx" href="#RULES">RULES</a>.</dd>
+      for stdin. The &#x201C;process.exe&#x201D; field matches the executable of
+      the process, the
+      <a class="permalink" href="#exe"><i class="Em" id="exe">exe</i></a> of
+      <a class="Xr" href="quark_event_dump.3.html">quark_event_dump(3)</a>. For
+      a script, it is the interpreter: a &#x201C;#!/bin/sh&#x201D; script
+      matches &#x201C;process.exe /usr/bin/dash&#x201D; where
+      <span class="Pa">/bin/sh</span> links to dash. The kprobe backend reports
+      the path given to <a class="Xr" href="https://linux.die.net/man/2/execve">execve(2)</a>. See
+      <a class="Sx" href="#RULES">RULES</a>.</dd>
   <dt id="T"><a class="permalink" href="#T"><code class="Fl">-T</code></a></dt>
   <dd>Enable ptrace event tracing.</dd>
   <dt id="t"><a class="permalink" href="#t"><code class="Fl">-t</code></a></dt>
@@ -392,12 +404,21 @@ drop on any</pre>
   <dt id="unknown"><a class="permalink" href="#unknown"><code class="Cm">unknown</code></a></dt>
   <dd>Everything else.</dd>
 </dl>
-<p class="Pp">To keep only container events on a Kubernetes node, use:</p>
+<p class="Pp">To keep only container events, use:</p>
 <div class="Bd Pp Bd-indent Li">
 <pre>drop on event.scope { host unknown }</pre>
 </div>
+<p class="Pp">Kubernetes is not required: a container run by docker or podman
+    with the systemd cgroup driver, in
+    <span class="Pa">docker-&lt;id&gt;.scope</span> or
+    <span class="Pa">libpod-&lt;id&gt;.scope</span>, matches as well. To match
+    only Kubernetes containers, add &#x201C;pod.name&#x201D; to the rule:</p>
+<div class="Bd Pp Bd-indent Li">
+<pre>pass on event.scope container pod.name *
+drop on any</pre>
+</div>
 <p class="Pp">The following are <code class="Cm">unknown</code>, neither a
-    container nor the host, so the rule above drops their events:</p>
+    container nor the host, so the rules above drop their events:</p>
 <ul class="Bl-bullet">
   <li>All containers on a node that uses the cgroupfs driver, like
       <span class="Pa">/kubepods/burstable/pod&lt;uid&gt;/&lt;id&gt;</span>.</li>
@@ -422,8 +443,7 @@ drop on any</pre>
     already exists is <code class="Cm">unknown</code> until its next exec or its
     exit. If quark runs in a container that has its own systemd, the units of
     that container can be <code class="Cm">host</code>.</p>
-<p class="Pp">Containers outside Kubernetes are not a supported use case. The
-    field is only supported by the EBPF backend.</p>
+<p class="Pp">The field is only supported by the EBPF backend.</p>
 </section>
 <section class="Sh">
 <h1 class="Sh" id="EXIT_STATUS"><a class="permalink" href="#EXIT_STATUS">EXIT

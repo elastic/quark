@@ -6,7 +6,7 @@
 .Nd monitor and print quark events
 .Sh SYNOPSIS
 .Nm quark-mon
-.Op Fl BbDEeFGgHhkLMNnSsTtuv
+.Op Fl BbDEeFGgHhkLMNnRSsTtuv
 .Op Fl C Ar filename
 .Op Fl K Ar kubeconfig
 .Op Fl l Ar maxlength
@@ -128,6 +128,11 @@ Attempt NOVA as the backend.
 .It Fl P Ar ppid
 Display only events where parent pid is
 .Ar ppid .
+.It Fl R
+Build paths from the root of the mount namespace, see
+.Dv QQ_MNTNS_PATHS
+in
+.Xr quark_queue_open 3 .
 .It Fl S
 Enable socket events (experimental).
 .It Fl s
@@ -138,6 +143,21 @@ Read rules from
 use
 .Em -
 for stdin.
+The
+.Dq process.exe
+field matches the executable of the process, the
+.Em exe
+of
+.Xr quark_event_dump 3 .
+For a script, it is the interpreter: a
+.Dq #!/bin/sh
+script matches
+.Dq process.exe /usr/bin/dash
+where
+.Pa /bin/sh
+links to dash.
+The kprobe backend reports the path given to
+.Xr execve 2 .
 See
 .Sx RULES .
 .It Fl T
@@ -433,14 +453,28 @@ component and no component that is a container scope.
 Everything else.
 .El
 .Pp
-To keep only container events on a Kubernetes node, use:
+To keep only container events, use:
 .Bd -literal -offset indent
 drop on event.scope { host unknown }
 .Ed
 .Pp
+Kubernetes is not required: a container run by docker or podman with the
+systemd cgroup driver, in
+.Pa docker-<id>.scope
+or
+.Pa libpod-<id>.scope ,
+matches as well.
+To match only Kubernetes containers, add
+.Dq pod.name
+to the rule:
+.Bd -literal -offset indent
+pass on event.scope container pod.name *
+drop on any
+.Ed
+.Pp
 The following are
 .Cm unknown ,
-neither a container nor the host, so the rule above drops their events:
+neither a container nor the host, so the rules above drop their events:
 .Bl -bullet
 .It
 All containers on a node that uses the cgroupfs driver, like
@@ -479,7 +513,6 @@ If quark runs in a container that has its own systemd, the units of
 that container can be
 .Cm host .
 .Pp
-Containers outside Kubernetes are not a supported use case.
 The field is only supported by the EBPF backend.
 .Sh EXIT STATUS
 .Nm
