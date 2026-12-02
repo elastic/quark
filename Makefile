@@ -527,14 +527,18 @@ hanson-bench: hanson-bench.c hanson.o compat.o quark.h
 	$(Q)$(CC) $(CFLAGS) $(CPPFLAGS) $(CDIAGFLAGS) \
 		-o $@ $< hanson.o compat.o $(EXTRA_LDFLAGS)
 
-cache-bench: cache-bench.c $(LIBQUARK_TARGET)
+cache-bench: bench/cache/cache-bench
+
+cache-bench-static: bench/cache/cache-bench-static
+
+bench/cache/cache-bench: bench/cache/cache-bench.c $(LIBQUARK_TARGET)
 	$(call msg,CC,$@)
-	$(Q)$(CC) $(CFLAGS) $(CPPFLAGS) $(CDIAGFLAGS) \
+	$(Q)$(CC) $(CFLAGS) $(CPPFLAGS) -I. $(CDIAGFLAGS) \
 		-o $@ $< $(LIBQUARK_TARGET) $(EXTRA_LDFLAGS)
 
-cache-bench-static: cache-bench.c $(LIBQUARK_STATIC_BIG)
+bench/cache/cache-bench-static: bench/cache/cache-bench.c $(LIBQUARK_STATIC_BIG)
 	$(call msg,CC,$@)
-	$(Q)$(CC) $(CFLAGS) $(CPPFLAGS) $(CDIAGFLAGS) \
+	$(Q)$(CC) $(CFLAGS) $(CPPFLAGS) -I. $(CDIAGFLAGS) \
 		-static -o $@ $< $(LIBQUARK_STATIC_BIG) $(EXTRA_LDFLAGS)
 
 quark-mon: quark-mon.c manpages.h $(LIBQUARK_TARGET)
@@ -676,8 +680,8 @@ clean:
 		*.o			\
 		*.a			\
 		parse.tab.c		\
-		cache-bench		\
-		cache-bench-static	\
+		bench/cache/cache-bench	\
+		bench/cache/cache-bench-static \
 		hanson-bench		\
 		man-embedder		\
 		manpages.h		\
@@ -714,6 +718,8 @@ clean-docs:
 .PHONY:				\
 	all			\
 	btfhub			\
+	cache-bench		\
+	cache-bench-static	\
 	centos7			\
 	centos7-image		\
 	centos7-shell		\

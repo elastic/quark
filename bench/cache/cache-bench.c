@@ -16,15 +16,14 @@
  * given library user does, and -t runs a steady mix for minutes, printing a
  * line per minute, to see memory over time.
  *
- * It also builds against a tree without process relations, to compare. Build
- * a copy in that tree, so it gets the quark.h of that tree, as:
+ * It also builds against a tree without process relations, to compare, with
+ * the quark.h of that tree, as:
  *
  *	git worktree add ../quark-main main
  *	git -C ../quark-main submodule update --init
  *	make -C ../quark-main libquark_big.a
- *	cp cache-bench.c ../quark-main/
  *	cc -O2 -D_GNU_SOURCE -I../quark-main -I../quark-main/include \
- *	    -o cache-bench-main ../quark-main/cache-bench.c \
+ *	    -o cache-bench-main bench/cache/cache-bench.c \
  *	    ../quark-main/libquark_big.a
  *
  * Run it as root, the output of each run is what to compare.
