@@ -379,6 +379,10 @@ Changes from 0.11 to 0.12
     endpoints and a cookie after them. A zero cookie returns the first
     socket with the endpoints. Existing callers must pass
     QUARK_TRANSPORT_TCP and 0.
+  o BREAKING: quark.h no longer defines ALIGN_UP, NS_PER_S, NS_PER_MS,
+    MS_TO_NS, TS_TO_NS and NS_TO_S. They were generic helpers and never
+    a documented part of the API, code that previously used them through
+    quark.h must define its own.
   o quark_event.process may be NULL for a UDP flow whose owner was
     never seen and, as before, for any other event whose process is
     not in the cache, having aged out or never been learned. The Go
