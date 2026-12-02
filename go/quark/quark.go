@@ -216,9 +216,9 @@ type Mprotect struct {
 	DevMajor      uint32
 	DevMinor      uint32
 	FileBacked    bool
-	// Path of the backing file, from the root directory of the process,
-	// or with QQ_MNTNS_PATHS from the root of its mount namespace; empty
-	// for anonymous mappings.
+	// Path of the backing file, usually from the root directory of the
+	// process, or of its mount namespace with QQ_MNTNS_PATHS, see
+	// quark_queue_open(3). Empty for anonymous mappings.
 	Path string
 }
 
