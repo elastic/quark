@@ -3242,11 +3242,12 @@ raw_event_task(const struct raw_event *src)
 static int
 start_boottime_cmp(u64 a, u64 b)
 {
-	u64	tick_ns;
+	u64		tick_ns;
+	unsigned int	hz;
 
-	if (a == 0 || b == 0)
+	if (a == 0 || b == 0 || (hz = quark_hz()) == 0)
 		return (0);
-	tick_ns = NS_PER_S / quark_hz();
+	tick_ns = NS_PER_S / hz;
 	a /= tick_ns;
 	b /= tick_ns;
 
