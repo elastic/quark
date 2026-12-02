@@ -6038,19 +6038,19 @@ t_udp_flow_drain_refused(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * One aggregation period of a UDP flow as the drain would hand it over,
- * on the loopback with the ports and cookie given. Nothing is held when
- * the time is ancient, so the raw event pops on the next get_event.
+ * on the loopback with the ports, cookie and pid given. Nothing is held
+ * when the time is ancient, so the raw event pops on the next get_event.
  */
 static void
 insert_udp_flow(struct quark_queue *qq, u64 time, u64 cookie, u16 lport,
-    u16 rport)
+    u16 rport, u32 pid)
 {
 	struct raw_event	*raw;
 	struct raw_sock_conn	*conn;
 
 	raw = raw_event_alloc(RAW_SOCK_CONN);
 	assert(raw != NULL);
-	raw->pid = 1234;
+	raw->pid = pid;
 	raw->time = time;
 	conn = &raw->sock_conn;
 	conn->local.af = AF_INET;
@@ -6095,7 +6095,7 @@ t_udp_idle_close(const struct test *t, struct quark_queue_attr *qa)
 	qq.udp_idle_time = MS_TO_NS(1);		/* window is the flip grace */
 
 	/* Two sockets, each established by its first flow. */
-	insert_udp_flow(&qq, 1, 42, htons(5353), htons(53));
+	insert_udp_flow(&qq, 1, 42, htons(5353), htons(53), 1234);
 	qev = quark_queue_get_event(&qq);
 	assert(qev != NULL);
 	assert(qev->events ==
@@ -6103,7 +6103,7 @@ t_udp_idle_close(const struct test *t, struct quark_queue_attr *qa)
 	qsk1 = qev->socket;
 	assert(qsk1 != NULL && qsk1->close_time == 0);
 
-	insert_udp_flow(&qq, 2, 43, htons(5354), htons(53));
+	insert_udp_flow(&qq, 2, 43, htons(5354), htons(53), 1234);
 	qev = quark_queue_get_event(&qq);
 	assert(qev != NULL);
 	assert(qev->events ==
@@ -6120,7 +6120,7 @@ t_udp_idle_close(const struct test *t, struct quark_queue_attr *qa)
 	 */
 	before = now64();
 	msleep(150);
-	insert_udp_flow(&qq, 3, 44, htons(5355), htons(53));
+	insert_udp_flow(&qq, 3, 44, htons(5355), htons(53), 1234);
 	qev = quark_queue_get_event(&qq);
 	assert(qev != NULL);
 	assert(qev->events ==
@@ -6141,7 +6141,7 @@ t_udp_idle_close(const struct test *t, struct quark_queue_attr *qa)
 	 * flow for another socket, stamped now and still held.
 	 */
 	msleep(350);
-	insert_udp_flow(&qq, now64(), 45, htons(5356), htons(53));
+	insert_udp_flow(&qq, now64(), 45, htons(5356), htons(53), 1234);
 	qev = quark_queue_get_event(&qq);
 	assert(qev != NULL);
 	assert(qev->events == QUARK_EV_SOCK_CONN_CLOSED);
@@ -6170,7 +6170,7 @@ t_udp_idle_close(const struct test *t, struct quark_queue_attr *qa)
 	 * puts cookie 45 past the 102 ms window by more than hold_time.
 	 */
 	msleep(500);	/* cookie is overdue */
-	insert_udp_flow(&qq, 9, 45, htons(5356), htons(53));
+	insert_udp_flow(&qq, 9, 45, htons(5356), htons(53), 1234);
 	qev = quark_queue_get_event(&qq);
 	assert(qev != NULL);
 	assert(qev->events == QUARK_EV_SOCK_FLOW);
@@ -6199,7 +6199,7 @@ t_udp_idle_close(const struct test *t, struct quark_queue_attr *qa)
 	    (struct quark_sockaddr *)&qsk1->remote, 42) == qsk1);
 
 	/* A flow after the close is a new socket on the same tuple. */
-	insert_udp_flow(&qq, 3, 42, htons(5353), htons(53));
+	insert_udp_flow(&qq, 3, 42, htons(5353), htons(53), 1234);
 	qev = quark_queue_get_event(&qq);
 	assert(qev != NULL);
 	assert(qev->events ==
@@ -6236,7 +6236,7 @@ t_udp_reuseport(const struct test *t, struct quark_queue_attr *qa)
 	qq.udp_idle_time = MS_TO_NS(60000);
 
 	/* Same tuple, two cookies: two sockets. */
-	insert_udp_flow(&qq, 1, 42, htons(53), htons(40000));
+	insert_udp_flow(&qq, 1, 42, htons(53), htons(40000), 1234);
 	qev = quark_queue_get_event(&qq);
 	assert(qev != NULL);
 	assert(qev->events ==
@@ -6244,7 +6244,7 @@ t_udp_reuseport(const struct test *t, struct quark_queue_attr *qa)
 	a = qev->socket;
 	assert(a != NULL && a->cookie == 42);
 
-	insert_udp_flow(&qq, 2, 43, htons(53), htons(40000));
+	insert_udp_flow(&qq, 2, 43, htons(53), htons(40000), 1234);
 	qev = quark_queue_get_event(&qq);
 	assert(qev != NULL);
 	assert(qev->events ==
@@ -6253,7 +6253,7 @@ t_udp_reuseport(const struct test *t, struct quark_queue_attr *qa)
 	assert(b != NULL && b != a && b->cookie == 43);
 
 	/* A flow lands on its own socket only. */
-	insert_udp_flow(&qq, 3, 43, htons(53), htons(40000));
+	insert_udp_flow(&qq, 3, 43, htons(53), htons(40000), 1234);
 	qev = quark_queue_get_event(&qq);
 	assert(qev != NULL);
 	assert(qev->events == QUARK_EV_SOCK_FLOW);
@@ -6274,6 +6274,47 @@ t_udp_reuseport(const struct test *t, struct quark_queue_attr *qa)
 	    0) == a);
 	assert(quark_socket_lookup(&qq, QUARK_TRANSPORT_UDP, &local, &remote,
 	    44) == NULL);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * A flow has no pid when none of its datagrams came from a known socket.
+ * A socket takes the first pid it sees as its origin and keeps it, and a
+ * flow without a pid never replaces the last known user.
+ */
+static int
+t_udp_pid(const struct test *t, struct quark_queue_attr *qa)
+{
+	static const struct {
+		u32	pid, origin, last_use;
+	} steps[] = {
+		{ 0,	0,	0 },
+		{ 1234,	1234,	1234 },
+		{ 0,	1234,	1234 },
+		{ 5678,	1234,	5678 },
+	};
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	size_t				 i;
+
+	quark_queue_init_bare(&qq);
+	qq.max_length = 16;
+	qq.hold_time = 300;			/* ms */
+	qq.cache_grace_time = MS_TO_NS(60000);
+	qq.udp_agg_time = MS_TO_NS(60000);	/* nothing idles out */
+	qq.udp_idle_time = MS_TO_NS(60000);
+
+	for (i = 0; i < nitems(steps); i++) {
+		insert_udp_flow(&qq, i + 1, 42, htons(5353), htons(53),
+		    steps[i].pid);
+		qev = quark_queue_get_event(&qq);
+		assert(qev != NULL && qev->socket != NULL);
+		assert(qev->socket->pid_origin == steps[i].origin);
+		assert(qev->socket->pid_last_use == steps[i].last_use);
+	}
 
 	quark_queue_close(&qq);
 
@@ -9632,6 +9673,7 @@ struct test all_tests[] = {
 	T_EBPF(t_udp_flow_drain_refused),
 	T(t_udp_idle_close),
 	T(t_udp_reuseport),
+	T(t_udp_pid),
 	T_EBPF(t_cgroup_parse),
 	T(t_process_container_cache),
 	T(t_link_container_data),
