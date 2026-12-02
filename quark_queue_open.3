@@ -123,6 +123,15 @@ Enable EBPF-only executable mprotect attempt events.
 Each event describes one VMA reaching the kernel's
 .Fn security_file_mprotect
 check and does not imply that the protection change was committed.
+.It Dv QQ_MNTNS_PATHS
+Build paths from the root of the mount namespace of the process, not from its
+root directory.
+The open of an existing POSIX shared memory object is recognized by a path
+under
+.Pa /dev/shm ,
+so with this flag it is not reported for a process in a
+.Xr chroot 2 .
+EBPF backend only.
 .El
 .It Em max_length
 The maximum size of the internal buffering queue in number of events.
