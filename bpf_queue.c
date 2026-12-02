@@ -2027,10 +2027,9 @@ udp_flow_batch_fill(struct udp_flow_batch *b, struct bpf_map *m)
 	 * so take them first and look at the error after. These are all the
 	 * errors it does that for.
 	 *
-	 * Any other error is from before the handler ran (no such command, a
-	 * frozen map, a bad fd) or is EFAULT. Nothing was written back then,
-	 * count is still what we passed in and the buffers hold whatever the
-	 * last batch left there.
+	 * Any other error is from before the handler ran (a frozen map, an
+	 * LSM, a bad fd), which leaves count as we passed it and the buffers
+	 * as the last batch left them, or is EFAULT, which reports no count.
 	 */
 	b->pos = 0;
 	switch (error) {
@@ -2074,10 +2073,8 @@ udp_flow_batch_fill(struct udp_flow_batch *b, struct bpf_map *m)
 	}
 	/* No progress and batch lookup-and-delete returned an error */
 	switch (error) {
-	case EAGAIN:		/* FALLTHROUGH */
 	case EBUSY:		/* FALLTHROUGH */
 	case EDEADLK:		/* FALLTHROUGH */
-	case EINTR:		/* FALLTHROUGH */
 	case ENOMEM:		/* FALLTHROUGH */
 	case ETIMEDOUT:
 		/* a bucket lock or memory it couldn't get, nothing was lost */
