@@ -15,8 +15,6 @@ init
 true
 tags
 hanson-bench
-cache-bench
-cache-bench-static
 libquark.a
 libquark_big.a
 bpf_probes_skel.h
