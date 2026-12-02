@@ -355,6 +355,65 @@ clock_diff(clockid_t hi, clockid_t lo)
 }
 
 /*
+ * SipHash-2-4 with a 128 bit output, after the reference implementation of
+ * Aumasson and Bernstein.
+ */
+#define SIP_ROTL(_x, _b)	(((_x) << (_b)) | ((_x) >> (64 - (_b))))
+#define SIP_ROUND(_v) do {						\
+	_v[0] += _v[1]; _v[1] = SIP_ROTL(_v[1], 13); _v[1] ^= _v[0];	\
+	_v[0] = SIP_ROTL(_v[0], 32);					\
+	_v[2] += _v[3]; _v[3] = SIP_ROTL(_v[3], 16); _v[3] ^= _v[2];	\
+	_v[0] += _v[3]; _v[3] = SIP_ROTL(_v[3], 21); _v[3] ^= _v[0];	\
+	_v[2] += _v[1]; _v[1] = SIP_ROTL(_v[1], 17); _v[1] ^= _v[2];	\
+	_v[2] = SIP_ROTL(_v[2], 32);					\
+} while (0)
+
+void
+siphash128(const u8 key[16], const void *msg, size_t len, u8 out[16])
+{
+	const u8	*p = msg;
+	u64		 v[4], k0, k1, m;
+	size_t		 i;
+
+	memcpy(&k0, key, 8);
+	memcpy(&k1, key + 8, 8);
+	k0 = le64toh(k0);
+	k1 = le64toh(k1);
+	v[0] = 0x736f6d6570736575ULL ^ k0;
+	v[1] = 0x646f72616e646f6dULL ^ k1 ^ 0xee;
+	v[2] = 0x6c7967656e657261ULL ^ k0;
+	v[3] = 0x7465646279746573ULL ^ k1;
+
+	for (; len - (p - (const u8 *)msg) >= 8; p += 8) {
+		memcpy(&m, p, 8);
+		m = le64toh(m);
+		v[3] ^= m;
+		SIP_ROUND(v);
+		SIP_ROUND(v);
+		v[0] ^= m;
+	}
+	/* The last word has the tail and the length in its top byte */
+	m = (u64)len << 56;
+	for (i = 0; p + i < (const u8 *)msg + len; i++)
+		m |= (u64)p[i] << (8 * i);
+	v[3] ^= m;
+	SIP_ROUND(v);
+	SIP_ROUND(v);
+	v[0] ^= m;
+
+	v[2] ^= 0xee;
+	for (i = 0; i < 4; i++)
+		SIP_ROUND(v);
+	m = htole64(v[0] ^ v[1] ^ v[2] ^ v[3]);
+	memcpy(out, &m, 8);
+	v[1] ^= 0xdd;
+	for (i = 0; i < 4; i++)
+		SIP_ROUND(v);
+	m = htole64(v[0] ^ v[1] ^ v[2] ^ v[3]);
+	memcpy(out + 8, &m, 8);
+}
+
+/*
  * Map libbpf logs into quark_verbose.
  * fmt has a newline, we have to prepend program_invocatin_short_name, so we
  * can't use vwarn, as it prepends itself and adds a newline.

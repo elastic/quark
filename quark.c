@@ -891,12 +891,24 @@ process_by_pid_cmp(struct quark_process *a, struct quark_process *b)
 	return (0);
 }
 
+/*
+ * entity_id identifies a process no matter how we learned about it, events or
+ * /proc, and across hosts and boots:
+ *
+ *	base64(siphash128(boot_id, pid_le32 || start_ticks_le64)[0:12])
+ *
+ * start_ticks is the start time in clock ticks, the resolution of /proc. The
+ * kernel gets it by dividing the nanoseconds events carry, so doing the same
+ * yields the same number. boot_id is random on every boot, the hash is keyed
+ * with it so the id stays 16 characters. It only has to spread its input, there
+ * is no secret.
+ */
 static void
-process_entity_id(struct quark_process *qp)
+process_entity_id(struct quark_queue *qq, struct quark_process *qp)
 {
 	u32		pid32_le;
-	u64		ns_le;
-	u8		digest[sizeof(pid32_le) + sizeof(ns_le)];
+	u64		ticks_le;
+	u8		msg[sizeof(pid32_le) + sizeof(ticks_le)], digest[16];
 
 	/* No proc_time_boot, bail */
 	if ((qp->flags & QUARK_F_PROC) == 0)
@@ -906,13 +918,75 @@ process_entity_id(struct quark_process *qp)
 		return;
 
 	pid32_le = htole32(qp->pid);
-	ns_le = htole64(qp->proc_time_boot);
+	ticks_le = htole64(qp->proc_time_boot / (NS_PER_S / quark_hz()));
 
-	memcpy(digest, &pid32_le, sizeof(pid32_le));
-	memcpy(digest + sizeof(pid32_le), &ns_le, sizeof(ns_le));
-	if (qb64_ntop(digest, sizeof(digest), qp->proc_entity_id,
+	memcpy(msg, &pid32_le, sizeof(pid32_le));
+	memcpy(msg + sizeof(pid32_le), &ticks_le, sizeof(ticks_le));
+	siphash128(qq->entity_key, msg, sizeof(msg), digest);
+	if (qb64_ntop(digest, 12, qp->proc_entity_id,
 	    sizeof(qp->proc_entity_id)) == -1)
 		qp->proc_entity_id[0] = 0;
+}
+
+/*
+ * The key of entity_id is the boot id, a UUID. Without it the key is zero and
+ * ids are only unique within this host and boot.
+ */
+static void
+entity_key_init(struct quark_queue *qq)
+{
+	const char	*p;
+	unsigned int	 byte;
+	size_t		 n;
+
+	n = 0;
+	for (p = qq->sysinfo.boot_id; p != NULL && *p != 0; p += 2) {
+		if (*p == '-')
+			p++;
+		if (n == sizeof(qq->entity_key) ||
+		    !isxdigit((unsigned char)p[0]) ||
+		    !isxdigit((unsigned char)p[1]) ||
+		    sscanf(p, "%2x", &byte) != 1)
+			break;
+		qq->entity_key[n++] = byte;
+	}
+	if (n != sizeof(qq->entity_key) || *p != 0) {
+		qwarnx("no boot id, entity_id is only unique within this boot");
+		bzero(qq->entity_key, sizeof(qq->entity_key));
+	}
+}
+
+/*
+ * The start time /proc shows has the boottime offset of the time namespace of
+ * the reader, the one events carry has not. This is the offset we add to
+ * events, zero outside a time namespace. timens_offsets is of the namespace
+ * our children get, which is not ours after an unshare(2).
+ */
+static u64
+timens_boottime(void)
+{
+	FILE		*f;
+	struct stat	 st, st_children;
+	char		 name[32];
+	long long	 sec, nsec;
+	u64		 off;
+
+	if (stat("/proc/self/ns/time", &st) == -1 ||
+	    stat("/proc/self/ns/time_for_children", &st_children) == -1)
+		return (0);
+	if (st.st_ino != st_children.st_ino) {
+		qwarnx("can't tell the time namespace offset, assuming none");
+		return (0);
+	}
+	if ((f = fopen("/proc/self/timens_offsets", "r")) == NULL)
+		return (0);
+	off = 0;
+	while (fscanf(f, "%31s %lld %lld", name, &sec, &nsec) == 3)
+		if (!strcmp(name, "boottime"))
+			off = (u64)sec * NS_PER_S + (u64)nsec;
+	fclose(f);
+
+	return (off);
 }
 
 /*
@@ -3237,7 +3311,8 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		 * precision one.
 		 */
 		if (qp->proc_time_boot == 0)
-			qp->proc_time_boot = raw_task->start_boottime;
+			qp->proc_time_boot = raw_task->start_boottime +
+			    qq->timens_boottime;
 		qp->proc_uid = raw_task->uid;
 		qp->proc_gid = raw_task->gid;
 		qp->proc_suid = raw_task->suid;
@@ -3273,7 +3348,7 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		}
 
 		/* Depends on QUARK_F_PROC, idempotent */
-		process_entity_id(qp);
+		process_entity_id(qq, qp);
 
 		comm = raw_task->comm;
 	}
@@ -3790,7 +3865,7 @@ sproc_pid(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode,
 	sproc_namespace(qp, "ns/ipc", &qp->proc_ipc_inonum, dfd);
 	sproc_namespace(qp, "ns/mnt", &qp->proc_mnt_inonum, dfd);
 	sproc_namespace(qp, "ns/net", &qp->proc_net_inonum, dfd);
-	process_entity_id(qp);
+	process_entity_id(qq, qp);
 
 	/* comm */
 	if (readlineat(dfd, "comm", qp->comm, sizeof(qp->comm)) < 1)
@@ -5128,6 +5203,15 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 		}
 	}
 
+	/*
+	 * Build quark_sysinfo, used for ECS and entity_id, not fatal. Scraping
+	 * needs the boot id and the time namespace offset.
+	 */
+	if (quark_sysinfo_init(&qq->sysinfo) == -1)
+		qwarn("Can't init quark_sysinfo, not fatal");
+	entity_key_init(qq);
+	qq->timens_boottime = timens_boottime();
+
 	if ((qq->flags & QQ_BYPASS) == 0) {
 		/*
 		 * Now that the rings are opened, we can scrape proc. If we would scrape
@@ -5181,12 +5265,6 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	 */
 	if (quark_group_populate(&qq->group_by_gid) == -1)
 		qwarn("Can't build group database, not fatal");
-
-	/*
-	 * Build quark_sysinfo, really only used for ECS for now, not fatal
-	 */
-	if (quark_sysinfo_init(&qq->sysinfo) == -1)
-		qwarn("Can't init quark_sysinfo, not fatal");
 
 	/*
 	 * Pass rules on all processes, so we can have match on poison rules

@@ -221,11 +221,19 @@
       <dd><a class="permalink" href="#proc_"><i class="Em" id="proc_">proc_</i></a>
           members are valid.
           <a class="permalink" href="#proc_entity_id"><i class="Em" id="proc_entity_id">proc_entity_id</i></a>
-          is a NUL terminated string identifying the process within a host boot,
-          derived from
+          is a 16 character NUL terminated string identifying the process, the
+          ECS
+          <a class="permalink" href="#process.entity_id"><i class="Em" id="process.entity_id">process.entity_id</i></a>.
+          It is derived from the boot id of the host,
           <a class="permalink" href="#pid"><i class="Em" id="pid">pid</i></a>
-          and <i class="Em">proc_time_boot</i>; it is the ECS
-          <a class="permalink" href="#process.entity_id"><i class="Em" id="process.entity_id">process.entity_id</i></a>.</dd>
+          and <i class="Em">proc_time_boot</i> in clock ticks, so it is the same
+          if the process was seen by an event or by
+          <span class="Pa">/proc</span>, and does not repeat across hosts or
+          boots. Two processes that get the same pid within one clock tick share
+          an id, as do processes of virtual machines restored from the same
+          memory snapshot, which share the boot id. Start times are the ones of
+          the time namespace quark runs in, an id is not comparable with one
+          made in another time namespace.</dd>
       <dt id="QUARK_F_EXIT"><a class="permalink" href="#QUARK_F_EXIT"><code class="Dv">QUARK_F_EXIT</code></a></dt>
       <dd><a class="permalink" href="#exit_code"><i class="Em" id="exit_code">exit_code</i></a>
           and <i class="Em">exit_time_event</i> are valid.
