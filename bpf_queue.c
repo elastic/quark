@@ -2022,12 +2022,31 @@ udp_flow_batch_fill(struct udp_flow_batch *b, struct bpf_map *m)
 	    NULL) != 0)
 		error = errno;
 	/*
-	 * Other than on EFAULT, the kernel reports how many entries it copied
-	 * and where it stopped even when it fails, and those entries are
-	 * deleted, so take them first and look at the error after.
+	 * The map's batch handler reports how many entries it copied and
+	 * where it stopped even when it fails, and those entries are deleted,
+	 * so take them first and look at the error after. These are all the
+	 * errors it does that for.
+	 *
+	 * Any other error is from before the handler ran (no such command, a
+	 * frozen map, a bad fd) or is EFAULT. Nothing was written back then,
+	 * count is still what we passed in and the buffers hold whatever the
+	 * last batch left there.
 	 */
 	b->pos = 0;
-	b->n = error == EFAULT ? 0 : count;
+	switch (error) {
+	case 0:			/* FALLTHROUGH */
+	case EBUSY:		/* FALLTHROUGH */
+	case EDEADLK:		/* FALLTHROUGH */
+	case ENOENT:		/* FALLTHROUGH */
+	case ENOMEM:		/* FALLTHROUGH */
+	case ENOSPC:		/* FALLTHROUGH */
+	case ETIMEDOUT:
+		b->n = count;
+		break;
+	default:
+		b->n = 0;
+		break;
+	}
 
 	if (error == 0) {
 		/* There are more flows remaining in the map */
@@ -2066,7 +2085,8 @@ udp_flow_batch_fill(struct udp_flow_batch *b, struct bpf_map *m)
 	default:
 		/*
 		 * ENOSPC lands here: a single bucket with more entries than
-		 * FLOW_BATCH_LEN, which the kernel never splits.
+		 * FLOW_BATCH_LEN, which the kernel never splits. So does
+		 * every error from before the handler.
 		 *
 		 * TODO: Maybe grow the arrays inside udp_flow_batch.
 		 */

@@ -5985,6 +5985,58 @@ t_udp_max_flows(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
+ * A drain the kernel refuses. Freezing the flow maps makes the batch call
+ * fail with EPERM before the map is looked at, and such a failure writes
+ * nothing back, not even the count. The queue must then report no flows,
+ * rather than what its buffers happen to hold.
+ */
+static int
+t_udp_flow_drain_refused(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct bpf_probes		*p;
+	const struct quark_event	*qev;
+	u64				 start;
+
+	if (in_valgrind) {
+		warnx("%s: skipping due to valgrind false positive: "
+		    "short memset before sys_bpf", __func__);
+		return (0);
+	}
+
+	qa->flags |= QQ_UDP_FLOW;
+	qa->udp_agg_time = 200;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	p = quark_get_bpf_probes(&qq);
+	assert(p != NULL);
+
+	/* nothing was drained yet, only quark_queue_get_event() does that */
+	if (bpf_map_freeze(bpf_map__fd(p->maps.udp_flows0)) != 0 ||
+	    bpf_map_freeze(bpf_map__fd(p->maps.udp_flows1)) != 0) {
+		warn("%s: can't freeze the flow maps, skipping", __func__);
+		quark_queue_close(&qq);
+		return (0);
+	}
+
+	/* room for seven periods */
+	start = now64();
+	while (now64() - start < MS_TO_NS(1500)) {
+		if ((qev = quark_queue_get_event(&qq)) == NULL) {
+			if (quark_queue_block(&qq) == -1)
+				err(1, "quark_queue_block");
+			continue;
+		}
+		assert((qev->events & QUARK_EV_SOCK_FLOW) == 0);
+	}
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
  * One aggregation period of a UDP flow as the drain would hand it over,
  * on the loopback with the ports and cookie given. Nothing is held when
  * the time is ancient, so the raw event pops on the next get_event.
@@ -9577,6 +9629,7 @@ struct test all_tests[] = {
 	T_EBPF(t_udp_flow_periods),
 	T_EBPF(t_udp_flow_drain),
 	T_EBPF(t_udp_max_flows),
+	T_EBPF(t_udp_flow_drain_refused),
 	T(t_udp_idle_close),
 	T(t_udp_reuseport),
 	T_EBPF(t_cgroup_parse),
