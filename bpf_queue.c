@@ -1726,14 +1726,14 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 			goto fail;
 		}
 	}
-	if (!(qq->flags & (QQ_SOCK_CONN | QQ_DNS))) {
+	if (!(qq->flags & (QQ_SOCK_CONN | QQ_DNS | QQ_UDP_FLOW))) {
 		if (bpf_map__set_autocreate(p->maps.sk_to_tgid, 0) != 0) {
 			qwarn("bpf_map__set_autocreate sk_to_tgid");
 			goto fail;
 		}
 	}
-	/* Only the DNS hooks use it, 12KiB per possible CPU */
-	if (!(qq->flags & QQ_DNS)) {
+	/* Only the DNS and UDP flow hooks use it, 12KiB per possible CPU */
+	if (!(qq->flags & (QQ_DNS | QQ_UDP_FLOW))) {
 		if (bpf_map__set_autocreate(p->maps.dns_ctx_map, 0) != 0) {
 			qwarn("bpf_map__set_autocreate dns_ctx_map");
 			goto fail;
