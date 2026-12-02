@@ -345,3 +345,6 @@ Changes from 0.11 to 0.12
     quark kept the established socket forever. Sockets that were already
     connected when quark started, or not tracked because the probe's
     socket map was full, still get no close when disconnected.
+  o The Go bindings (go/quark) learned Proc.EntityID, mirroring
+    quark_process.proc_entity_id, which is now documented in
+    quark_queue_get_event(3). It is the ECS process.entity_id.
