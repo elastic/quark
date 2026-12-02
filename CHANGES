@@ -351,7 +351,7 @@ Changes from 0.11 to 0.12
   o The Go bindings (go/quark) learned Proc.EntityID, mirroring
     quark_process.proc_entity_id, which is now documented in
     quark_queue_get_event(3). It is the ECS process.entity_id.
-  o New QQ_RELATIONS flag, opt-in, quark-mon -A sets it. With it,
+  o New QQ_RELATIONS flag, opt-in, quark-mon -p sets it. With it,
     quark_process{} has parent, group_leader, session_leader and
     entry_leader, pointers to the related processes, NULL if unknown or
     without the flag. ECS process.parent and the leaders use them, they

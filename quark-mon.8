@@ -6,7 +6,7 @@
 .Nd monitor and print quark events
 .Sh SYNOPSIS
 .Nm quark-mon
-.Op Fl ABbDEeFGgHhkLMNnRSsTtuv
+.Op Fl BbDEeFGgHhkLMNnpRSsTtuv
 .Op Fl C Ar filename
 .Op Fl K Ar kubeconfig
 .Op Fl l Ar maxlength
@@ -31,11 +31,6 @@ runs until a SIGINT is received.
 .Pp
 The options are as follows:
 .Bl -tag -width Dtb
-.It Fl A
-Keep process relations, see
-.Dv QQ_RELATIONS
-in
-.Xr quark_queue_open 3 .
 .It Fl B
 Test bypass mode, where EBPF events are passed up directly without any
 processing.
@@ -133,6 +128,11 @@ Attempt NOVA as the backend.
 .It Fl P Ar ppid
 Display only events where parent pid is
 .Ar ppid .
+.It Fl p
+Keep process relations, see
+.Dv QQ_RELATIONS
+in
+.Xr quark_queue_open 3 .
 .It Fl R
 Build paths from the root of the mount namespace, see
 .Dv QQ_MNTNS_PATHS

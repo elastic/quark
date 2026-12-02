@@ -124,7 +124,7 @@ static void
 usage(void)
 {
 	fprintf(stderr, "usage: %s -h\n", program_invocation_short_name);
-	fprintf(stderr, "usage: %s [-ABbDEeFGgHhkLMNnRSsTtuv]\n",
+	fprintf(stderr, "usage: %s [-BbDEeFGgHhkLMNnpRSsTtuv]\n",
 	    program_invocation_short_name);
 	fprintf(stderr, "%16c [-C filename ] [-K kubeconfig] "
 	    "[-l maxlength] [-m maxnodes]\n", ' ');
@@ -192,13 +192,10 @@ main(int argc, char *argv[])
 	    !strcmp(argv[1], "help")))
 		display_man();
 
-	while ((ch = getopt(argc, argv, "ABbC:DEeFGgHhK:kLl:Mm:NnP:RTtr:SsuvV")) != -1) {
+	while ((ch = getopt(argc, argv, "BbC:DEeFGgHhK:kLl:Mm:NnP:pRTtr:SsuvV")) != -1) {
 		const char *errstr;
 
 		switch (ch) {
-		case 'A':
-			qa.flags |= QQ_RELATIONS;
-			break;
 		case 'B':
 			qa.flags |= QQ_BYPASS;
 			break;
@@ -287,6 +284,9 @@ main(int argc, char *argv[])
 			filter_ppid = strtonum(optarg, 1, UINT32_MAX, &errstr);
 			if (errstr != NULL)
 				errx(1, "invalid ppid: %s", errstr);
+			break;
+		case 'p':
+			qa.flags |= QQ_RELATIONS;
 			break;
 		case 'R':
 			qa.flags |= QQ_MNTNS_PATHS;
