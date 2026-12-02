@@ -463,7 +463,7 @@ cgroup.
 The scope comes from the cgroup that quark last saw for the process, at
 fork, exec or exit, or when quark started.
 A process that moves to another cgroup without an exec keeps its old
-scope until its next exec.
+scope until its next exec or its exit.
 .Pp
 For the processes that exist when quark starts, quark reads the cgroup
 from
@@ -471,9 +471,10 @@ from
 The kernel shows it relative to the cgroup namespace of quark, even with
 the host PID namespace or a host
 .Pa /proc .
-In a private cgroup namespace, a host process that already exists is
+In a private cgroup namespace rooted below the hierarchy root, such as
+the one of a container, a host process that already exists is
 .Cm unknown
-until it execs.
+until its next exec or its exit.
 If quark runs in a container that has its own systemd, the units of
 that container can be
 .Cm host .
