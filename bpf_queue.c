@@ -1381,8 +1381,11 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	/*
 	 * Exit is a kprobe if it can be: an fentry program is preemptible, and
 	 * the kernel skips it for any task exiting on that cpu meanwhile, as
-	 * recursion. A lost exit leaves the process cached forever. With
-	 * fentry both are loaded, bpf_attach_exit() picks one.
+	 * recursion. A lost exit leaves the process cached forever. A kprobe
+	 * can't be preempted, but is skipped too while a task preempted on
+	 * that cpu is in a bpf(2) map call, which holds bpf_prog_active with
+	 * only migration disabled: much rarer, as the program doesn't cause
+	 * it. With fentry both are loaded, bpf_attach_exit() picks one.
 	 */
 	bpf_program__set_autoload(p->progs.kprobe__disassociate_ctty, 1);
 	if (use_fentry) {
