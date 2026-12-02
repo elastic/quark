@@ -10,6 +10,7 @@
 #include <sys/param.h>
 #include <sys/syscall.h>
 #include <sys/sysinfo.h>
+#include <sys/utsname.h>
 
 #include <assert.h>
 #include <ctype.h>
@@ -166,6 +167,7 @@ struct task_sample {
 	u64	cap_bset;
 	u64	cap_ambient;
 	u64	start_boottime;
+	u64	start_nsec;
 	u64	tty_addr;
 	u64	root_k;
 	u64	mnt_root_k;
@@ -291,6 +293,8 @@ struct kprobe_queue {
 	int				 num_perf_group_leaders;
 	struct kprobe_states		 kprobe_states;
 	int				 qid;
+	/* start_boottime is seconds, see kprobe_start_timespec() */
+	int				 start_timespec;
 	/* matches each sample event to a kind like EXEC_SAMPLE, FOO_SAMPLE */
 	struct sample_attr		 id_to_sample_attr[MAX_SAMPLE_ATTR];
 	/* linearizes wrapped perf records, see kprobe_queue_open() */
@@ -433,6 +437,9 @@ task_sample_to_raw_task(struct kprobe_queue *kqq, const struct sample_attr *satt
 	task->cap_bset = w->cap_bset;
 	task->cap_ambient = w->cap_ambient;
 	task->start_boottime = w->start_boottime;
+	if (kqq->start_timespec)
+		task->start_boottime = task->start_boottime * NS_PER_S +
+		    w->start_nsec;
 	task->uid = w->uid;
 	task->gid = w->gid;
 	task->suid = w->suid;
@@ -1084,6 +1091,24 @@ kprobe_exp(const char *exp1, ssize_t *off1, struct quark_btf *qbtf)
 }
 
 /*
+ * task_struct.real_start_time is a struct timespec before 3.17, RHEL7 never
+ * changed it. The offsets we have can't tell the type of a member, so this goes
+ * by the kernel version.
+ */
+static int
+kprobe_start_timespec(void)
+{
+	struct utsname	uts;
+	unsigned int	major, minor;
+
+	if (uname(&uts) == -1 ||
+	    sscanf(uts.release, "%u.%u", &major, &minor) != 2)
+		return (0);
+
+	return (major < 3 || (major == 3 && minor < 17));
+}
+
+/*
  * Old kernels have some offsets in different structures, not just under a
  * different name(see btf_alternatives{}). We handle those differences here
  * by detecting it at runtime and issuing the correct kprobe_arg.
@@ -1116,6 +1141,16 @@ kprobe_kludge_arg(struct kprobe *k, struct kprobe_arg *karg,
 			return (&ka_task_old_sid);
 
 		return (&ka_task_new_sid);
+	}
+
+	if ((k == &kp_wake_up_new_task ||
+	    k == &kp_exit ||
+	    k == &kp_exec_connector) &&
+	    !strcmp(karg->name, "start_nsec")) {
+		if (kprobe_start_timespec())
+			return (&ka_task_start_nsec);
+
+		return (&ka_task_no_start_nsec);
 	}
 
 	/* No kludges found, carry on */
@@ -1573,6 +1608,7 @@ kprobe_queue_open(struct quark_queue *qq)
 
 	TAILQ_INIT(&kqq->perf_group_leaders);
 	kqq->num_perf_group_leaders = 0;
+	kqq->start_timespec = kprobe_start_timespec();
 	TAILQ_INIT(&kqq->kprobe_states);
 	kqq->qid = qid;
 	qq->queue_be = kqq;

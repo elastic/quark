@@ -57,13 +57,27 @@ struct kprobe_arg ka_task_new_sid = {
 	"sid", XS(ARG_0), "u32", "task_struct.group_leader task_struct.signal (signal_struct.pids+(8*pid_type.PIDTYPE_SID)) (pid.numbers+0).upid.nr"
 };
 
+/*
+ * Before 3.17 the start time is a struct timespec, start_boottime reads its
+ * tv_sec and this its tv_nsec. Newer kernels read the register, a filler that
+ * keeps the layout of the sample.
+ */
+struct kprobe_arg ka_task_start_nsec = {
+	"start_nsec", XS(ARG_0), "u64", "task_struct.group_leader (task_struct.start_boottime+8)"
+};
+
+struct kprobe_arg ka_task_no_start_nsec = {
+	"start_nsec", XS(ARG_0), "u64", ""
+};
+
 #define TASK_SAMPLE(_r)																	   \
 	{ "cap_inheritable",	XS(_r), "u64",		"task_struct.cred cred.cap_inheritable"								}, \
 	{ "cap_permitted",	XS(_r), "u64",		"task_struct.cred cred.cap_permitted",								}, \
 	{ "cap_effective",	XS(_r), "u64",		"task_struct.cred cred.cap_effective"								}, \
 	{ "cap_bset",		XS(_r), "u64",		"task_struct.cred cred.cap_bset"								}, \
 	{ "cap_ambient",	XS(_r), "u64",		"task_struct.cred cred.cap_ambient"								}, \
-	{ "start_boottime",	XS(_r), "u64",		"task_struct.start_boottime"									}, \
+	{ "start_boottime",	XS(_r), "u64",		"task_struct.group_leader task_struct.start_boottime"						}, \
+	{ "start_nsec",		XS(_r), "u64",		"KLUDGE - see kprobe_kludge_arg()"								}, \
 	{ "tty_addr",		XS(_r), "u64",		"task_struct.signal signal_struct.tty"								}, \
 	{ "root_k",		XS(_r), "u64",		"task_struct.fs fs_struct.root.dentry"								}, \
 	{ "mnt_root_k",		XS(_r), "u64",		"task_struct.fs fs_struct.pwd.mnt vfsmount.mnt_root"						}, \
