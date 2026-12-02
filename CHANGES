@@ -348,3 +348,6 @@ Changes from 0.11 to 0.12
   o New queue flag QQ_MNTNS_PATHS (-R in quark-mon). The EBPF backend
     then builds paths from the root of the mount namespace of the
     process, so that chroot(2) does not change them. Off by default.
+  o The Go bindings (go/quark) learned Proc.EntityID, mirroring
+    quark_process.proc_entity_id, which is now documented in
+    quark_queue_get_event(3). It is the ECS process.entity_id.
