@@ -396,7 +396,9 @@ Changes from 0.11 to 0.12
     source.bytes, destination.bytes and network.bytes on every socket
     event: the period's traffic on a flow, the totals otherwise. UDP
     adds source.packets, destination.packets and network.packets, and
-    a flow's event.action is connection-flow.
+    a flow's event.action is connection-flow, or
+    connection-established-flow for a socket's first flow, which
+    doubles as its establishment.
   o The Go binding mirrors the above: Socket.{Transport,Cookie,
     LastTime,PacketsSent,PacketsReceived}, Event.Flow,
     QueueAttr.{UdpAggTime,UdpIdleTime,UdpMaxFlows}, Stats.UdpFlowLost,
