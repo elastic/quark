@@ -7126,12 +7126,13 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "drop on process\\.exe /bin/sh\n",
 		    "syntax error, unexpected STRING" },
 		{ "drop on process.exe { /bin/sh any }\n",
-		    "any is not a value, end the list with } before the next "
-		    "rule, or quote it" },
+		    "any is not a value in a list, quote it to match the word "
+		    "any, or if the list lacks its }, end it before the next "
+		    "rule" },
 		/* quoting is no hint for a number field */
 		{ "drop on process.pid { 1 any }\n",
-		    "any is not a value, end the list with } before the next "
-		    "rule at" },
+		    "any is not a value in a list, if the list lacks its }, "
+		    "end it before the next rule at" },
 		/* a } after the next field of the same rule */
 		{ "drop on process.pid { 1 process.uid 0 }\n",
 		    "process.uid is a field name, end the list with } before it "
@@ -7162,14 +7163,16 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "quote it to use it as a value "
 		    "at line 4" },
 		{ "drop on pod.name {\n\ta\n\tb\ndrop on any\n",
-		    "any is not a value, end the list with } before the next "
-		    "rule, or quote it at line 4" },
+		    "any is not a value in a list, quote it to match the word "
+		    "any, or if the list lacks its }, end it before the next "
+		    "rule at line 4" },
 		{ "tag alert {\n\ton pod.name { a b\n\ton any\n}\n}\n",
-		    "any is not a value, end the list with } before the next "
-		    "rule, or quote it at line 3" },
-		{ "drop on process.pid {\n\t1\ndrop on any\n",
-		    "any is not a value, end the list with } before the next "
+		    "any is not a value in a list, quote it to match the word "
+		    "any, or if the list lacks its }, end it before the next "
 		    "rule at line 3" },
+		{ "drop on process.pid {\n\t1\ndrop on any\n",
+		    "any is not a value in a list, if the list lacks its }, "
+		    "end it before the next rule at line 3" },
 		{ "drop on process.pid {\n\t1\ndrop on process.uid 0\n",
 		    "process.uid is a field name, end the list with } before it "
 		    "if it belongs to this rule, else before the next rule at "

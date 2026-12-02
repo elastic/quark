@@ -262,8 +262,11 @@ valuelist:	listvalue
  * next rule, and the } goes before that rule: "drop on } process.exe"
  * would put drop and on into the list and merge the two rules. The
  * parser can't tell, so the error names both, each with its condition.
- * any only starts a rule, as in "on any". Quoting only helps a field
- * that takes text.
+ * any only starts a rule, as in "on any": in a list it is a value that
+ * needs quotes, or the list lacks its } and any belongs to the next
+ * rule. The list may also be closed already, as in "{ 1 any }", so the
+ * missing } is only a condition. Quoting only helps a field that takes
+ * text.
  */
 listvalue:	value
 		| fieldname {
@@ -277,10 +280,11 @@ listvalue:	value
 			    "next rule", $1.str);
 		} | ANY {
 			if (is_text_field(ctx->field_code))
-				ABORT("any is not a value, end the list with } "
-				    "before the next rule, or quote it");
-			ABORT("any is not a value, end the list with } before "
-			    "the next rule");
+				ABORT("any is not a value in a list, quote "
+				    "it to match the word any, or if the list "
+				    "lacks its }, end it before the next rule");
+			ABORT("any is not a value in a list, if the list lacks "
+			    "its }, end it before the next rule");
 		} ;
 
 value:		word {
