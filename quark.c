@@ -3209,6 +3209,46 @@ quark_cmdline_iter_next(struct quark_cmdline_iter *qcmdi)
 	return (arg);
 }
 
+/* The task of a raw event, or NULL if it carries none */
+static const struct raw_task *
+raw_event_task(const struct raw_event *src)
+{
+	switch (src->type) {
+	case RAW_WAKE_UP_NEW_TASK:
+	case RAW_EXIT_THREAD:
+	case RAW_ID_CHANGE:
+	case RAW_GETPID:
+		return (&src->task);
+	case RAW_EXEC_CONNECTOR:
+		return (&src->exec_connector.task);
+	case RAW_EXEC:
+		if (src->exec.flags & RAW_EXEC_F_EXT)
+			return (&src->exec.ext.task);
+		/* FALLTHROUGH */
+	default:
+		return (NULL);
+	}
+}
+
+/*
+ * Two start times that differ in clock ticks are of two processes. Ticks,
+ * because a process scraped from /proc only has that resolution. Returns > 0 if
+ * b is newer than a, < 0 if older and 0 if the same or if one is unknown.
+ */
+static int
+start_boottime_cmp(u64 a, u64 b)
+{
+	u64	tick_ns;
+
+	if (a == 0 || b == 0)
+		return (0);
+	tick_ns = NS_PER_S / quark_hz();
+	a /= tick_ns;
+	b /= tick_ns;
+
+	return (b > a ? 1 : b < a ? -1 : 0);
+}
+
 static void
 raw_event_process1(struct quark_queue *qq, struct raw_event *src,
     struct quark_event *dst)
@@ -3392,20 +3432,37 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 	struct quark_event	*dst;
 	struct raw_event	*agg;
 	struct quark_process	*qp;
+	const struct raw_task	*raw_task;
+	int			 start_cmp;
 
 	dst = &qq->event_storage;
 
 	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
+	start_cmp = 0;
+	if ((raw_task = raw_event_task(src)) != NULL)
+		start_cmp = start_boottime_cmp(qp->proc_time_boot,
+		    raw_task->start_boottime + qq->timens_boottime);
+	/*
+	 * An event of a process older than the one we know, its pid was reused
+	 * while we were starting. The newer one stays.
+	 */
+	if (start_cmp < 0) {
+		qq->stats.stale_process_events++;
+		return (NULL);
+	}
 	/*
 	 * A fork for a PID we saw exit is a reused PID, the old process gives
 	 * it away but stays until freed, relations might point to it. So does
 	 * a retained one on any event, a new process whose fork went unseen. A
 	 * kprobe thread event is a fork of a live process from the same opid,
-	 * the exit of one of its threads sets QUARK_F_EXIT.
+	 * the exit of one of its threads sets QUARK_F_EXIT. An event with a
+	 * newer start time is also a new process, the exit of the one we know
+	 * was lost.
 	 */
 	if (qp->retained || (src->type == RAW_WAKE_UP_NEW_TASK &&
-	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid)) {
+	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid) ||
+	    start_cmp > 0) {
 		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
 		process_unlink_container(qp);
 		/* Not queued if only a thread exit was seen, it would leak */
@@ -5493,9 +5550,16 @@ static int
 can_aggregate(struct quark_queue *qq, struct raw_event *p, struct raw_event *c)
 {
 	quark_can_aggregate_fn	 can_agg_fn;
+	const struct raw_task	*pt, *ct;
 
 	/* Different pids can't aggregate */
 	if (p->pid != c->pid)
+		return (0);
+
+	/* Nor can two processes that had the same pid */
+	if ((pt = raw_event_task(p)) != NULL &&
+	    (ct = raw_event_task(c)) != NULL &&
+	    start_boottime_cmp(pt->start_boottime, ct->start_boottime) != 0)
 		return (0);
 
 	if (p->type >= RAW_NUM_TYPES || c->type >= RAW_NUM_TYPES ||

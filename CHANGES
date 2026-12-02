@@ -395,3 +395,11 @@ Changes from 0.11 to 0.12
   o In a time namespace, proc_time_boot of a process seen by an event
     now has the boottime offset of the namespace, as it has when read
     from /proc.
+  o An event with a start time that differs, in clock ticks, from the
+    one of the cached process with the same pid is of another process,
+    the exit of the cached one was lost. It gets a new quark_process{}
+    and entity id, as a fork for a pid that exited does. This is done
+    for fork, exec, exit, id change and getpid events. An event of an
+    older process than the cached one is dropped and counted in the
+    new quark_queue_stats.stale_process_events, Go
+    Stats.StaleProcessEvents.

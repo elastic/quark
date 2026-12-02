@@ -239,6 +239,10 @@ and
 in clock ticks, so it is the same if the process was seen by an event or by
 .Pa /proc ,
 and does not repeat across hosts or boots.
+A process that takes over the pid of one whose exit was lost is told apart by
+its start time and gets a new
+.Vt quark_process
+and id, on its first fork, exec, exit, id change or getpid event.
 Two processes that get the same pid within one clock tick share an id, as do
 processes of virtual machines restored from the same memory snapshot, which
 share the boot id.

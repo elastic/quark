@@ -2141,6 +2141,176 @@ t_entity_id_thread(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * A fork on a pid we still have cached from a process whose exit we never saw
+ * (or saw but gc didn't collect) is a different process: it must get its own
+ * entity_id, while events of the same process, with a start time differing
+ * below clock tick resolution, must keep it.
+ */
+static void
+queue_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime)
+{
+	struct raw_event	*raw;
+
+	if ((raw = raw_event_alloc(type)) == NULL)
+		err(1, "raw_event_alloc");
+	raw->pid = pid;
+	raw->tid = pid;
+	raw->time = ns_clock();
+	raw->task.start_boottime = start_boottime;
+	raw->task.ppid = 1;
+	if (raw_event_insert(qq, raw) == -1)
+		errx(1, "raw_event_insert");
+}
+
+static const struct quark_event *
+inject_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime)
+{
+	queue_task(qq, type, pid, start_boottime);
+
+	return (drain_for_pid(qq, pid));
+}
+
+static int
+t_entity_id_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	char				 first[17], second[17];
+	/* Above any pid_max (4194304), we're the only ones to know about it */
+	const u32			 pid = 0x7ffffff0;
+	const u64			 tick = NS_PER_S / sysconf(_SC_CLK_TCK);
+	const u64			 start1 = 1000 * NS_PER_S + 3 * tick;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1 + 1234);
+	assert(qev->process != NULL);
+	assert(qev->process->proc_entity_id[0] != 0);
+	strlcpy(first, qev->process->proc_entity_id, sizeof(first));
+
+	/* Same process, different sub-tick precision, same id */
+	qev = inject_task(&qq, RAW_EXIT_THREAD, pid, start1 + 5678);
+	assert(!strcmp(qev->process->proc_entity_id, first));
+	assert(qev->process->flags & QUARK_F_EXIT);
+
+	/* The exit was seen, but gc hasn't collected: a new process */
+	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1 + 10 * tick);
+	assert(qev->process->proc_entity_id[0] != 0);
+	assert(strcmp(qev->process->proc_entity_id, first));
+	assert(!(qev->process->flags & QUARK_F_EXIT));
+	assert(qev->process->proc_time_boot == start1 + 10 * tick);
+	strlcpy(second, qev->process->proc_entity_id, sizeof(second));
+
+	/* Its exit is lost, the next process is only seen by its own exit */
+	qev = inject_task(&qq, RAW_EXIT_THREAD, pid, start1 + 20 * tick);
+	assert(strcmp(qev->process->proc_entity_id, second));
+	assert(strcmp(qev->process->proc_entity_id, first));
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * Pid reuse seen first by an id change or getpid event: the entry must not
+ * keep the previous process' entity_id, poison tag or entry leader.
+ */
+static int
+entity_id_reuse_event(struct quark_queue_attr *qa, int type)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	struct quark_process		*qp;
+	char				 first[17];
+	const u32			 pid = 0x7ffffff0;
+	const u64			 tick = NS_PER_S / sysconf(_SC_CLK_TCK);
+	const u64			 start1 = 1000 * NS_PER_S + 3 * tick;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1);
+	assert(qev->process != NULL);
+	assert(qev->process->proc_entity_id[0] != 0);
+	strlcpy(first, qev->process->proc_entity_id, sizeof(first));
+	qp = (struct quark_process *)qev->process;
+	qp->poison_tag = 1805;
+	qp->proc_entry_leader = 4242;
+	qp->proc_entry_leader_type = QUARK_ELT_TERM;
+
+	/* Exit lost, a new process shows up through this event only */
+	qev = inject_task(&qq, type, pid, start1 + 10 * tick);
+	assert(qev->process != NULL);
+	assert(qev->process->proc_entity_id[0] != 0);
+	assert(strcmp(qev->process->proc_entity_id, first));
+	assert(qev->process->proc_time_boot == start1 + 10 * tick);
+	assert(qev->process->poison_tag == 0);
+	assert(qev->process->proc_entry_leader != 4242);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+static int
+t_entity_id_reuse_id_change(const struct test *t, struct quark_queue_attr *qa)
+{
+	return (entity_id_reuse_event(qa, RAW_ID_CHANGE));
+}
+
+static int
+t_entity_id_reuse_getpid(const struct test *t, struct quark_queue_attr *qa)
+{
+	return (entity_id_reuse_event(qa, RAW_GETPID));
+}
+
+/*
+ * Two occupants of a pid with both their events queued, they must not
+ * aggregate, the second gets its own entity_id. Then an event of an older
+ * occupant, as from a pid that was reused while we were starting, is dropped
+ * and leaves the newer one alone.
+ */
+static int
+t_entity_id_pid_reuse_queued(const struct test *t,
+    struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	char				 first[17], second[17];
+	const u32			 pid = 0x7ffffff0;
+	const u64			 tick = NS_PER_S / sysconf(_SC_CLK_TCK);
+	const u64			 start1 = 1000 * NS_PER_S + 3 * tick;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1);
+	strlcpy(first, qev->process->proc_entity_id, sizeof(first));
+
+	queue_task(&qq, RAW_ID_CHANGE, pid, start1);
+	queue_task(&qq, RAW_ID_CHANGE, pid, start1 + 10 * tick);
+	qev = drain_for_pid(&qq, pid);
+	assert(!strcmp(qev->process->proc_entity_id, first));
+	qev = drain_for_pid(&qq, pid);
+	assert(strcmp(qev->process->proc_entity_id, first));
+	strlcpy(second, qev->process->proc_entity_id, sizeof(second));
+
+	/* The older one is dropped, the getpid after it is ours */
+	queue_task(&qq, RAW_EXIT_THREAD, pid, start1);
+	queue_task(&qq, RAW_GETPID, pid, start1 + 10 * tick);
+	qev = drain_for_pid(&qq, pid);
+	assert(qev->events == QUARK_EV_GETPID);
+	assert(!strcmp(qev->process->proc_entity_id, second));
+	assert(!(qev->process->flags & QUARK_F_EXIT));
+	assert(qq.stats.stale_process_events == 1);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
 static int
 t_fork_exec_exit(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -9689,6 +9859,14 @@ struct test all_tests[] = {
 	T_KPROBE(t_entity_id_timens),
 	T_EBPF(t_entity_id_thread),
 	T_KPROBE(t_entity_id_thread),
+	T_EBPF(t_entity_id_pid_reuse),
+	T_KPROBE(t_entity_id_pid_reuse),
+	T_EBPF(t_entity_id_reuse_id_change),
+	T_KPROBE(t_entity_id_reuse_id_change),
+	T_EBPF(t_entity_id_reuse_getpid),
+	T_KPROBE(t_entity_id_reuse_getpid),
+	T_EBPF(t_entity_id_pid_reuse_queued),
+	T_KPROBE(t_entity_id_pid_reuse_queued),
 	T_EBPF(t_os_release),
 	T_KPROBE(t_os_release),
 	T_EBPF(t_fork_exec_exit),
