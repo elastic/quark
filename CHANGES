@@ -384,9 +384,10 @@ Changes from 0.11 to 0.12
     not in the cache, having aged out or never been learned. The Go
     binding's GetEvent now delivers these events with a zero-valued
     Process, Pid 0, instead of silently dropping them.
-  o quark-mon(8) got -U to enable UDP flows and -A and -I to set the
-    aggregation and idle times in milliseconds, both implying -U. Its
-    stats line got a udp-lost column.
+  o quark-mon(8) got -U to enable UDP flows, -A and -I to set the
+    aggregation and idle times in milliseconds, and -f to set
+    udp_max_flows, all three implying -U. Its stats line got a
+    udp-lost column.
   o The ECS output reports network.transport as tcp or udp, and
     source.bytes, destination.bytes and network.bytes on every socket
     event: the period's traffic on a flow, the totals otherwise. UDP
@@ -394,6 +395,6 @@ Changes from 0.11 to 0.12
     a flow's event.action is connection-flow.
   o The Go binding mirrors the above: Socket.{Transport,Cookie,
     LastTime,PacketsSent,PacketsReceived}, Event.Flow,
-    QueueAttr.{UdpAggTime,UdpIdleTime}, Stats.UdpFlowLost,
+    QueueAttr.{UdpAggTime,UdpIdleTime,UdpMaxFlows}, Stats.UdpFlowLost,
     QQ_UDP_FLOW, QUARK_EV_SOCK_FLOW and QUARK_TRANSPORT_*.
   o BREAKING: SocketLookup takes the transport and a cookie.
