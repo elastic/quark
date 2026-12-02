@@ -344,6 +344,17 @@ The CI uses it to run the suite with IPv6 disabled:
 .Bd -literal
 $ KRUN_APPEND=ipv6.disable=1 ./krun-ubuntu.sh initramfs.gz 24.04 quark-test
 .Ed
+The guest has 512 MiB of memory unless
+.Ev KRUN_MEM
+sets another size, as in
+.Ql KRUN_MEM=1G .
+Kexec handover is disabled by default with
+.Ql kho=off ,
+since on kernels that support it, it reserves memory that the tests need.
+.Ev KRUN_APPEND
+comes later on the command line, so
+.Ql KRUN_APPEND=kho=on
+turns it back on.
 .Pp
 These scripts require KVM access and therefore must be executed on a host
 kernel as root.
