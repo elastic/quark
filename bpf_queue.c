@@ -1336,6 +1336,31 @@ bpf_maps_freeze(struct bpf_probes *p)
 	}
 }
 
+/*
+ * bpf_map_lookup_and_delete_batch() was introduced in Linux 5.6.
+ * Quark EBPF depends on the ring buffer, which is 5.8, but a backport
+ * on older kernels may carry one and not the other. This function
+ * should execute before any program is attached.
+ */
+static bool
+udp_flow_batch_supported(struct bpf_map *m)
+{
+	struct ebpf_udp_flow_key	key;
+	struct ebpf_udp_flow_val	val;
+	u32				count, token;
+
+	count = 1;
+	/* The map should be empty, so nothing is deleted, and ENOENT is
+	 * returned by a kernel that can drain. One without the command
+	 * says EINVAL, one whose hash map lacks the operation ENOTSUPP.
+	 */
+	if (bpf_map_lookup_and_delete_batch(bpf_map__fd(m), NULL, &token,
+	    &key, &val, &count, NULL) != 0 && errno != ENOENT)
+		return false;
+
+	return true;
+}
+
 static int
 bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 {
@@ -1775,6 +1800,12 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	}
 
 	if (qq->flags & QQ_UDP_FLOW) {
+		if (!udp_flow_batch_supported(p->maps.udp_flows0)) {
+			qwarn("kernel can't drain UDP flows, "
+			    "bpf_map_lookup_and_delete_batch");
+			errno = ENOTSUP;
+			goto fail;
+		}
 		bqq->udp_flow_batch = calloc(1, sizeof(*bqq->udp_flow_batch));
 		if (bqq->udp_flow_batch == NULL) {
 			qwarn("calloc(udp_flow_batch)");
