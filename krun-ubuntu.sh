@@ -67,8 +67,9 @@ need_bins curl awk ar tar gunzip sha256sum
 command -v zstd >/dev/null && HAVE_ZSTD=1 || HAVE_ZSTD=0
 
 # Give up on a stalled mirror: no connection in 30s, or under 1KiB/s for 60s.
+# Retry such transient failures a few times before failing the run.
 CURL_OPTS=(--fail --silent --show-error --location --proto '=https' --tlsv1.2
-    --connect-timeout 30 --speed-limit 1024 --speed-time 60)
+    --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3)
 
 # ---------- version → codename ---------------------------------------
 
@@ -109,12 +110,14 @@ for repo in "${REPOS[@]}"; do
 	REL_URL="$BASE_URL/dists/$repo/Release"
 	log "Checking $REL_URL"
 
-	EXPECTED_HASH=""
-	if curl "${CURL_OPTS[@]}" "$REL_URL" -o "$TMPDIR/Release"; then
-		EXPECTED_HASH=$(awk -v pk="$PKG_PATH_REL" '
-			$1=="SHA256:" {tbl=1;next}
-			tbl && $NF==pk {print $1;exit}' "$TMPDIR/Release") || true
-	fi
+	# Every pocket we search exists, so a failed fetch is a broken
+	# or stalled mirror: fail rather than skip the digest check, or
+	# move on to an older pocket and test the wrong kernel.
+	curl "${CURL_OPTS[@]}" "$REL_URL" -o "$TMPDIR/Release" ||
+		die "Can't fetch $REL_URL"
+	EXPECTED_HASH=$(awk -v pk="$PKG_PATH_REL" '
+		$1=="SHA256:" {tbl=1;next}
+		tbl && $NF==pk {print $1;exit}' "$TMPDIR/Release") || true
 
 	# Prefer the content-addressed by-hash path: the archive is a
 	# pool of mirrors and dists/ files change several times a day,
@@ -135,7 +138,7 @@ for repo in "${REPOS[@]}"; do
 
 	if [[ $PKG_FETCHED -eq 0 ]]; then
 		curl "${CURL_OPTS[@]}" "$BASE_URL/$PKG_PATH" -o "$TMPDIR/Packages.gz" ||
-			{ log "No Packages.gz for $repo (arch not built?)"; continue; }
+			die "Can't fetch Packages.gz for $repo"
 	fi
 
 	if [[ -n $EXPECTED_HASH ]]; then
