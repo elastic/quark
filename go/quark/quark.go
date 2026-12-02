@@ -528,11 +528,14 @@ func (queue *Queue) Close() {
 	queue.tagNames = nil
 }
 
+// GetEvent returns the next event. The boolean is false if no event is
+// available. An event without a process is skipped, unless it has a tag,
+// then its Process is the zero value.
 func (queue *Queue) GetEvent() (Event, bool) {
 	var event Event
 
 	cev := C.quark_queue_get_event(queue.quarkQueue)
-	if cev == nil || cev.process == nil {
+	if cev == nil || (cev.process == nil && cev.tags == 0) {
 		return event, false
 	}
 

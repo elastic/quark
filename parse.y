@@ -89,8 +89,11 @@ block:		TAG STRING '{' {
 				if (errno == E2BIG)
 					ABORT("too many tags, max %d",
 					    QUARK_MAX_TAGS);
-				ABORT("bad tag name: %s, only log and alert "
-				    "are supported", $2.str);
+				if (errno == EINVAL)
+					ABORT("bad tag name: %s, only log and "
+					    "alert are supported", $2.str);
+				ABORT("can't add tag %s: %s", $2.str,
+				    strerror(errno));
 			}
 		} blocklines '}' {
 			if (quark_ruleset_tag_end(ctx->ruleset) == -1)

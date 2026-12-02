@@ -318,8 +318,9 @@ drop on any
 .Pp
 Save the ruleset to
 .Pa rules.conf .
-To capture file events and apply the ruleset, run
-.Dl quark-mon -F -r rules.conf
+To capture file events and apply the ruleset, without the unfiltered
+initial snapshot, run
+.Dl quark-mon -Fs -r rules.conf
 .Pp
 A block sets its tag when no
 .Cm except on
@@ -391,6 +392,11 @@ and
 The NOVA backend rejects these three fields,
 .Cm file.exec_change ,
 value lists with more than one value and tag blocks.
+The kprobe backend has no file events, so it accepts
+.Cm file.path
+and
+.Cm file.exec_change ,
+but they never match.
 .Sh CONTAINER SCOPE
 The
 .Cm event.scope
