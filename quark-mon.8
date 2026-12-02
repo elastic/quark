@@ -460,6 +460,24 @@ An event without a process, or from a process with an unknown or empty
 cgroup.
 .El
 .Pp
+The scope comes from the cgroup that quark last saw for the process, at
+fork, exec or exit, or when quark started.
+A process that moves to another cgroup without an exec keeps its old
+scope until its next exec.
+.Pp
+For the processes that exist when quark starts, quark reads the cgroup
+from
+.Pa /proc .
+The kernel shows it relative to the cgroup namespace of quark, even with
+the host PID namespace or a host
+.Pa /proc .
+In a private cgroup namespace, a host process that already exists is
+.Cm unknown
+until it execs.
+If quark runs in a container that has its own systemd, the units of
+that container can be
+.Cm host .
+.Pp
 Containers outside Kubernetes are not a supported use case.
 The field is only supported by the EBPF backend.
 .Sh EXIT STATUS
