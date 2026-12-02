@@ -669,7 +669,8 @@ static int security_file_mprotect__enter(struct vm_area_struct *vma,
 
         // File-backed executable transitions are rare and high signal
         // (library tampering, packers, memfd JITs); annotate them with the
-        // mount-namespace-relative path. Anonymous memory has no path.
+        // path, from the task's root or with path_mntns_root from the root of
+        // its mount namespace. Anonymous memory has no path.
         struct ebpf_varlen_field *field =
             ebpf_vl_field__add(&event->vl_fields, EBPF_VL_FIELD_PATH);
         struct path p = BPF_CORE_READ(file, f_path);

@@ -122,6 +122,17 @@ The table is initialized by scraping
 .Pa /proc .
 Process lookup and iteration try to link each returned process to matching
 container metadata that is currently in the queue.
+.It Em PATHS
+The EBPF backend builds paths from the root directory of the process, which
+.Xr chroot 2
+changes.
+With
+.Dv QQ_MNTNS_PATHS ,
+see
+.Xr quark_queue_open 3 ,
+it builds them from the root of the process's mount namespace, which
+.Xr chroot 2
+does not change.
 .It Em TRANSPARENCY
 .Nm
 tries to be as transparent as possible about what it knows, there are counters
@@ -344,6 +355,17 @@ The CI uses it to run the suite with IPv6 disabled:
 .Bd -literal
 $ KRUN_APPEND=ipv6.disable=1 ./krun-ubuntu.sh initramfs.gz 24.04 quark-test
 .Ed
+The guest has 512 MiB of memory unless
+.Ev KRUN_MEM
+sets another size, as in
+.Ql KRUN_MEM=1G .
+Kexec handover is disabled by default with
+.Ql kho=off ,
+since on kernels that support it, it reserves memory that the tests need.
+.Ev KRUN_APPEND
+comes later on the command line, so
+.Ql KRUN_APPEND=kho=on
+turns it back on.
 .Pp
 These scripts require KVM access and therefore must be executed on a host
 kernel as root.

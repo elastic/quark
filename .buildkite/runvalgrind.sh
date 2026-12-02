@@ -12,8 +12,8 @@ if [ -z "${BUILDKITE}" ]; then
 	exit 1
 fi
 
-sudo apt-get update
-sudo apt-get install -y 				\
+sudo apt-get -o Acquire::Retries=5 update
+sudo apt-get -o Acquire::Retries=5 install -y 				\
 	bison						\
 	clang						\
 	cpio						\

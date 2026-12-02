@@ -42,6 +42,7 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <limits.h>
+#include <poll.h>
 #include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -99,6 +100,7 @@ static int	noforkflag;	/* don't fork on each test */
 static int	bflag;		/* run bpf tests */
 static int	kflag;		/* run kprobe tests */
 static int	nflag;		/* run nova tests */
+static int	Rflag;		/* QQ_MNTNS_PATHS on EBPF tests */
 static int	tflag;		/* listen to the tracepipe */
 static int	fancy_tty;
 static int	status_linelen = STATUS_LINELEN_MIN;
@@ -629,7 +631,7 @@ usage(void)
 {
 	fprintf(stderr, "usage: %s -h\n",
 	    program_invocation_short_name);
-	fprintf(stderr, "usage: %s [-1bKktv] [-x test] [tests ...]\n",
+	fprintf(stderr, "usage: %s [-1bKkRtv] [-x test] [tests ...]\n",
 	    program_invocation_short_name);
 	fprintf(stderr, "usage: %s -l\n",
 	    program_invocation_short_name);
@@ -1187,6 +1189,112 @@ fork_sock_write(u16 port, int type, u16 *bound_port)
 	    bound_port));
 }
 
+enum disconnect_how {
+	DISCONNECT_REFUSED,
+	DISCONNECT_REFUSED_NONBLOCK,
+	DISCONNECT_ABORT,
+	DISCONNECT_UNSPEC,
+};
+
+/*
+ * Fork a child that connects to the af loopback in a way that has the kernel
+ * call tcp_disconnect() on its socket:
+ *  REFUSED		nothing listens and connect() blocks until it fails.
+ *  REFUSED_NONBLOCK	nothing listens, the child waits for the socket to
+ *			become writable and calls connect() again to learn
+ *			the error, as HAProxy does.
+ *  ABORT		the child writes PATTERN and closes with a zero linger
+ *			timeout, tcp_close() then calls tcp_disconnect().
+ *  UNSPEC		the child writes PATTERN and disconnects with
+ *			connect(AF_UNSPEC) before closing the socket.
+ */
+static pid_t
+fork_sock_disconnect(int af, enum disconnect_how how, u16 *port)
+{
+	struct sockaddr_storage	ss;
+	struct sockaddr		unspec;
+	socklen_t		sslen;
+	struct pollfd		pfd;
+	struct linger		lg;
+	pid_t			child;
+	int			status, bound_fd, fd, nonblock;
+
+	assert_localhost();
+
+	sslen = sockaddr_local(af, 0, 0, &ss);
+	if ((bound_fd = socket(af, SOCK_STREAM, 0)) == -1)
+		err(1, "socket");
+	if (bind(bound_fd, (struct sockaddr *)&ss, sslen) == -1)
+		err(1, "bind");
+	if ((how == DISCONNECT_ABORT || how == DISCONNECT_UNSPEC) &&
+	    listen(bound_fd, 1) == -1)
+		err(1, "listen");
+	sslen = sizeof(ss);
+	if (getsockname(bound_fd, (struct sockaddr *)&ss, &sslen) == -1)
+		err(1, "getsockname");
+	*port = sockaddr_port(&ss);
+
+	if ((child = fork()) == -1) {
+		err(1, "fork");
+	} else if (child == 0) { /* child */
+		nonblock = how == DISCONNECT_REFUSED_NONBLOCK;
+		if ((fd = socket(af, SOCK_STREAM | (nonblock ? SOCK_NONBLOCK : 0),
+		    0)) == -1)
+			err(1, "socket");
+		switch (how) {
+		case DISCONNECT_REFUSED_NONBLOCK:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == 0)
+				errx(1, "connect succeeded");
+			if (errno != EINPROGRESS)
+				err(1, "connect");
+			pfd.fd = fd;
+			pfd.events = POLLOUT;
+			if (poll(&pfd, 1, 5000) != 1)
+				err(1, "poll");
+			/* FALLTHROUGH */
+		case DISCONNECT_REFUSED:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == 0)
+				errx(1, "connect succeeded");
+			if (errno != ECONNREFUSED)
+				err(1, "connect");
+			break;
+		case DISCONNECT_ABORT:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == -1)
+				err(1, "connect");
+			if (qwrite(fd, PATTERN, strlen(PATTERN)) == -1)
+				err(1, "qwrite");
+			lg.l_onoff = 1;
+			lg.l_linger = 0;
+			if (setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg,
+			    sizeof(lg)) == -1)
+				err(1, "setsockopt SO_LINGER");
+			break;
+		case DISCONNECT_UNSPEC:
+			if (connect(fd, (struct sockaddr *)&ss, sslen) == -1)
+				err(1, "connect");
+			if (qwrite(fd, PATTERN, strlen(PATTERN)) == -1)
+				err(1, "qwrite");
+			bzero(&unspec, sizeof(unspec));
+			unspec.sa_family = AF_UNSPEC;
+			if (connect(fd, &unspec, sizeof(unspec)) == -1)
+				err(1, "connect AF_UNSPEC");
+			break;
+		}
+		close(fd);
+
+		exit(0);
+	}
+
+	/* parent */
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "child didn't exit cleanly");
+	close(bound_fd);
+
+	return (child);
+}
+
 static int
 ruleset_from_string1(struct quark_ruleset *ruleset, char *s,
     char *err_buf, size_t err_buf_len)
@@ -1245,6 +1353,87 @@ t_probe_all(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
+ * Maps are only created for the features that use them, and a program
+ * doesn't load without a map it refers to, so each feature must open on its
+ * own. The file tests do that for QQ_FILE, which not every kernel loads.
+ */
+static int
+t_probe_each(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	const int		 features[] = {
+		QQ_SOCK_CONN, QQ_DNS, QQ_SHM, QQ_TTY, QQ_PTRACE,
+		QQ_MODULE_LOAD, QQ_GETPID, QQ_MPROTECT
+	};
+	const int		 base = qa->flags;
+	size_t			 i;
+
+	for (i = 0; i < nitems(features); i++) {
+		qa->flags = base | features[i];
+		if (quark_queue_open(&qq, qa) != 0)
+			err(1, "%s: quark_queue_open with flag 0x%x",
+			    t->name, features[i]);
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
+static void
+dump_file(const char *path)
+{
+	char	 line[256];
+	FILE	*f;
+
+	if ((f = fopen(path, "r")) == NULL) {
+		fprintf(stderr, "%s: %s\n", path, strerror(errno));
+		return;
+	}
+	fprintf(stderr, "== %s\n", path);
+	while (fgets(line, sizeof(line), f) != NULL)
+		fputs(line, stderr);
+	fclose(f);
+}
+
+/*
+ * Print what the memory looked like when the ringbuf could not be
+ * created. CI guests are gone after the run, so the log is all we get.
+ */
+static void
+ringbuf_max_dump(void)
+{
+	char	 line[PATH_MAX], path[PATH_MAX + 64];
+	char	*cg = NULL;
+	FILE	*f;
+
+	dump_file("/proc/sys/kernel/osrelease");
+	dump_file("/proc/meminfo");
+	dump_file("/proc/buddyinfo");
+
+	/* The ringbuf is charged to our cgroup, which may have a limit */
+	if ((f = fopen("/proc/self/cgroup", "r")) != NULL) {
+		while (fgets(line, sizeof(line), f) != NULL) {
+			if (strncmp(line, "0::", 3) == 0) {
+				line[strcspn(line, "\n")] = 0;
+				cg = line + 3;
+				break;
+			}
+		}
+		fclose(f);
+	}
+	if (cg == NULL) {
+		fprintf(stderr, "no cgroup v2 path in /proc/self/cgroup\n");
+		return;
+	}
+	if (strcmp(cg, "/") == 0)
+		cg = "";
+	snprintf(path, sizeof(path), "/sys/fs/cgroup%s/memory.max", cg);
+	dump_file(path);
+	snprintf(path, sizeof(path), "/sys/fs/cgroup%s/memory.stat", cg);
+	dump_file(path);
+}
+
+/*
  * CI boxes are small, so quark_queue_open() only allocates the 4 MiB
  * floor. Create a 64 MiB ringbuf so RLIMIT_MEMLOCK / memcg accounting
  * is exercised on every kernel we test.
@@ -1253,15 +1442,29 @@ static int
 t_ringbuf_max(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue	 qq;
-	int			 fd;
+	int			 fd, retry;
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "%s: quark_queue_open", t->name);
 
-	fd = bpf_map_create(BPF_MAP_TYPE_RINGBUF, "quark_test_ringbuf",
-	    0, 0, 1U << 26, NULL);
-	if (fd < 0)
-		err(1, "%s: bpf_map_create 64MiB ringbuf", t->name);
+	/*
+	 * Memory freed by earlier tests may not be back yet, so retry a
+	 * transient failure before reporting it.
+	 */
+	for (retry = 0; retry <= 5; retry++) {
+		if (retry > 0)
+			sleep(1);
+		fd = bpf_map_create(BPF_MAP_TYPE_RINGBUF, "quark_test_ringbuf",
+		    0, 0, 1U << 26, NULL);
+		if (fd >= 0)
+			break;
+	}
+	if (fd < 0) {
+		warn("%s: bpf_map_create 64MiB ringbuf, %d retries",
+		    t->name, retry - 1);
+		ringbuf_max_dump();
+		errx(1, "%s: bpf_map_create 64MiB ringbuf", t->name);
+	}
 	close(fd);
 
 	quark_queue_close(&qq);
@@ -1464,6 +1667,21 @@ assert_start_time(struct quark_queue *qq, struct quark_queue_attr *qa,
 	assert(qp->proc_time_boot <= after);
 }
 
+/*
+ * ECS object obj, say process or process.parent, describes qp
+ */
+static void
+assert_ecs_entity_id(const cJSON *obj, const struct quark_process *qp)
+{
+	const cJSON	*pid, *entity_id;
+
+	pid = cJSON_GetObjectItemCaseSensitive(obj, "pid");
+	entity_id = cJSON_GetObjectItemCaseSensitive(obj, "entity_id");
+	assert(cJSON_IsNumber(pid) && pid->valuedouble == qp->pid);
+	assert(cJSON_IsString(entity_id) &&
+	    !strcmp(entity_id->valuestring, qp->proc_entity_id));
+}
+
 static int
 fork_exec_exit(const struct test *t, struct quark_queue_attr *qa, int relative)
 {
@@ -1477,6 +1695,10 @@ fork_exec_exit(const struct test *t, struct quark_queue_attr *qa, int relative)
 	int				 argc;
 	char				 path[PATH_MAX];
 	u64				 before, after;
+	const struct quark_process	*parent;
+	char				*ecs = NULL;
+	size_t				 ecs_len = 0;
+	cJSON				*json, *json_process;
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
@@ -1606,6 +1828,22 @@ fork_exec_exit(const struct test *t, struct quark_queue_attr *qa, int relative)
 		assert(qp->env != NULL);
 		assert(memmem(qp->env, qp->env_len, needle, strlen(needle)) != NULL);
 	}
+
+	/*
+	 * ECS carries entity_id for process and process.parent
+	 */
+	parent = quark_process_lookup(&qq, getpid());
+	assert(parent != NULL);
+	assert(strlen(parent->proc_entity_id) == 16);
+	assert(quark_event_to_ecs(&qq, qev, &ecs, &ecs_len) == 0);
+	json = cJSON_Parse(ecs);
+	assert(json != NULL);
+	json_process = cJSON_GetObjectItemCaseSensitive(json, "process");
+	assert_ecs_entity_id(json_process, qp);
+	assert_ecs_entity_id(
+	    cJSON_GetObjectItemCaseSensitive(json_process, "parent"), parent);
+	cJSON_Delete(json);
+	free(ecs);
 
 	quark_queue_close(&qq);
 
@@ -2010,7 +2248,16 @@ t_exit_tgid(const struct test *t, struct quark_queue_attr *qa)
 		qev = drain_for_pid(&qq, pid);
 		assert(qev->process != NULL);
 		assert(qev->events & QUARK_EV_FORK);
-		assert(qev->events & QUARK_EV_EXIT);
+		/*
+		 * The exit is merged into the fork only if it is queued within
+		 * the hold time, and a slow child (under valgrind, on a busy
+		 * host) can miss it, so read until the exit of pid. An exit
+		 * reported for the tid never comes, and drain_for_pid() fails.
+		 */
+		while (!(qev->events & QUARK_EV_EXIT)) {
+			qev = drain_for_pid(&qq, pid);
+			assert(qev->process != NULL);
+		}
 	}
 
 	quark_queue_close(&qq);
@@ -2593,6 +2840,7 @@ t_chroot_escape_exec(const struct test *t, struct quark_queue_attr *qa)
 	const struct quark_process	*qp;
 	const char			*true_path;
 	char				 dir[] = "/tmp/quark-test-chroot.XXXXXX";
+	char				 real[PATH_MAX];
 	pid_t				 child;
 	int				 status;
 
@@ -2600,6 +2848,9 @@ t_chroot_escape_exec(const struct test *t, struct quark_queue_attr *qa)
 	    "/usr/bin/true" : "/bin/true";
 	if (mkdtemp(dir) == NULL)
 		err(1, "mkdtemp");
+	/* What the probe reports, /tmp can be a link */
+	if (realpath(dir, real) == NULL)
+		err(1, "realpath %s", dir);
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
 
@@ -2644,10 +2895,572 @@ t_chroot_escape_exec(const struct test *t, struct quark_queue_attr *qa)
 	assert(qp != NULL);
 	assert(qp->exe != NULL);
 	assert(!strcmp(qp->exe, true_path));
+	/* The cwd is the chroot, from the mount namespace with -R */
 	assert(qp->cwd != NULL);
-	assert(!strcmp(qp->cwd, "/"));
+	if (qa->flags & QQ_MNTNS_PATHS)
+		assert(!strcmp(qp->cwd, real));
+	else
+		assert(!strcmp(qp->cwd, "/"));
 
 	quark_queue_close(&qq);
+
+	return (0);
+}
+
+#ifndef CGROUP2_SUPER_MAGIC
+#define CGROUP2_SUPER_MAGIC	0x63677270
+#endif
+
+/* Is word one of the space separated words of the one-line file path? */
+static int
+cgroup_has_word(const char *path, const char *word)
+{
+	char	 buf[1024], *p, *w;
+
+	if (readlineat(AT_FDCWD, path, buf, sizeof(buf)) == -1)
+		err(1, "readlineat %s", path);
+	for (p = buf; (w = strsep(&p, " ")) != NULL;)
+		if (!strcmp(w, word))
+			return (1);
+
+	return (0);
+}
+
+/*
+ * Give root the top level directories a program needs to run, as the image
+ * of a container would: bind mounts of the host directories, read-only, and
+ * the same symlinks for a merged /usr. The initramfs only has /bin and /etc.
+ */
+static void
+ctr_mirror(const char *root)
+{
+	const char	*dirs[] = { "bin", "etc", "lib", "lib64", "usr" };
+	struct stat	 st;
+	char		 src[PATH_MAX], dst[PATH_MAX], target[PATH_MAX];
+	ssize_t		 n;
+	size_t		 i;
+
+	for (i = 0; i < nitems(dirs); i++) {
+		snprintf(src, sizeof(src), "/%s", dirs[i]);
+		snprintf(dst, sizeof(dst), "%s/%s", root, dirs[i]);
+		if (lstat(src, &st) == -1) {
+			if (errno == ENOENT)
+				continue;
+			err(1, "lstat %s", src);
+		}
+		if (S_ISLNK(st.st_mode)) {
+			if ((n = readlink(src, target, sizeof(target))) == -1)
+				err(1, "readlink %s", src);
+			if (n == sizeof(target))
+				errx(1, "readlink %s: truncated", src);
+			target[n] = 0;
+			if (symlink(target, dst) == -1)
+				err(1, "symlink %s", dst);
+			continue;
+		}
+		if (!S_ISDIR(st.st_mode))
+			continue;
+		if (mkdir(dst, 0755) == -1)
+			err(1, "mkdir %s", dst);
+		if (mount(src, dst, "", MS_BIND | MS_REC, NULL) == -1)
+			err(1, "bind mount %s", src);
+		if (mount(NULL, dst, "", MS_BIND | MS_REMOUNT | MS_RDONLY,
+		    NULL) == -1)
+			err(1, "remount %s read-only", dst);
+	}
+}
+
+/*
+ * Make the calling process a container: move it into cgroup_procs, unless
+ * NULL, and give it a mount namespace with a tmpfs root at root, holding a
+ * copy of itself at /sub for a chroot.
+ */
+static void
+ctr_enter(const char *root, const char *cgroup_procs)
+{
+	char	pid[32], old[PATH_MAX], sub[PATH_MAX];
+
+	if (cgroup_procs != NULL) {
+		snprintf(pid, sizeof(pid), "%d", getpid());
+		if (sysfs_write(cgroup_procs, pid) == -1)
+			err(1, "write %s", cgroup_procs);
+	}
+	if (unshare(CLONE_NEWNS) == -1)
+		err(1, "unshare");
+	if (mount(NULL, "/", "", MS_REC | MS_PRIVATE, NULL) == -1)
+		err(1, "mount private");
+	if (mount("tmpfs", root, "tmpfs", 0, "mode=0755") == -1)
+		err(1, "mount tmpfs %s", root);
+	ctr_mirror(root);
+	snprintf(sub, sizeof(sub), "%s/sub", root);
+	if (mkdir(sub, 0755) == -1)
+		err(1, "mkdir %s", sub);
+	ctr_mirror(sub);
+
+	/*
+	 * Runtimes pivot_root(2) into the container's root. The initramfs
+	 * root has no parent mount, which pivot_root(2) needs, so there do
+	 * what switch_root(8) and runc --no-pivot do: move the new root over
+	 * / and chroot into it. Both leave the tmpfs mounted on the root of
+	 * the namespace, so paths come out the same.
+	 */
+	snprintf(old, sizeof(old), "%s/.old", root);
+	if (mkdir(old, 0700) == -1)
+		err(1, "mkdir %s", old);
+	if (syscall(SYS_pivot_root, root, old) == 0) {
+		if (chdir("/") == -1)
+			err(1, "chdir /");
+		if (umount2("/.old", MNT_DETACH) == -1)
+			err(1, "umount /.old");
+		if (rmdir("/.old") == -1)
+			err(1, "rmdir /.old");
+	} else if (errno == EINVAL) {
+		if (rmdir(old) == -1)
+			err(1, "rmdir %s", old);
+		if (chdir(root) == -1)
+			err(1, "chdir %s", root);
+		if (mount(".", "/", "", MS_MOVE, NULL) == -1)
+			err(1, "move %s to /", root);
+		if (chroot(".") == -1)
+			err(1, "chroot");
+	} else
+		err(1, "pivot_root %s", root);
+	if (chdir("/") == -1)
+		err(1, "chdir /");
+}
+
+/*
+ * Fork a process that chroots into dir, unless NULL, creates file and execs
+ * true. Return its pid once it exited.
+ */
+static pid_t
+ctr_spawn(const char *dir, const char *file, const char *true_path,
+    const char *marker)
+{
+	pid_t	child;
+	int	fd, status;
+
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		if (dir != NULL && (chroot(dir) == -1 || chdir("/") == -1))
+			err(1, "chroot %s", dir);
+		fd = open(file, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
+		if (fd == -1)
+			err(1, "create %s", file);
+		close(fd);
+		execl(true_path, "true", marker, (char *)NULL);
+		err(1, "execl %s", true_path);
+	}
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "%s child didn't exit cleanly", marker);
+
+	return (child);
+}
+
+static void
+assert_str(const char *what, const char *got, const char *want)
+{
+	if (got == NULL)
+		errx(1, "%s is NULL, want %s", what, want);
+	if (strcmp(got, want) != 0)
+		errx(1, "%s is %s, want %s", what, got, want);
+}
+
+/* What a process that creates a file and execs must look like */
+struct path_want {
+	pid_t		 pid;
+	const char	*exe;
+	const char	*cwd;
+	const char	*file;
+	const char	*cgroup;	/* not checked if NULL */
+	const char	*cid;
+	int		 seen_exec;
+	int		 seen_file;
+};
+
+/* Drain qq until each process in w had its exec and file create checked. */
+static void
+drain_path_wants(struct quark_queue *qq, struct path_want *w, int n)
+{
+	const struct quark_event	*qev;
+	const struct quark_process	*qp;
+	struct timespec			 start, now;
+	char				 what[64], cid[NAME_MAX];
+	int				 i, done;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &start) == -1)
+		err(1, "clock_gettime");
+	for (;;) {
+		for (done = 1, i = 0; i < n; i++)
+			done = done && w[i].seen_exec && w[i].seen_file;
+		if (done)
+			break;
+		if (clock_gettime(CLOCK_MONOTONIC, &now) == -1)
+			err(1, "clock_gettime");
+		if (now.tv_sec - start.tv_sec >= 5) {
+			for (i = 0; i < n; i++)
+				warnx("process %d: exec %s, file %s", i,
+				    w[i].seen_exec ? "seen" : "missing",
+				    w[i].seen_file ? "seen" : "missing");
+			errx(1, "missing events");
+		}
+		if ((qev = quark_queue_get_event(qq)) == NULL) {
+			if (quark_queue_block(qq) == -1)
+				err(1, "quark_queue_block");
+			continue;
+		}
+		if ((qp = qev->process) == NULL)
+			continue;
+		for (i = 0; i < n; i++)
+			if (qp->pid == (u32)w[i].pid)
+				break;
+		if (i == n)
+			continue;
+
+		if (qev->events & QUARK_EV_EXEC) {
+			snprintf(what, sizeof(what), "exe of process %d", i);
+			assert_str(what, qp->exe, w[i].exe);
+			snprintf(what, sizeof(what), "cwd of process %d", i);
+			assert_str(what, qp->cwd, w[i].cwd);
+			if (w[i].cgroup != NULL) {
+				snprintf(what, sizeof(what),
+				    "cgroup of process %d", i);
+				assert_str(what, qp->cgroup, w[i].cgroup);
+				if (parse_container_cgroup(qp->cgroup, cid,
+				    sizeof(cid)) == -1)
+					errx(1, "%s: not a container cgroup",
+					    qp->cgroup);
+				assert_str("container id", cid, w[i].cid);
+			}
+			w[i].seen_exec = 1;
+		}
+		if ((qev->events & QUARK_EV_FILE) &&
+		    (qev->file->op_mask & QUARK_FILE_OP_CREATE)) {
+			assert_file_path(qev->file, w[i].file);
+			if (w[i].cgroup != NULL) {
+				snprintf(what, sizeof(what),
+				    "cgroup of file process %d", i);
+				assert_str(what, qp->cgroup, w[i].cgroup);
+			}
+			w[i].seen_file = 1;
+		}
+	}
+}
+
+/*
+ * Can the test make a container cgroup? EBPF reports the cgroup of the pids
+ * controller, so it must be on down to the container. The test only changes
+ * the cgroups it makes: the root has it on systemd hosts, and the initramfs
+ * init turns it on. Kernels before 4.5 have no cgroup v2. Without it, the
+ * test still checks the paths, except in the initramfs if the kernel has the
+ * controller: then init failed to turn it on.
+ */
+static int
+ctr_cgroup_usable(const struct test *t)
+{
+	struct statfs	sfs;
+
+	if (statfs("/sys/fs/cgroup", &sfs) == -1 ||
+	    sfs.f_type != CGROUP2_SUPER_MAGIC) {
+		warnx("%s: no cgroup v2, skipping cgroup checks", t->name);
+		return (0);
+	}
+	if (cgroup_has_word("/sys/fs/cgroup/cgroup.subtree_control", "pids"))
+		return (1);
+	if (getenv("QUARK_INITRAMFS") != NULL &&
+	    cgroup_has_word("/sys/fs/cgroup/cgroup.controllers", "pids"))
+		errx(1, "%s: the pids controller is not on at the cgroup root",
+		    t->name);
+	warnx("%s: no pids controller at the cgroup root, skipping cgroup "
+	    "checks", t->name);
+
+	return (0);
+}
+
+/* Remove what a container test made, each argument may be NULL */
+static void
+ctr_cleanup(const char *root, const char *scope, const char *slice)
+{
+	if (root != NULL && rmdir(root) == -1)
+		warn("rmdir %s", root);
+	if (scope != NULL && rmdir(scope) == -1)
+		warn("rmdir %s", scope);
+	if (slice != NULL && rmdir(slice) == -1)
+		warn("rmdir %s", slice);
+}
+
+/*
+ * A process in a container, as docker or containerd set one up: a container
+ * cgroup, a mount namespace and a root filesystem of its own. Then a chroot
+ * inside the container, which runtimes allow by default (CAP_SYS_CHROOT).
+ * The container's root is a tmpfs on a host directory, which must not show
+ * in any path.
+ *
+ * Paths come from the task's root: the container path, and after the chroot,
+ * the path inside the chroot. With QQ_MNTNS_PATHS they come from the root of
+ * the container's mount namespace: the chroot shows.
+ */
+static void
+container_mntns(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct path_want		 w[2];
+	const char			*true_path;
+	const char			*scope_dir, *slice_dir;
+	char				 root[] = "/tmp/quark-test-ctr.XXXXXX";
+	char				 id[65], slice[64], cgroup[160];
+	char				 slice_path[PATH_MAX], scope[PATH_MAX];
+	char				 control[PATH_MAX];
+	char				 procs_path[PATH_MAX];
+	char				 cid[NAME_MAX], true_exe[PATH_MAX];
+	char				 sub_exe[PATH_MAX + 8];
+	pid_t				 child, pids[2];
+	int				 p[2], status, with_cgroup, mntns;
+	u64				 nonce;
+
+	mntns = (qa->flags & QQ_MNTNS_PATHS) != 0;
+	true_path = access("/usr/bin/true", X_OK) == 0 ?
+	    "/usr/bin/true" : "/bin/true";
+	/* EBPF reports the file that runs: true can be a link to a multicall */
+	if (realpath(true_path, true_exe) == NULL)
+		err(1, "realpath %s", true_path);
+	snprintf(sub_exe, sizeof(sub_exe), "/sub%s", true_exe);
+
+	/*
+	 * A slice of this run and a container ID as docker makes it, 64 hex
+	 * digits. Only the last component of the cgroup names the container.
+	 */
+	nonce = ns_clock();
+	snprintf(id, sizeof(id), "%08x%056llx", (u32)getpid(),
+	    (unsigned long long)nonce);
+	snprintf(slice, sizeof(slice), "/quark-test-%d-%llx.slice", getpid(),
+	    (unsigned long long)nonce);
+	snprintf(cgroup, sizeof(cgroup), "%s/docker-%s.scope", slice, id);
+	snprintf(slice_path, sizeof(slice_path), "/sys/fs/cgroup%s", slice);
+	snprintf(scope, sizeof(scope), "/sys/fs/cgroup%s", cgroup);
+	snprintf(control, sizeof(control),
+	    "/sys/fs/cgroup%s/cgroup.subtree_control", slice);
+	snprintf(procs_path, sizeof(procs_path),
+	    "/sys/fs/cgroup%s/cgroup.procs", cgroup);
+	snprintf(cid, sizeof(cid), "docker://%s", id);
+
+	qa->flags |= QQ_FILE;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	/* Probe first, so that an error leaves nothing behind */
+	with_cgroup = ctr_cgroup_usable(t);
+	if (mkdtemp(root) == NULL)
+		err(1, "mkdtemp");
+	slice_dir = scope_dir = NULL;
+	if (with_cgroup) {
+		if (mkdir(slice_path, 0755) == -1) {
+			warn("mkdir %s", slice_path);
+			ctr_cleanup(root, NULL, NULL);
+			exit(1);
+		}
+		slice_dir = slice_path;
+		if (sysfs_write(control, "+pids") == -1) {
+			warn("enable pids in %s", slice_path);
+			ctr_cleanup(root, NULL, slice_dir);
+			exit(1);
+		}
+		if (mkdir(scope, 0755) == -1) {
+			warn("mkdir %s", scope);
+			ctr_cleanup(root, NULL, slice_dir);
+			exit(1);
+		}
+		scope_dir = scope;
+	}
+	if (pipe(p) == -1 || (child = fork()) == -1) {
+		warn("pipe or fork");
+		ctr_cleanup(root, scope_dir, slice_dir);
+		exit(1);
+	}
+	if (child == 0) {
+		close(p[0]);
+		ctr_enter(root, with_cgroup ? procs_path : NULL);
+		/*
+		 * Exec through a link on the container's tmpfs: EBPF must
+		 * report the file that runs, also where true is no link.
+		 */
+		if (symlink(true_path, "/true-link") == -1)
+			err(1, "symlink /true-link");
+		pids[0] = ctr_spawn(NULL, "/ctr-file", "/true-link",
+		    "container-exec");
+		pids[1] = ctr_spawn("/sub", "/sub-file", true_path,
+		    "container-chroot-exec");
+		if (qwrite(p[1], pids, sizeof(pids)) == -1)
+			err(1, "write pids");
+		exit(0);
+	}
+	close(p[1]);
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	/* Clean up before any check, the events are queued already */
+	ctr_cleanup(root, scope_dir, slice_dir);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "container child didn't exit cleanly");
+	if (qread(p[0], pids, sizeof(pids)) != sizeof(pids))
+		errx(1, "can't read pids of the container processes");
+	close(p[0]);
+
+	bzero(w, sizeof(w));
+	w[0].pid = pids[0];
+	w[0].exe = true_exe;
+	w[0].cwd = "/";
+	w[0].file = "/ctr-file";
+	w[1].pid = pids[1];
+	w[1].exe = mntns ? sub_exe : true_exe;
+	w[1].cwd = mntns ? "/sub" : "/";
+	w[1].file = mntns ? "/sub/sub-file" : "/sub-file";
+	if (with_cgroup) {
+		w[0].cgroup = w[1].cgroup = cgroup;
+		w[0].cid = w[1].cid = cid;
+	}
+	drain_path_wants(&qq, w, nitems(w));
+
+	quark_queue_close(&qq);
+}
+
+/* Both path modes, whatever quark-test -R says */
+static int
+t_container_mntns(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue_attr	a;
+
+	a = *qa;
+	a.flags &= ~QQ_MNTNS_PATHS;
+	container_mntns(t, &a);
+	a = *qa;
+	a.flags |= QQ_MNTNS_PATHS;
+	container_mntns(t, &a);
+
+	return (0);
+}
+
+/*
+ * A chroot on the host, by a process that is already there when the queue
+ * opens. The processes scraped from /proc get paths from quark's root, the
+ * full host path, and with QQ_MNTNS_PATHS so do the events.
+ */
+static void
+chroot_paths(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_process	*qp;
+	struct path_want		 w;
+	const char			*true_path;
+	char				 dir[] = "/tmp/quark-test-chr.XXXXXX";
+	char				 real[PATH_MAX], snap_cwd[PATH_MAX];
+	char				 true_exe[PATH_MAX];
+	char				 exe[2 * PATH_MAX];
+	char				 file[PATH_MAX + 16];
+	char				 c;
+	pid_t				 child;
+	int				 ready[2], go[2], status, fd, mntns;
+	int				 opened;
+
+	mntns = (qa->flags & QQ_MNTNS_PATHS) != 0;
+	true_path = access("/usr/bin/true", X_OK) == 0 ?
+	    "/usr/bin/true" : "/bin/true";
+	/* EBPF reports the file that runs: true can be a link to a multicall */
+	if (realpath(true_path, true_exe) == NULL)
+		err(1, "realpath %s", true_path);
+	if (mkdtemp(dir) == NULL)
+		err(1, "mkdtemp");
+	if (realpath(dir, real) == NULL)
+		err(1, "realpath %s", dir);
+	snprintf(exe, sizeof(exe), "%s%s", real, true_exe);
+	snprintf(file, sizeof(file), "%s/chroot-file", real);
+	if (pipe(ready) == -1 || pipe(go) == -1 || (child = fork()) == -1) {
+		warn("pipe or fork");
+		ctr_cleanup(dir, NULL, NULL);
+		exit(1);
+	}
+	if (child == 0) {
+		close(ready[0]);
+		close(go[1]);
+		/* What goes into dir goes away with the namespace */
+		if (unshare(CLONE_NEWNS) == -1)
+			err(1, "unshare");
+		if (mount(NULL, "/", "", MS_REC | MS_PRIVATE, NULL) == -1)
+			err(1, "mount private");
+		if (mount("tmpfs", dir, "tmpfs", 0, "mode=0755") == -1)
+			err(1, "mount tmpfs %s", dir);
+		ctr_mirror(dir);
+		if (chroot(dir) == -1 || chdir("/") == -1)
+			err(1, "chroot %s", dir);
+		if (qwrite(ready[1], "r", 1) == -1)
+			err(1, "write ready");
+		if (qread(go[0], &c, 1) != 1)
+			errx(1, "read go");
+		fd = open("/chroot-file",
+		    O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
+		if (fd == -1)
+			err(1, "create /chroot-file");
+		close(fd);
+		execl(true_path, "true", "chroot-paths", (char *)NULL);
+		err(1, "execl %s", true_path);
+	}
+	close(ready[1]);
+	close(go[0]);
+
+	/*
+	 * Let the child go, or stop it on an error, then clean up before any
+	 * check: closing go makes it exit.
+	 */
+	snap_cwd[0] = 0;
+	opened = 0;
+	if (qread(ready[0], &c, 1) == 1) {
+		qa->flags |= QQ_FILE;
+		if (quark_queue_open(&qq, qa) != 0)
+			warn("quark_queue_open");
+		else {
+			opened = 1;
+			qp = quark_process_lookup(&qq, child);
+			if (qp != NULL && qp->cwd != NULL)
+				strlcpy(snap_cwd, qp->cwd, sizeof(snap_cwd));
+			if (qwrite(go[1], "g", 1) == -1)
+				warn("write go");
+		}
+	}
+	close(go[1]);
+	close(ready[0]);
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	ctr_cleanup(dir, NULL, NULL);
+	if (!opened)
+		errx(1, "chroot child isn't ready or the queue didn't open");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "chroot child didn't exit cleanly");
+	assert_str("snapshot cwd", snap_cwd, real);
+
+	bzero(&w, sizeof(w));
+	w.pid = child;
+	w.exe = mntns ? exe : true_exe;
+	/* With the flag, live paths match the snapshot */
+	w.cwd = mntns ? snap_cwd : "/";
+	w.file = mntns ? file : "/chroot-file";
+	drain_path_wants(&qq, &w, 1);
+
+	quark_queue_close(&qq);
+}
+
+/* Both path modes, whatever quark-test -R says */
+static int
+t_chroot_paths(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue_attr	a;
+
+	a = *qa;
+	a.flags &= ~QQ_MNTNS_PATHS;
+	chroot_paths(t, &a);
+	a = *qa;
+	a.flags |= QQ_MNTNS_PATHS;
+	chroot_paths(t, &a);
 
 	return (0);
 }
@@ -3672,6 +4485,85 @@ t_sock_conn(const struct test *t, struct quark_queue_attr *qa)
 	/* QUARK_EV_EXIT */
 	qev = drain_for_pid(&qq, child);
 	assert(qev->events == QUARK_EV_EXIT);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+static void
+sock_conn_disconnect(struct quark_queue *qq, int af, enum disconnect_how how)
+{
+	const struct quark_event	*qev;
+	struct quark_sockaddr		 local;
+	pid_t				 child;
+	u64				 sent;
+	u16				 port;
+
+	child = fork_sock_disconnect(af, how, &port);
+	if (how == DISCONNECT_ABORT || how == DISCONNECT_UNSPEC)
+		sent = strlen(PATTERN);
+	else
+		sent = 0;
+
+	/* QUARK_EV_FORK */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_FORK);
+
+	/* SOCK_CONN_ESTABLISHED */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_SOCK_CONN_ESTABLISHED);
+	assert(qev->socket != NULL);
+	assert(qev->socket->conn_origin == SOCK_CONN_CONNECT);
+	assert(qev->socket->local.af == af);
+	assert(qev->socket->remote.af == af);
+	assert(qev->socket->remote.port == port);
+	local = qev->socket->local;
+
+	/*
+	 * SOCK_CONN_CLOSED must carry the tuple of the connect, otherwise quark
+	 * makes up a socket for it and the one above is never closed.
+	 */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_SOCK_CONN_CLOSED);
+	assert(qev->socket != NULL);
+	assert(qev->socket->conn_origin == SOCK_CONN_CONNECT);
+	assert(qev->socket->close_time > 0);
+	assert(qev->socket->local.port == local.port);
+	assert(!memcmp(&qev->socket->local.u, &local.u, sizeof(local.u)));
+	assert(qev->socket->remote.port == port);
+	assert(qev->socket->bytes_received == 0);
+	assert(qev->socket->bytes_sent == sent);
+
+	/* QUARK_EV_EXIT, the close must not be reported twice */
+	qev = drain_for_pid(qq, child);
+	assert(qev->events == QUARK_EV_EXIT);
+}
+
+static int
+t_sock_conn_disconnect(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		qq;
+	const int			afs[] = { AF_INET, AF_INET6 };
+	const enum disconnect_how	hows[] = {
+		DISCONNECT_REFUSED, DISCONNECT_REFUSED_NONBLOCK,
+		DISCONNECT_ABORT, DISCONNECT_UNSPEC
+	};
+	size_t				i, j;
+
+	qa->flags |= QQ_SOCK_CONN;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	for (i = 0; i < nitems(afs); i++) {
+		if (afs[i] == AF_INET6 && !have_ipv6()) {
+			warnx("%s: no IPv6 support, skipping AF_INET6", t->name);
+			continue;
+		}
+		for (j = 0; j < nitems(hows); j++)
+			sock_conn_disconnect(&qq, afs[i], hows[j]);
+	}
 
 	quark_queue_close(&qq);
 
@@ -5951,6 +6843,130 @@ t_ecs_date(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * ECS puts the effective ids in process.{user,group} and the real and saved
+ * ones next to them, not inside process.user. The same goes for the parent
+ * and the leaders. The bare queue has no passwd or group entries, so the
+ * names are not checked. The ids are keywords in ECS, so strings.
+ */
+static int
+t_ecs_process_user(const struct test *t, struct quark_queue_attr *qa)
+{
+	const char		*keys[] = {
+		"user", "real_user", "saved_user",
+		"group", "real_group", "saved_group"
+	};
+	const char		*nested[] = {
+		"parent", "group_leader", "session_leader", "entry_leader"
+	};
+	struct quark_queue	 qq;
+	struct quark_process	*qps[1 + nitems(nested)];
+	struct quark_event	 event;
+	const char		*legacy[] = {
+		"group", "real_user", "real_group", "saved_user", "saved_group"
+	};
+	cJSON			*json, *proc, *id;
+	char			 want[16], *ecs = NULL;
+	size_t			 ecs_len = 0, i, j;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_ENTRY_LEADER;
+	/* qps[0] is the process, the others its parent and leaders */
+	for (i = 0; i < nitems(qps); i++) {
+		qps[i] = test_process_event(&qq, 100 + i, "/");
+		qps[i]->flags |= QUARK_F_PROC;
+		/* Distinct ids, i * 10 + the index in keys[] */
+		qps[i]->proc_euid = i * 10;
+		qps[i]->proc_uid = i * 10 + 1;
+		qps[i]->proc_suid = i * 10 + 2;
+		qps[i]->proc_egid = i * 10 + 3;
+		qps[i]->proc_gid = i * 10 + 4;
+		qps[i]->proc_sgid = i * 10 + 5;
+	}
+	qps[0]->proc_ppid = qps[1]->pid;
+	qps[0]->proc_pgid = qps[2]->pid;
+	qps[0]->proc_sid = qps[3]->pid;
+	qps[0]->proc_entry_leader = qps[4]->pid;
+
+	bzero(&event, sizeof(event));
+	event.process = qps[0];
+	assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+	json = cJSON_Parse(ecs);
+	assert(json != NULL);
+	for (i = 0; i < nitems(qps); i++) {
+		proc = cJSON_GetObjectItemCaseSensitive(json, "process");
+		if (i > 0)
+			proc = cJSON_GetObjectItemCaseSensitive(proc,
+			    nested[i - 1]);
+		for (j = 0; j < nitems(keys); j++) {
+			id = cJSON_GetObjectItemCaseSensitive(
+			    cJSON_GetObjectItemCaseSensitive(proc, keys[j]),
+			    "id");
+			snprintf(want, sizeof(want), "%zu", i * 10 + j);
+			if (!cJSON_IsString(id) || strcmp(id->valuestring, want))
+				errx(1, "%s %s.id is not \"%s\" in:\n%s",
+				    i > 0 ? nested[i - 1] : "process",
+				    keys[j], want, ecs);
+		}
+		/* user only has id and name, nothing nested */
+		for (j = 0; j < nitems(legacy); j++)
+			if (cJSON_GetObjectItemCaseSensitive(
+			    cJSON_GetObjectItemCaseSensitive(proc, "user"),
+			    legacy[j]) != NULL)
+				errx(1, "%s user.%s in:\n%s",
+				    i > 0 ? nested[i - 1] : "process",
+				    legacy[j], ecs);
+	}
+	cJSON_Delete(json);
+	free(ecs);
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * file.{uid,gid,inode} are keywords in ECS, so strings. The inode is 64 bits
+ * wide and must not be truncated.
+ */
+static int
+t_ecs_file_ids(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct quark_file	 file;
+	struct quark_event	 event = {
+		.events = QUARK_EV_FILE,
+		.file = &file
+	};
+	cJSON			*json, *f;
+	char			*ecs = NULL;
+	size_t			 ecs_len = 0, i;
+	const char		*keys[] = { "uid", "gid", "inode" };
+	const char		*want[] = { "1001", "1002", "18446744073709551615" };
+
+	quark_queue_init_bare(&qq);
+	bzero(&file, sizeof(file));
+	file.path = "/tmp/file";
+	file.op_mask = QUARK_FILE_OP_MODIFY;
+	file.uid = 1001;
+	file.gid = 1002;
+	file.inode = UINT64_MAX;
+	assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+	json = cJSON_Parse(ecs);
+	assert(json != NULL);
+	for (i = 0; i < nitems(keys); i++) {
+		f = cJSON_GetObjectItemCaseSensitive(
+		    cJSON_GetObjectItemCaseSensitive(json, "file"), keys[i]);
+		if (!cJSON_IsString(f) || strcmp(f->valuestring, want[i]))
+			errx(1, "file.%s is not \"%s\" in:\n%s",
+			    keys[i], want[i], ecs);
+	}
+	cJSON_Delete(json);
+	free(ecs);
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
 static int
 t_rule_path(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -7221,6 +8237,15 @@ t_map_freeze(const struct test *t, struct quark_queue_attr *qa)
 	assert(bpf_map_delete_elem(fd, &key64) == -EPERM);
 	close(fd);
 
+	quark_queue_close(&qq);
+
+	/* The init buffer comes with QQ_FILE, which not every kernel loads */
+	qa->flags |= QQ_FILE;
+	if (quark_queue_open(&qq, qa) != 0) {
+		warn("%s: no QQ_FILE, skipping the init buffer", __func__);
+		return (0);
+	}
+
 	/* init buffer: frozen and read-only for programs */
 	fd = find_map(&info, BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), 0, 1,
 	    "elastic_ebpf_events_init_buffer");
@@ -8359,6 +9384,7 @@ struct test all_tests[] = {
 	T(t_test_fs),
 	T_EBPF(t_probe),
 	T_EBPF(t_probe_all),
+	T_EBPF(t_probe_each),
 	T_EBPF(t_ringbuf_max),
 	T_KPROBE(t_probe),
 	T_NOVA(t_probe),
@@ -8386,6 +9412,8 @@ struct test all_tests[] = {
 	T_EBPF(t_memfd_exec),
 	T_EBPF(t_detached_mount_exec),
 	T_EBPF(t_chroot_escape_exec),
+	T_EBPF(t_container_mntns),
+	T_EBPF(t_chroot_paths),
 	T_EBPF(t_shmget),
 	T_EBPF(t_memfd_stale_state),
 	T_EBPF(t_mprotect),
@@ -8395,6 +9423,7 @@ struct test all_tests[] = {
 	T_EBPF(t_tty_load),
 	T_EBPF(t_tty),
 	T_EBPF(t_sock_conn),
+	T_EBPF(t_sock_conn_disconnect),
 	T_EBPF(t_bpf_state_map),
 	T_EBPF(t_dns),
 	T_EBPF(t_dns6),
@@ -8450,6 +9479,8 @@ struct test all_tests[] = {
 	T(t_hanson),
 	T(t_hanson_escape),
 	T(t_ecs_date),
+	T(t_ecs_process_user),
+	T(t_ecs_file_ids),
 	T_EBPF(t_rule_path),
 	T_EBPF(t_rule_exec_change),
 	T_EBPF(t_rule_path2),
@@ -8765,6 +9796,8 @@ run_tests(int argc, char *argv[])
 	quark_queue_default_attr(&bpf_attr);
 	bpf_attr.flags &= ~(QQ_EBPF | QQ_KPROBE | QQ_NOVA);
 	bpf_attr.flags |= QQ_EBPF | QQ_ENTRY_LEADER;
+	if (Rflag)
+		bpf_attr.flags |= QQ_MNTNS_PATHS;
 	bpf_attr.hold_time = 100;
 	bpf_attr.max_env = 32768;
 
@@ -8878,7 +9911,7 @@ main(int argc, char *argv[])
 	    !strcmp(argv[1], "help")))
 		display_man();
 
-	while ((ch = getopt(argc, argv, "1bhKklntvVx:")) != -1) {
+	while ((ch = getopt(argc, argv, "1bhKklnRtvVx:")) != -1) {
 		switch (ch) {
 		case '1':
 			noforkflag = 1;
@@ -8904,6 +9937,9 @@ main(int argc, char *argv[])
 			break;	/* NOTREACHED */
 		case 'n':
 			nflag = 1;
+			break;
+		case 'R':
+			Rflag = 1;
 			break;
 		case 't':
 			tflag = 1;
