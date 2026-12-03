@@ -756,10 +756,10 @@ timens_boottime(void)
 	long long	 sec, nsec;
 	u64		 off;
 
-	if (stat("/proc/self/ns/time", &st) == -1 ||
-	    stat("/proc/self/ns/time_for_children", &st_children) == -1)
-		return (0);
-	if (st.st_ino != st_children.st_ino) {
+	/* ns/time came in 5.8, two releases after time namespaces */
+	if (stat("/proc/self/ns/time", &st) == 0 &&
+	    stat("/proc/self/ns/time_for_children", &st_children) == 0 &&
+	    st.st_ino != st_children.st_ino) {
 		qwarnx("can't tell the time namespace offset, assuming none");
 		return (0);
 	}
@@ -767,7 +767,8 @@ timens_boottime(void)
 		return (0);
 	off = 0;
 	while (fscanf(f, "%31s %lld %lld", name, &sec, &nsec) == 3)
-		if (!strcmp(name, "boottime"))
+		/* 5.6 has the clock id, CLOCK_BOOTTIME, not its name */
+		if (!strcmp(name, "boottime") || !strcmp(name, "7"))
 			off = (u64)sec * NS_PER_S + (u64)nsec;
 	fclose(f);
 
