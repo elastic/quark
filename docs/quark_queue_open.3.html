@@ -199,9 +199,17 @@
     <p class="Pp">Must be at least <i class="Em">udp_agg_time</i>. A flow
         reaches quark up to an aggregation period after its last datagram, so
         the socket is reported closed <i class="Em">udp_idle_time</i> plus one
-        aggregation period after the last flow was delivered, which guarantees
-        that a datagram sent within the idle time is never reported after the
-        close. Defaults to thirty seconds.</p>
+        aggregation period after the last flow was delivered. This way a
+        datagram sent within the idle time is normally reported before the
+        close.</p>
+    <p class="Pp">The idle time is measured by the clock and does not depend on
+        flows being collected. If
+        <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>
+        is not called for longer than that, or the system was suspended, a
+        socket that was still active may be reported as closed and then as
+        established again by its next flow, with its totals split between the
+        two.</p>
+    <p class="Pp">Defaults to thirty seconds.</p>
   </dd>
   <dt id="udp_max_flows"><a class="permalink" href="#udp_max_flows"><i class="Em">udp_max_flows</i></a></dt>
   <dd>How many UDP flows the kernel holds per aggregation period, only
@@ -255,7 +263,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 2, 2026</td>
+    <td class="foot-date">December 3, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

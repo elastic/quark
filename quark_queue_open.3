@@ -217,9 +217,18 @@ Must be at least
 A flow reaches quark up to an aggregation period after its last datagram, so
 the socket is reported closed
 .Em udp_idle_time
-plus one aggregation period after the last flow was delivered, which
-guarantees that a datagram sent within the idle time is never reported after
-the close.
+plus one aggregation period after the last flow was delivered.
+This way a datagram sent within the idle time is normally reported before the
+close.
+.Pp
+The idle time is measured by the clock and does not depend on flows being
+collected.
+If
+.Xr quark_queue_get_event 3
+is not called for longer than that, or the system was suspended, a socket that
+was still active may be reported as closed and then as established again by
+its next flow, with its totals split between the two.
+.Pp
 Defaults to thirty seconds.
 .It Em udp_max_flows
 How many UDP flows the kernel holds per aggregation period, only meaningful

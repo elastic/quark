@@ -1042,8 +1042,6 @@ struct quark_queue {
 	u64				 udp_agg_time;		/* in ns */
 	u64				 udp_idle_time;		/* in ns */
 	int				 udp_max_flows;		/* per period */
-	u64				 udp_drained;		/* in ns, backend has drained all flows sent before this time */
-	u64				 udp_late;		/* in ns, flows timestamped up to this time may arrive late */
 	TAILQ_HEAD(udp_idle_queue, quark_socket) udp_idle;	/* UDP sockets, longest idle first */
 	size_t				 max_env;		/* max process environment in bytes */
 	struct quark_kube		*qkube;			/* NULL if disabled */

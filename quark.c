@@ -4795,7 +4795,6 @@ quark_queue_init_bare(struct quark_queue *qq)
 	qq->epollfd = -1;
 	qq->max_length = 1;
 	qq->queue_ops = &queue_ops_none;
-	qq->udp_drained = UINT64_MAX;	/* no backend, nothing to drain */
 }
 
 int
@@ -5490,15 +5489,6 @@ udp_idle_due(struct quark_queue *qq, u64 *overdue)
 	    UDP_FLOW_FLIP_GRACE;
 	if (now < due)
 		return (NULL);
-	/*
-	 * The due time above assumes that the backend drains flows on time.
-	 * This is not the case when the queue stays full, when the user
-	 * stopped calling us for a while or after a suspend. So we also wait
-	 * until the backend has drained everything that was sent within the
-	 * idle time of this socket.
-	 */
-	if (qq->udp_drained < qsk->idle_since + qq->udp_idle_time)
-		return (NULL);
 
 	/*
 	 * A flow for this socket may still be in the raw event tree,
@@ -5506,13 +5496,10 @@ udp_idle_due(struct quark_queue *qq, u64 *overdue)
 	 * as the tree holds anything stamped before the due time, don't
 	 * close: processing that flow after a close would report a socket
 	 * that never went quiet as closed and then re-established, with
-	 * its totals split across the two. Flows from a period that lasted
-	 * longer than it should have can be timestamped after the due time,
-	 * up to udp_late, so we check for these as well.
+	 * its totals split across the two.
 	 */
 	min = RB_MIN(raw_event_by_time, &qq->raw_event_by_time);
-	if (min != NULL &&
-	    (min->time <= due || min->time <= qq->udp_late))
+	if (min != NULL && min->time <= due)
 		return (NULL);
 	*overdue = now - due;
 

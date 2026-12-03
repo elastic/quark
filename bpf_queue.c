@@ -1887,7 +1887,6 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	qq->queue_ops = &queue_ops_bpf;
 	qq->stats.backend = QQ_EBPF;
 	bqq->udp_flow_period_start = now64();
-	qq->udp_drained = bqq->udp_flow_period_start;
 
 	btf__free(btf);
 
@@ -2119,9 +2118,11 @@ udp_flow_batch_fill(struct udp_flow_batch *b, struct bpf_map *m)
  *
  * Returns the number drained, sets *empty to 1 when the map has nothing left.
  *
- * An error we don't expect is retried on the next call like the others.
- * If the error persists and no progress is made, the drain never finishes,
- * no flip follows and flows stop being reported (should never happen).
+ * An error we don't expect ends the drain of this period as if the map was
+ * empty, so that the next flip can happen. The entries we could not drain
+ * stay in the map and are reported by a later drain, together with what the
+ * programs add to them in the meantime. If the error persists, flows stop
+ * being reported and we warn once per period (should never happen).
  */
 static int
 udp_flow_drain(struct quark_queue *qq, struct bpf_map *m, int space_left,
@@ -2146,6 +2147,8 @@ udp_flow_drain(struct quark_queue *qq, struct bpf_map *m, int space_left,
 			default:
 				qwarn("bpf_map_lookup_and_delete_batch "
 				    "udp_flows");
+				b->walking = false;
+				*empty = 1;
 				return (n);
 			}
 		}
@@ -2190,10 +2193,8 @@ udp_flow_poll(struct quark_queue *qq, int space_left)
 		inactive = (bqq->udp_flow_gen & 1) ?
 		    p->maps.udp_flows0 : p->maps.udp_flows1;
 		n = udp_flow_drain(qq, inactive, space_left, &empty);
-		if (empty) {
+		if (empty)
 			bqq->udp_flow_draining = false;
-			qq->udp_drained = bqq->udp_flow_period_start;
-		}
 
 		return (n);
 	}
@@ -2215,15 +2216,6 @@ udp_flow_poll(struct quark_queue *qq, int space_left)
 	}
 	bqq->udp_flow_gen = gen;
 	bqq->udp_flow_draining = true;
-	/*
-	 * This period lasted longer than it should have, because the queue
-	 * was full, the user stopped calling us for a while or the system
-	 * was suspended. Its flows can be timestamped as late as this flip
-	 * (plus the grace for programs that were still writing), so we
-	 * record that time for udp_idle_due().
-	 */
-	if (now - qq->udp_drained > qq->udp_agg_time + UDP_FLOW_FLIP_GRACE)
-		qq->udp_late = now + UDP_FLOW_FLIP_GRACE;
 
 	return (0);
 }
