@@ -67,9 +67,12 @@ need_bins curl awk ar tar gunzip sha256sum
 command -v zstd >/dev/null && HAVE_ZSTD=1 || HAVE_ZSTD=0
 
 # Give up on a stalled mirror: no connection in 30s, or under 1KiB/s for 60s.
-# Retry such transient failures a few times before failing the run.
+# Retry failures a few times before failing the run, connection resets
+# included: plain --retry gives up on those. Every fetch writes to a file
+# with -o, which curl truncates before a retry.
 CURL_OPTS=(--fail --silent --show-error --location --proto '=https' --tlsv1.2
-    --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3)
+    --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3
+    --retry-all-errors)
 
 # ---------- version → codename ---------------------------------------
 
