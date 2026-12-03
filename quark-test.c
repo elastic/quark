@@ -2028,8 +2028,8 @@ t_entity_id(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * The same from a time namespace, where /proc start times are shifted and the
- * ones in events are not.
+ * The same from a time namespace, where /proc start times are shifted from 5.11
+ * on and the ones in events are not.
  */
 static int
 t_entity_id_timens(const struct test *t, struct quark_queue_attr *qa)

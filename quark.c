@@ -806,8 +806,8 @@ timens_proc_shifted(s64 off)
  * The start time /proc shows has the boottime offset of the time namespace of
  * the reader, the one events carry has not. This is the offset we add to
  * events, zero outside a time namespace or if /proc lacks it, see
- * timens_proc_shifted(). timens_offsets is of the namespace
- * our children get, which is not ours after an unshare(2).
+ * timens_proc_shifted(). timens_offsets is of the namespace our children get,
+ * which is not ours after an unshare(2).
  */
 static u64
 timens_boottime(void)
@@ -818,10 +818,10 @@ timens_boottime(void)
 	long long	 sec, nsec;
 	u64		 off;
 
-	/* ns/time came in 5.8, two releases after time namespaces */
-	if (stat("/proc/self/ns/time", &st) == 0 &&
-	    stat("/proc/self/ns/time_for_children", &st_children) == 0 &&
-	    st.st_ino != st_children.st_ino) {
+	if (stat("/proc/self/ns/time", &st) == -1 ||
+	    stat("/proc/self/ns/time_for_children", &st_children) == -1)
+		return (0);
+	if (st.st_ino != st_children.st_ino) {
 		qwarnx("can't tell the time namespace offset, assuming none");
 		return (0);
 	}
@@ -829,8 +829,7 @@ timens_boottime(void)
 		return (0);
 	off = 0;
 	while (fscanf(f, "%31s %lld %lld", name, &sec, &nsec) == 3)
-		/* 5.6 has the clock id, CLOCK_BOOTTIME, not its name */
-		if (!strcmp(name, "boottime") || !strcmp(name, "7"))
+		if (!strcmp(name, "boottime"))
 			off = (u64)sec * NS_PER_S + (u64)nsec;
 	fclose(f);
 
