@@ -86,6 +86,13 @@ struct bpf_queue {
 	bool			 udp_flow_draining;
 
 	/*
+	 * Toggled on every populate. When a drain is pending and the queue
+	 * only has space for one event, it decides whether a flow or a ring
+	 * buffer event gets it, see bpf_queue_populate().
+	 */
+	bool			 udp_flow_turn;
+
+	/*
 	 * What udp_flow_drain() got out of the inactive map and the queue
 	 * had no room for yet. Allocated only with QQ_UDP_FLOW.
 	 */
@@ -1880,6 +1887,7 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	qq->queue_ops = &queue_ops_bpf;
 	qq->stats.backend = QQ_EBPF;
 	bqq->udp_flow_period_start = now64();
+	qq->udp_drained = bqq->udp_flow_period_start;
 
 	btf__free(btf);
 
@@ -1926,7 +1934,7 @@ static int
 bpf_queue_populate(struct quark_queue *qq)
 {
 	struct bpf_queue	*bqq = qq->queue_be;
-	int			 npop, space_left;
+	int			 npop, nflows, space_left;
 
 	space_left =
 	    qq->flags & QQ_BYPASS ? 1 :
@@ -1935,19 +1943,29 @@ bpf_queue_populate(struct quark_queue *qq)
 	if (space_left == 0)
 		return (0);
 
+	/*
+	 * A pending flow drain runs before the ring buffer and can use up to
+	 * half of the available space. If there is only space for one event,
+	 * flows and ring buffer events alternate. Otherwise, the maps would
+	 * never flip, flows would stop being reported and active sockets
+	 * would be reported as closed.
+	 */
+	nflows = 0;
+	if (qq->flags & QQ_UDP_FLOW) {
+		bqq->udp_flow_turn = !bqq->udp_flow_turn;
+		nflows = udp_flow_poll(qq,
+		    (space_left + bqq->udp_flow_turn) / 2);
+		if (nflows < 0)
+			nflows = 0;
+		if ((space_left -= nflows) == 0)
+			return (nflows);
+	}
+
 	npop = ring_buffer__consume_n(bqq->ringbuf, space_left);
 	if (npop < 0)
 		return (-1);
 
-	if (qq->flags & QQ_UDP_FLOW) {
-		int	ndrained;
-
-		ndrained = udp_flow_poll(qq, space_left - npop);
-		if (ndrained > 0)
-			npop += ndrained;
-	}
-
-	return (npop);
+	return (npop + nflows);
 }
 
 static void
@@ -2172,8 +2190,10 @@ udp_flow_poll(struct quark_queue *qq, int space_left)
 		inactive = (bqq->udp_flow_gen & 1) ?
 		    p->maps.udp_flows0 : p->maps.udp_flows1;
 		n = udp_flow_drain(qq, inactive, space_left, &empty);
-		if (empty)
+		if (empty) {
 			bqq->udp_flow_draining = false;
+			qq->udp_drained = bqq->udp_flow_period_start;
+		}
 
 		return (n);
 	}
@@ -2195,6 +2215,15 @@ udp_flow_poll(struct quark_queue *qq, int space_left)
 	}
 	bqq->udp_flow_gen = gen;
 	bqq->udp_flow_draining = true;
+	/*
+	 * This period lasted longer than it should have, because the queue
+	 * was full, the user stopped calling us for a while or the system
+	 * was suspended. Its flows can be timestamped as late as this flip
+	 * (plus the grace for programs that were still writing), so we
+	 * record that time for udp_idle_due().
+	 */
+	if (now - qq->udp_drained > qq->udp_agg_time + UDP_FLOW_FLIP_GRACE)
+		qq->udp_late = now + UDP_FLOW_FLIP_GRACE;
 
 	return (0);
 }

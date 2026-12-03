@@ -29,6 +29,14 @@ struct {
     __uint(map_flags, BPF_F_NO_PREALLOC);
 } sk_to_tgid SEC(".maps");
 
+/*
+ * Value stored in sk_to_tgid for a UDP socket that is owned by a trusted PID
+ * (not a valid PID). We can't check for a trusted OUD when the datagram is
+ * processed, as ingress runs in softirq where the current task is unrelated
+ * to the socket, so we mark the socket instead.
+ */
+#define SK_TGID_TRUSTED 0xffffffff
+
 struct dns_ctx {
     /*
      * which nest index we are, only meaningful on the first one,
@@ -755,6 +763,9 @@ static int skb_in_or_egress(struct __sk_buff *skb, int direction)
      */
     ctx->scratch64 = (u64)sk;
     tgid = bpf_map_lookup_elem(&sk_to_tgid, &ctx->scratch64);
+    /* Socket is owned by a trusted PID, don't report its flows or DNS */
+    if (tgid != NULL && *tgid == SK_TGID_TRUSTED)
+        goto ignore;
 
     /*
      * Flows are accounted even when we don't know the owner: a socket we
@@ -860,7 +871,7 @@ int skb_ingress(struct __sk_buff *skb)
 
 static int sk_maybe_save_tgid(struct bpf_sock *sk)
 {
-    u32 tgid, *old;
+    u32 tgid, have, owner, *old;
     struct dns_ctx *ctx;
 
     if (sk->protocol != IPPROTO_UDP)
@@ -882,11 +893,18 @@ static int sk_maybe_save_tgid(struct bpf_sock *sk)
      * a lock to swap in a new element, while a lookup is lockless.
      *
      * Checking for a trusted PID costs another lookup, so we only do so
-     * when there is something to write.
+     * when there is something to write. If the owner is a trusted PID we
+     * store SK_TGID_TRUSTED instead of its tgid, so that skb_in_or_egress()
+     * can skip the socket. Otherwise it would look like a socket with an
+     * unknown owner and its flows would be reported.
      */
     old = bpf_map_lookup_elem(&sk_to_tgid, &ctx->scratch64);
-    if ((old == NULL || *old != tgid) && !ebpf_events_is_trusted_pid())
-        bpf_map_update_elem(&sk_to_tgid, &ctx->scratch64, &tgid, BPF_ANY);
+    have = old != NULL ? *old : 0;
+    if (have != tgid) {
+        owner = ebpf_events_is_trusted_pid() ? SK_TGID_TRUSTED : tgid;
+        if (have != owner)
+            bpf_map_update_elem(&sk_to_tgid, &ctx->scratch64, &owner, BPF_ANY);
+    }
     put_dns_ctx();
 
     return (1);

@@ -5985,6 +5985,153 @@ t_udp_max_flows(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
+ * UDP sockets of a trusted PID must not produce flows, like the rest of its
+ * events. A socket is marked as trusted when a trusted PID creates or uses
+ * it. We create one socket while we are trusted and one after we are no
+ * longer trusted: only the second one should end up in the flow map.
+ */
+#define UDP_TRUSTED_PORT	27000
+
+static int
+t_udp_flow_trusted(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct bpf_probes		*p;
+	struct ebpf_udp_flow_key	 key, *prev;
+	struct sockaddr_in		 sin;
+	int				 fd[2], n[2], i;
+
+	if (in_valgrind) {
+		warnx("%s: skipping due to valgrind false positive: "
+		    "short memset before sys_bpf", __func__);
+		return (0);
+	}
+
+	assert_localhost();
+
+	qa->flags |= QQ_UDP_FLOW;
+	/* long periods so that nothing is drained during the test */
+	qa->udp_agg_time = 600000;
+	qa->udp_idle_time = 600000;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	p = quark_get_bpf_probes(&qq);
+	assert(p != NULL);
+
+	bzero(&sin, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	/* we are only trusted while the first socket is created and used */
+	assert(!quark_queue_trusted_pid_add(&qq, getpid()));
+	for (i = 0; i < 2; i++) {
+		if ((fd[i] = socket(AF_INET, SOCK_DGRAM, 0)) == -1)
+			err(1, "socket");
+		sin.sin_port = htons(UDP_TRUSTED_PORT + i);
+		if (sendto(fd[i], PATTERN, strlen(PATTERN), 0,
+		    (struct sockaddr *)&sin, sizeof(sin)) == -1)
+			err(1, "sendto");
+		assert(!quark_queue_trusted_pid_reset(&qq));
+	}
+
+	n[0] = n[1] = 0;
+	prev = NULL;
+	while (bpf_map__get_next_key(p->maps.udp_flows0, prev, &key,
+	    sizeof(key)) == 0) {
+		prev = &key;
+		for (i = 0; i < 2; i++)
+			if (key.rport == htons(UDP_TRUSTED_PORT + i))
+				n[i]++;
+	}
+	assert(n[0] == 0);
+	assert(n[1] == 1);
+
+	close(fd[0]);
+	close(fd[1]);
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * If the user stops calling quark_queue_get_event() for longer than the idle
+ * time, flows that were sent in the meantime must be delivered before any
+ * close. A socket that kept sending during that time must not be reported
+ * as closed and then established again, which would also split its totals
+ * between the two sockets.
+ */
+#define UDP_PAUSE_PORT	27010
+
+static int
+t_udp_idle_pause(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	struct sockaddr_in		 sin;
+	socklen_t			 sinlen;
+	u16				 bound_port;
+	int				 fd, i;
+
+	if (in_valgrind) {
+		warnx("%s: skipping due to valgrind false positive: "
+		    "short memset before sys_bpf", __func__);
+		return (0);
+	}
+
+	assert_localhost();
+
+	qa->flags |= QQ_UDP_FLOW;
+	qa->udp_agg_time = 200;
+	qa->udp_idle_time = 400;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	if ((fd = socket(AF_INET, SOCK_DGRAM, 0)) == -1)
+		err(1, "socket");
+	bzero(&sin, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (bind(fd, (struct sockaddr *)&sin, sizeof(sin)) == -1)
+		err(1, "bind");
+	sinlen = sizeof(sin);
+	if (getsockname(fd, (struct sockaddr *)&sin, &sinlen) == -1)
+		err(1, "getsockname");
+	bound_port = sin.sin_port;
+	sin.sin_port = htons(UDP_PAUSE_PORT);
+
+	/*
+	 * Wait for the first flow of the socket, then stop reading events
+	 * for one second while the socket keeps sending.
+	 */
+	for (i = 0; i < 11; i++) {
+		if (sendto(fd, PATTERN, strlen(PATTERN), 0,
+		    (struct sockaddr *)&sin, sizeof(sin)) == -1)
+			err(1, "sendto");
+		if (i > 0) {
+			msleep(100);
+			continue;
+		}
+		do
+			qev = drain_for_pid(&qq, getpid());
+		while (qev->socket == NULL ||
+		    qev->socket->local.port != bound_port);
+		assert(qev->events ==
+		    (QUARK_EV_SOCK_CONN_ESTABLISHED | QUARK_EV_SOCK_FLOW));
+	}
+
+	/* the next event must be the flow for that second and not a close */
+	do
+		qev = drain_for_pid(&qq, getpid());
+	while (qev->socket == NULL || qev->socket->local.port != bound_port);
+	assert(qev->events == QUARK_EV_SOCK_FLOW);
+	assert(qev->socket->packets_sent == 11);
+
+	close(fd);
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
  * A drain the kernel refuses. Freezing the flow maps makes the batch call
  * fail with EPERM before the map is looked at, and such a failure writes
  * nothing back, not even the count. The queue must then report no flows,
@@ -6038,7 +6185,7 @@ t_udp_flow_drain_refused(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * One aggregation period of a UDP flow as the drain would hand it over,
- * on the loopback with the ports, cookie and pid given. Nothing is held
+ * on the loopback with the ports, cookie and PID given. Nothing is held
  * when the time is ancient, so the raw event pops on the next get_event.
  */
 static void
@@ -6281,9 +6428,9 @@ t_udp_reuseport(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * A flow has no pid when none of its datagrams came from a known socket.
- * A socket takes the first pid it sees as its origin and keeps it, and a
- * flow without a pid never replaces the last known user.
+ * A flow has no PID when none of its datagrams came from a known socket.
+ * A socket takes the first PID it sees as its origin and keeps it, and a
+ * flow without a PID never replaces the last known user.
  */
 static int
 t_udp_pid(const struct test *t, struct quark_queue_attr *qa)
@@ -9671,6 +9818,8 @@ struct test all_tests[] = {
 	T_EBPF(t_udp_flow_drain),
 	T_EBPF(t_udp_max_flows),
 	T_EBPF(t_udp_flow_drain_refused),
+	T_EBPF(t_udp_flow_trusted),
+	T_EBPF(t_udp_idle_pause),
 	T(t_udp_idle_close),
 	T(t_udp_reuseport),
 	T(t_udp_pid),

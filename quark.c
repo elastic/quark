@@ -4795,6 +4795,7 @@ quark_queue_init_bare(struct quark_queue *qq)
 	qq->epollfd = -1;
 	qq->max_length = 1;
 	qq->queue_ops = &queue_ops_none;
+	qq->udp_drained = UINT64_MAX;	/* no backend, nothing to drain */
 }
 
 int
@@ -5459,16 +5460,8 @@ raw_event_sock(struct quark_queue *qq, struct raw_event *raw)
 }
 
 /*
- * The UDP socket that went longest without a flow, if it went long enough
- * to be closed, and by how much it overshot. The list is ordered by last
- * activity, longest idle at the head, so only the head can be due.
- *
- * idle_since is stamped when a flow is processed, not when its datagrams
- * were sent, and a flow reaches us up to udp_agg_time plus
- * UDP_FLOW_FLIP_GRACE after its last datagram. A datagram sent just inside
- * udp_idle_time can therefore still be in the kernel when the idle time is
- * up, so expiry waits that much longer; otherwise the socket would be
- * closed and re-established around a flow that was already on its way.
+ * Return the UDP socket that went longest without a flow, if it went
+ * long enough to be closed, and by how much it overshot.
  */
 static struct quark_socket *
 udp_idle_due(struct quark_queue *qq, u64 *overdue)
@@ -5477,12 +5470,34 @@ udp_idle_due(struct quark_queue *qq, u64 *overdue)
 	struct raw_event	*min;
 	u64			 now, due;
 
+	/*
+	 * The list is ordered by last
+	 * activity, longest idle at the head, so only the head can be due.
+	 */
 	if ((qsk = TAILQ_FIRST(&qq->udp_idle)) == NULL)
 		return (NULL);
 	now = now64();
+
+	/*
+	 * idle_since is stamped when a flow is processed, not when its datagrams
+	 * were sent, and a flow reaches us up to udp_agg_time plus
+	 * UDP_FLOW_FLIP_GRACE after its last datagram. A datagram sent just inside
+	 * udp_idle_time can therefore still be in the kernel when the idle time is
+	 * up, so expiry waits that much longer; otherwise the socket would be
+	 * closed and re-established around a flow that was already on its way.
+	 */
 	due = qsk->idle_since + qq->udp_idle_time + qq->udp_agg_time +
 	    UDP_FLOW_FLIP_GRACE;
 	if (now < due)
+		return (NULL);
+	/*
+	 * The due time above assumes that the backend drains flows on time.
+	 * This is not the case when the queue stays full, when the user
+	 * stopped calling us for a while or after a suspend. So we also wait
+	 * until the backend has drained everything that was sent within the
+	 * idle time of this socket.
+	 */
+	if (qq->udp_drained < qsk->idle_since + qq->udp_idle_time)
 		return (NULL);
 
 	/*
@@ -5491,10 +5506,13 @@ udp_idle_due(struct quark_queue *qq, u64 *overdue)
 	 * as the tree holds anything stamped before the due time, don't
 	 * close: processing that flow after a close would report a socket
 	 * that never went quiet as closed and then re-established, with
-	 * its totals split across the two.
+	 * its totals split across the two. Flows from a period that lasted
+	 * longer than it should have can be timestamped after the due time,
+	 * up to udp_late, so we check for these as well.
 	 */
 	min = RB_MIN(raw_event_by_time, &qq->raw_event_by_time);
-	if (min != NULL && min->time <= due)
+	if (min != NULL &&
+	    (min->time <= due || min->time <= qq->udp_late))
 		return (NULL);
 	*overdue = now - due;
 
