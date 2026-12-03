@@ -361,5 +361,5 @@ Changes from 0.11 to 0.12
     leader in proc_time_boot, as the EBPF backend does, and in
     nanoseconds on kernels before 3.17, where it used to be seconds.
   o In a time namespace, proc_time_boot of a process seen by an event
-    now has the boottime offset of the namespace, as it has when read
-    from /proc.
+    now has the boottime offset of the namespace when /proc has it, as
+    from 5.11 on, so that both agree.

@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 
 #include <netpacket/packet.h>
 
@@ -68,6 +69,7 @@ static void	process_cache_delete(struct quark_queue *, struct quark_process *);
 static void	socket_cache_delete(struct quark_queue *, struct quark_socket *);
 static int	pod_delete(struct quark_queue *, struct quark_pod *);
 static void	container_delete(struct quark_queue *, struct quark_container *);
+static int	sproc_stat(struct quark_process *, int);
 
 /* For debugging */
 int	quark_verbose;
@@ -742,9 +744,69 @@ entity_key_init(struct quark_queue *qq)
 }
 
 /*
+ * /proc/PID/stat start times only have the time namespace offset since 5.11,
+ * and distributions may or may not have backported it. Tell by looking at a
+ * child we start between two reads of CLOCK_BOOTTIME, which has the offset:
+ * the start time /proc shows is either near them or off by the offset. The
+ * child only exits, vfork(2) keeps it cheap and safe from a threaded caller.
+ * It is read as a zombie, before it is reaped.
+ */
+static int
+timens_proc_shifted(s64 off)
+{
+	struct quark_process	qp;
+	struct timespec		ts;
+	char			path[64];
+	s64			before, after, start, near, far;
+	pid_t			pid;
+	int			dfd, r;
+
+	if (clock_gettime(CLOCK_BOOTTIME, &ts) == -1)
+		return (1);
+	before = (s64)TS_TO_NS(ts);
+	if ((pid = vfork()) == -1) {
+		qwarn("vfork");
+		return (1);
+	}
+	if (pid == 0)
+		_exit(0);
+	if (clock_gettime(CLOCK_BOOTTIME, &ts) == -1)
+		after = before;
+	else
+		after = (s64)TS_TO_NS(ts);
+
+	bzero(&qp, sizeof(qp));
+	snprintf(path, sizeof(path), "/proc/%d", pid);
+	r = -1;
+	if ((dfd = open(path, O_PATH | O_DIRECTORY)) != -1) {
+		r = sproc_stat(&qp, dfd);
+		close(dfd);
+	}
+	while (waitpid(pid, NULL, 0) == -1 && errno == EINTR)
+		;
+	if (r == -1) {
+		/* Reaped behind our back, as with SIGCHLD ignored */
+		qwarnx("can't tell if /proc has the time namespace offset,"
+		    " assuming it has");
+		return (1);
+	}
+
+	/* Distance to the reads if shifted, and if not */
+	start = (s64)qp.proc_time_boot;
+	near = start < before ? before - start :
+	    start > after ? start - after : 0;
+	start += off;
+	far = start < before ? before - start :
+	    start > after ? start - after : 0;
+
+	return (near <= far);
+}
+
+/*
  * The start time /proc shows has the boottime offset of the time namespace of
  * the reader, the one events carry has not. This is the offset we add to
- * events, zero outside a time namespace. timens_offsets is of the namespace
+ * events, zero outside a time namespace or if /proc lacks it, see
+ * timens_proc_shifted(). timens_offsets is of the namespace
  * our children get, which is not ours after an unshare(2).
  */
 static u64
@@ -771,6 +833,9 @@ timens_boottime(void)
 		if (!strcmp(name, "boottime") || !strcmp(name, "7"))
 			off = (u64)sec * NS_PER_S + (u64)nsec;
 	fclose(f);
+
+	if (off != 0 && !timens_proc_shifted((s64)off))
+		off = 0;
 
 	return (off);
 }
