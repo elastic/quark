@@ -123,6 +123,13 @@
           <a class="permalink" href="#security_file_mprotect"><code class="Fn" id="security_file_mprotect">security_file_mprotect</code></a>()
           check and does not imply that the protection change was
         committed.</dd>
+      <dt id="QQ_MNTNS_PATHS"><a class="permalink" href="#QQ_MNTNS_PATHS"><code class="Dv">QQ_MNTNS_PATHS</code></a></dt>
+      <dd>Build paths from the root of the mount namespace of the process, not
+          from its root directory. The open of an existing POSIX shared memory
+          object is recognized by a path under <span class="Pa">/dev/shm</span>,
+          so with this flag it is not reported for a process in a
+          <a class="Xr" href="https://linux.die.net/man/2/chroot">chroot(2)</a>. EBPF backend
+        only.</dd>
       <dt id="QQ_UDP_FLOW"><a class="permalink" href="#QQ_UDP_FLOW"><code class="Dv">QQ_UDP_FLOW</code></a></dt>
       <dd>Enable EBPF-only UDP flow events. Every UDP datagram is accounted in
           the kernel to a flow, one socket talking to one peer, and flows are
