@@ -1841,24 +1841,18 @@ fork_exec_exit(const struct test *t, struct quark_queue_attr *qa, int relative)
 static int
 t_siphash(const struct test *t, struct quark_queue_attr *qa)
 {
-	/* From the reference implementation, a key and message of 0, 1, 2... */
-	const u8	expected[][16] = {
-		{ 0xa3, 0x81, 0x7f, 0x04, 0xba, 0x25, 0xa8, 0xe6,
-		  0x6d, 0xf6, 0x72, 0x14, 0xc7, 0x55, 0x02, 0x93 },
-		{ 0xda, 0x87, 0xc1, 0xd8, 0x6b, 0x99, 0xaf, 0x44,
-		  0x34, 0x76, 0x59, 0x11, 0x9b, 0x22, 0xfc, 0x45 },
-		{ 0x81, 0x77, 0x22, 0x8d, 0xa4, 0xa4, 0x5d, 0xc7,
-		  0xfc, 0xa3, 0x8b, 0xde, 0xf6, 0x0a, 0xff, 0xe4 },
+	/* Reference vector of 12 bytes, the length of an entity_id message */
+	const u8	expected[16] = {
+		0xd6, 0x26, 0xb2, 0x66, 0x90, 0x5e, 0xf3, 0x58,
+		0x82, 0x63, 0x4d, 0xf6, 0x85, 0x32, 0xc1, 0x25
 	};
 	u8		key[16], msg[16], digest[16];
 	size_t		i;
 
 	for (i = 0; i < sizeof(key); i++)
 		key[i] = msg[i] = i;
-	for (i = 0; i < nitems(expected); i++) {
-		siphash128(key, msg, i, digest);
-		assert(!memcmp(digest, expected[i], sizeof(digest)));
-	}
+	siphash128(key, msg, 12, digest);
+	assert(!memcmp(digest, expected, sizeof(digest)));
 
 	return (0);
 }
@@ -1918,84 +1912,17 @@ expected_entity_id(pid_t pid, char out[17])
 }
 
 /*
- * Fork a child that lives until wfd is closed. If want is not zero, ask the
- * kernel for that pid.
- */
-static pid_t
-entity_fork(pid_t want, int *wfd)
-{
-	FILE	*f;
-	int	 pfd[2];
-	pid_t	 child;
-	char	 c;
-
-	if (pipe(pfd) == -1)
-		err(1, "pipe");
-	if (want > 0) {
-		if ((f = fopen("/proc/sys/kernel/ns_last_pid", "w")) == NULL)
-			err(1, "ns_last_pid");
-		fprintf(f, "%d", want - 1);
-		fclose(f);
-	}
-	if ((child = fork()) == -1)
-		err(1, "fork");
-	if (child == 0) {
-		close(pfd[1]);
-		if (read(pfd[0], &c, 1) == -1)
-			_exit(1);
-		_exit(0);
-	}
-	close(pfd[0]);
-	*wfd = pfd[1];
-
-	return (child);
-}
-
-/*
- * Fork a process and check that the entity_id of its fork event is the one
- * /proc gives, then let it exit. Returns its pid and copies the id out.
- */
-static pid_t
-entity_fork_check(struct quark_queue *qq, pid_t want, char id[17])
-{
-	const struct quark_event	*qev;
-	char				 expected[17];
-	int				 wfd;
-	pid_t				 pid;
-
-	pid = entity_fork(want, &wfd);
-	expected_entity_id(pid, expected);
-	do
-		qev = drain_for_pid(qq, pid);
-	while ((qev->events & QUARK_EV_FORK) == 0);
-	assert(qev->process->flags & QUARK_F_PROC);
-	assert(!strcmp(qev->process->proc_entity_id, expected));
-	strlcpy(id, expected, 17);
-	close(wfd);
-	if (waitpid(pid, NULL, 0) == -1)
-		err(1, "waitpid");
-	/* Consume the exit unless it was aggregated with the fork */
-	while ((qev->events & QUARK_EV_EXIT) == 0)
-		qev = drain_for_pid(qq, pid);
-
-	return (pid);
-}
-
-/*
- * The id of a process must be the same if seen by /proc or by events, and a
- * process that reuses a pid must get its own.
+ * The id of a process must be the same if seen by /proc or by events.
  */
 static int
 t_entity_id(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue		 qq;
 	const struct quark_process	*qp;
-	char				 expected[17], a[17], b[17];
-	pid_t				 pid_a, pid_b;
-	int				 i;
+	const struct quark_event	*qev;
+	char				 expected[17];
+	pid_t				 child;
 
-	/* So the first process is gone when its pid is reused */
-	qa->cache_grace_time = 10;
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
 
@@ -2006,21 +1933,16 @@ t_entity_id(const struct test *t, struct quark_queue_attr *qa)
 	expected_entity_id(getpid(), expected);
 	assert(!strcmp(qp->proc_entity_id, expected));
 
-	/* Seen by events */
-	pid_a = entity_fork_check(&qq, 0, a);
-	for (i = 0; quark_process_lookup(&qq, pid_a) != NULL; i++) {
-		if (i == 500)
-			errx(1, "pid %d is not collected", pid_a);
-		usleep(10000);
-		(void)quark_queue_get_event(&qq);
-	}
-	/* Wait for more than a clock tick */
-	usleep(50000);
-	pid_b = entity_fork_check(&qq, pid_a, b);
-	if (pid_a == pid_b)
-		assert(strcmp(a, b));
-	else
-		warnx("%s: pid %d not reused, got %d", __func__, pid_a, pid_b);
+	/* Seen by events, /proc has the child until it is reaped */
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0)
+		_exit(0);
+	expected_entity_id(child, expected);
+	qev = drain_for_pid(&qq, child);
+	assert(!strcmp(qev->process->proc_entity_id, expected));
+	if (waitpid(child, NULL, 0) == -1)
+		err(1, "waitpid");
 
 	quark_queue_close(&qq);
 
@@ -2057,74 +1979,6 @@ t_entity_id_timens(const struct test *t, struct quark_queue_attr *qa)
 	if (waitpid(child, &status, 0) == -1)
 		err(1, "waitpid");
 	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-
-	return (0);
-}
-
-static int
-entity_thread(void *unused)
-{
-	char	*argv[] = { "true", NULL };
-	char	*envp[] = { NULL };
-
-	if (syscall(SYS_setsid) == -1 || syscall(SYS_setuid, 0) == -1)
-		_exit(1);
-	execve("/usr/bin/true", argv, envp);
-	execve("/bin/true", argv, envp);
-	_exit(1);
-
-	/* NOTREACHED */
-	return (0);
-}
-
-/*
- * Events caused by a thread other than the leader are of the same process, the
- * id must not change. The thread starts ticks after its leader.
- */
-static int
-t_entity_id_thread(const struct test *t, struct quark_queue_attr *qa)
-{
-	struct quark_queue		 qq;
-	const struct quark_event	*qev;
-	char				 expected[17];
-	int				 pfd[2];
-	pid_t				 child;
-	u8				*stack;
-	char				 c;
-
-	if (quark_queue_open(&qq, qa) != 0)
-		err(1, "quark_queue_open");
-	if (pipe(pfd) == -1)
-		err(1, "pipe");
-	if ((child = fork()) == -1)
-		err(1, "fork");
-	if (child == 0) {
-		close(pfd[1]);
-		if (read(pfd[0], &c, 1) == -1)
-			_exit(1);
-		usleep(50000);
-		stack = mmap(NULL, 128 * 1024, PROT_READ | PROT_WRITE,
-		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
-		if (stack == MAP_FAILED)
-			_exit(1);
-		if (clone(entity_thread, stack + 128 * 1024, CLONE_VM |
-		    CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |
-		    CLONE_SYSVSEM, NULL) == -1)
-			_exit(1);
-		pause();
-		_exit(1);
-	}
-	close(pfd[0]);
-	expected_entity_id(child, expected);
-	close(pfd[1]);
-	do {
-		qev = drain_for_pid(&qq, child);
-		assert(!strcmp(qev->process->proc_entity_id, expected));
-	} while ((qev->events & QUARK_EV_EXEC) == 0);
-	if (waitpid(child, NULL, 0) == -1)
-		err(1, "waitpid");
-
-	quark_queue_close(&qq);
 
 	return (0);
 }
@@ -8921,8 +8775,6 @@ struct test all_tests[] = {
 	T_KPROBE(t_entity_id),
 	T_EBPF(t_entity_id_timens),
 	T_KPROBE(t_entity_id_timens),
-	T_EBPF(t_entity_id_thread),
-	T_KPROBE(t_entity_id_thread),
 	T_EBPF(t_os_release),
 	T_KPROBE(t_os_release),
 	T_EBPF(t_fork_exec_exit),

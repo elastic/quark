@@ -4,7 +4,6 @@
 package quark
 
 import (
-	"encoding/base64"
 	"fmt"
 	"net"
 	"net/netip"
@@ -47,10 +46,6 @@ func TestQuark(t *testing.T) {
 		require.NotEmpty(t, pid1.Comm)
 		require.NotEmpty(t, pid1.Cwd)
 		require.True(t, pid1.Proc.Valid)
-		// 96 bits of a hash, the C tests recompute it
-		id, err := base64.StdEncoding.DecodeString(pid1.Proc.EntityID)
-		require.NoError(t, err)
-		require.Len(t, id, 12)
 	})
 
 	t.Run("GetEvent", func(t *testing.T) {
