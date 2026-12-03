@@ -19,9 +19,9 @@ fi
 download initramfs.gz .
 
 echo updating packages...
-sudo apt-get -qq update -y
+sudo apt-get -o Acquire::Retries=5 -qq update -y
 echo installing packages...
-sudo apt-get -qq install -y --no-install-recommends	\
+sudo apt-get -o Acquire::Retries=5 -qq install -y --no-install-recommends	\
      cpio						\
      cpu-checker					\
      lynx 						\
@@ -34,9 +34,10 @@ sudo apt-get -qq install -y --no-install-recommends	\
 # Make sure we can run things on KVM
 sudo kvm-ok
 
-# Extra kernel parameters for krun.sh, set by the pipeline step, as in
-# ipv6.disable=1. sudo resets the environment, so pass it explicitly.
-KRUN=(sudo env "KRUN_APPEND=${KRUN_APPEND:-}")
+# Extra kernel parameters and guest memory for krun.sh, set by the
+# pipeline step, as in ipv6.disable=1 or 1G. sudo resets the
+# environment, so pass them explicitly.
+KRUN=(sudo env "KRUN_APPEND=${KRUN_APPEND:-}" "KRUN_MEM=${KRUN_MEM:-}")
 
 case "$DISTRO" in
 fedora)		"${KRUN[@]}" ./krun-fedora.sh initramfs.gz "$DISTROVER" quark-test $@;;

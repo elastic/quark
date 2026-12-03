@@ -104,6 +104,7 @@ type Proc struct {
 	IpcInonum       uint32
 	MntInonum       uint32
 	NetInonum       uint32
+	EntityID        string
 	Valid           bool
 }
 
@@ -215,7 +216,10 @@ type Mprotect struct {
 	DevMajor      uint32
 	DevMinor      uint32
 	FileBacked    bool
-	Path          string // mount-ns relative; empty for anonymous mappings
+	// Path of the backing file, usually from the root directory of the
+	// process, or of its mount namespace with QQ_MNTNS_PATHS, see
+	// quark_queue_open(3). Empty for anonymous mappings.
+	Path string
 }
 
 type ModuleLoad struct {
@@ -298,6 +302,7 @@ const (
 	QQ_PTRACE        = int(C.QQ_PTRACE)
 	QQ_MODULE_LOAD   = int(C.QQ_MODULE_LOAD)
 	QQ_MPROTECT      = int(C.QQ_MPROTECT)
+	QQ_MNTNS_PATHS   = int(C.QQ_MNTNS_PATHS)
 
 	// QueueAttr.FileEvents
 	QQ_FE_WRITE    = int(C.QQ_FE_WRITE)
@@ -848,6 +853,7 @@ func processFromC(cProcess *C.struct_quark_process) Process {
 			IpcInonum:       uint32(cProcess.proc_ipc_inonum),
 			MntInonum:       uint32(cProcess.proc_mnt_inonum),
 			NetInonum:       uint32(cProcess.proc_net_inonum),
+			EntityID:        C.GoString(&cProcess.proc_entity_id[0]),
 			Valid:           true,
 		}
 	}
