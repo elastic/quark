@@ -5985,21 +5985,27 @@ t_udp_max_flows(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * UDP sockets of a trusted PID must not produce flows, like the rest of its
- * events. A socket is marked as trusted when a trusted PID creates or uses
- * it. We create one socket while we are trusted and one after we are no
- * longer trusted: only the second one should end up in the flow map.
+ * A trusted PID must not produce flows, like the rest of its events. Trust
+ * is checked for every datagram against the owner of the socket, so it
+ * follows the trusted list at any time and not only when the socket is
+ * created. We create and connect a socket while we are trusted and only use
+ * send() on it, which no address hook sees: a datagram must be accounted
+ * when we are not trusted and only then.
  */
 #define UDP_TRUSTED_PORT	27000
 
 static int
 t_udp_flow_trusted(const struct test *t, struct quark_queue_attr *qa)
 {
+	static const int		 trusted[] = { 1, 0, 1 };
 	struct quark_queue		 qq;
 	struct bpf_probes		*p;
 	struct ebpf_udp_flow_key	 key, *prev;
+	struct ebpf_udp_flow_val	 val;
 	struct sockaddr_in		 sin;
-	int				 fd[2], n[2], i;
+	u64				 packets, want;
+	size_t				 i;
+	int				 listen_fd, fd;
 
 	if (in_valgrind) {
 		warnx("%s: skipping due to valgrind false positive: "
@@ -6018,35 +6024,43 @@ t_udp_flow_trusted(const struct test *t, struct quark_queue_attr *qa)
 	p = quark_get_bpf_probes(&qq);
 	assert(p != NULL);
 
+	assert(!quark_queue_trusted_pid_add(&qq, getpid()));
 	bzero(&sin, sizeof(sin));
 	sin.sin_family = AF_INET;
 	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	/* we are only trusted while the first socket is created and used */
-	assert(!quark_queue_trusted_pid_add(&qq, getpid()));
-	for (i = 0; i < 2; i++) {
-		if ((fd[i] = socket(AF_INET, SOCK_DGRAM, 0)) == -1)
-			err(1, "socket");
-		sin.sin_port = htons(UDP_TRUSTED_PORT + i);
-		if (sendto(fd[i], PATTERN, strlen(PATTERN), 0,
-		    (struct sockaddr *)&sin, sizeof(sin)) == -1)
-			err(1, "sendto");
-		assert(!quark_queue_trusted_pid_reset(&qq));
+	sin.sin_port = htons(UDP_TRUSTED_PORT);
+	if ((listen_fd = socket(AF_INET, SOCK_DGRAM, 0)) == -1 ||
+	    bind(listen_fd, (struct sockaddr *)&sin, sizeof(sin)) == -1)
+		err(1, "listen socket");
+	if ((fd = socket(AF_INET, SOCK_DGRAM, 0)) == -1 ||
+	    connect(fd, (struct sockaddr *)&sin, sizeof(sin)) == -1)
+		err(1, "connected socket");
+
+	for (i = 0, want = 0; i < nitems(trusted); i++) {
+		if (trusted[i])
+			assert(!quark_queue_trusted_pid_add(&qq, getpid()));
+		else
+			assert(!quark_queue_trusted_pid_reset(&qq));
+		if (send(fd, PATTERN, strlen(PATTERN), 0) == -1)
+			err(1, "send");
+		want += !trusted[i];
+
+		/* what the sender has in the flow map */
+		packets = 0;
+		prev = NULL;
+		while (bpf_map__get_next_key(p->maps.udp_flows0, prev, &key,
+		    sizeof(key)) == 0) {
+			prev = &key;
+			if (key.rport == htons(UDP_TRUSTED_PORT) &&
+			    bpf_map__lookup_elem(p->maps.udp_flows0, &key,
+			    sizeof(key), &val, sizeof(val), 0) == 0)
+				packets += val.packets_sent;
+		}
+		assert(packets == want);
 	}
 
-	n[0] = n[1] = 0;
-	prev = NULL;
-	while (bpf_map__get_next_key(p->maps.udp_flows0, prev, &key,
-	    sizeof(key)) == 0) {
-		prev = &key;
-		for (i = 0; i < 2; i++)
-			if (key.rport == htons(UDP_TRUSTED_PORT + i))
-				n[i]++;
-	}
-	assert(n[0] == 0);
-	assert(n[1] == 1);
-
-	close(fd[0]);
-	close(fd[1]);
+	close(fd);
+	close(listen_fd);
 	quark_queue_close(&qq);
 
 	return (0);

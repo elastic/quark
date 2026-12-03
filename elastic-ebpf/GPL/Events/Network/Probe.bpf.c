@@ -29,14 +29,6 @@ struct {
     __uint(map_flags, BPF_F_NO_PREALLOC);
 } sk_to_tgid SEC(".maps");
 
-/*
- * Value stored in sk_to_tgid for a UDP socket that is owned by a trusted PID
- * (not a valid PID). We can't check for a trusted OUD when the datagram is
- * processed, as ingress runs in softirq where the current task is unrelated
- * to the socket, so we mark the socket instead.
- */
-#define SK_TGID_TRUSTED 0xffffffff
-
 struct dns_ctx {
     /*
      * which nest index we are, only meaningful on the first one,
@@ -727,7 +719,7 @@ static int skb_in_or_egress(struct __sk_buff *skb, int direction)
     struct udp_hdrs h;
     struct bpf_sock *sk;
     struct dns_ctx *ctx;
-    u32 *tgid, cap_len;
+    u32 *tgid, owner, cap_len;
     int is_dns;
     struct ebpf_dns_event *event;
 
@@ -763,9 +755,17 @@ static int skb_in_or_egress(struct __sk_buff *skb, int direction)
      */
     ctx->scratch64 = (u64)sk;
     tgid = bpf_map_lookup_elem(&sk_to_tgid, &ctx->scratch64);
-    /* Socket is owned by a trusted PID, don't report its flows or DNS */
-    if (tgid != NULL && *tgid == SK_TGID_TRUSTED)
-        goto ignore;
+    /*
+     * If the owner of the socket is a trusted PID we don't report its flows
+     * or DNS. We check the owner that we recorded and not the current task,
+     * as ingress runs in softirq where the current task is unrelated to the
+     * socket.
+     */
+    if (tgid != NULL) {
+        owner = *tgid;
+        if (bpf_map_lookup_elem(&elastic_ebpf_events_trusted_pids, &owner))
+            goto ignore;
+    }
 
     /*
      * Flows are accounted even when we don't know the owner: a socket we
@@ -871,7 +871,7 @@ int skb_ingress(struct __sk_buff *skb)
 
 static int sk_maybe_save_tgid(struct bpf_sock *sk)
 {
-    u32 tgid, have, owner, *old;
+    u32 tgid, *old;
     struct dns_ctx *ctx;
 
     if (sk->protocol != IPPROTO_UDP)
@@ -892,19 +892,12 @@ static int sk_maybe_save_tgid(struct bpf_sock *sk)
      * recvfrom(), from every thread sharing the socket, and an update takes
      * a lock to swap in a new element, while a lookup is lockless.
      *
-     * Checking for a trusted PID costs another lookup, so we only do so
-     * when there is something to write. If the owner is a trusted PID we
-     * store SK_TGID_TRUSTED instead of its tgid, so that skb_in_or_egress()
-     * can skip the socket. Otherwise it would look like a socket with an
-     * unknown owner and its flows would be reported.
+     * The owner is recorded for trusted PIDs as well, skb_in_or_egress()
+     * checks if it is trusted for every datagram that passes the initial checks.
      */
     old = bpf_map_lookup_elem(&sk_to_tgid, &ctx->scratch64);
-    have = old != NULL ? *old : 0;
-    if (have != tgid) {
-        owner = ebpf_events_is_trusted_pid() ? SK_TGID_TRUSTED : tgid;
-        if (have != owner)
-            bpf_map_update_elem(&sk_to_tgid, &ctx->scratch64, &owner, BPF_ANY);
-    }
+    if (old == NULL || *old != tgid)
+        bpf_map_update_elem(&sk_to_tgid, &ctx->scratch64, &tgid, BPF_ANY);
     put_dns_ctx();
 
     return (1);
