@@ -160,7 +160,7 @@ ecs_event_action(struct hanson *h, const struct quark_event *qev, int *first)
 			strlcat(buf, "-created", sizeof(buf));
 		/*
 		 * An open for write does not say the file was written, also when
-		 * it aggregated with a chmod or chown: only a content change does
+		 * it's aggregated with a chmod or chown: only a content change does
 		 */
 		if ((mask & QUARK_FILE_OP_MODIFY) &&
 		    (change & QUARK_FILE_CH_OPEN_WRITE) &&
