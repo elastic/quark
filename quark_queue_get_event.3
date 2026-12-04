@@ -41,6 +41,8 @@ is clear.
 A matching
 .Cm drop
 rule stops evaluation and drops the event only if it has no tags.
+The evaluation is described in
+.Xr quark-ruleset 5 .
 .It
 Garbage collects cached events that are marked for deletion and are old enough.
 When a process exits, its event cache is marked for deletion, but a grace time
@@ -331,6 +333,7 @@ If there aren't events, NULL is returned and the user should consider calling
 .Xr quark_queue_get_epollfd 3 ,
 .Xr quark_queue_get_stats 3 ,
 .Xr quark_queue_open 3 ,
+.Xr quark-ruleset 5 ,
 .Xr quark 7 ,
 .Xr quark-btf 8 ,
 .Xr quark-mon 8 ,
