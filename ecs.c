@@ -108,77 +108,82 @@ bad:
 }
 
 
+/*
+ * event.action is always an array, also with one value. An event aggregates
+ * operations, it lists each in lifecycle order, so that a query on one action
+ * matches it:
+ *
+ *	FORK, EXEC, EXIT		fork, exec, end
+ *	file CREATE			creation
+ *	file MODIFY, content change or	open: the content can only change
+ *	open for write			through a file opened for write
+ *	file MODIFY, any other change	modification
+ *	file MOVE			rename
+ *	file REMOVE			deletion
+ *
+ * Network events keep their names, a connection established and closed lists
+ * both.
+ */
 static int
 ecs_event_action(struct hanson *h, const struct quark_event *qev, int *first)
 {
-	int	fork, exec, exit, conn_est, conn_closed;
-	int	packet, file;
+	u64	ev = qev->events;
 	char	buf[64];
-	int	r;
+	int	r, action_first;
 
 	r = 0;
-	*buf = 0;
+	action_first = 1;
+	hanson_add_array(h, "action", first);
 
-	fork = !!(qev->events & QUARK_EV_FORK);
-	exec = !!(qev->events & QUARK_EV_EXEC);
-	exit = !!(qev->events & QUARK_EV_EXIT);
-	conn_est = !!(qev->events & QUARK_EV_SOCK_CONN_ESTABLISHED);
-	conn_closed = !!(qev->events & QUARK_EV_SOCK_CONN_CLOSED);
-	packet = !!(qev->events & QUARK_EV_PACKET);
-	file = !!(qev->events & QUARK_EV_FILE);
-
-	if (fork || exec || exit) {
-		strlcat(buf, "process", sizeof(buf));
-		if (fork)
-			strlcat(buf, "-forked", sizeof(buf));
-		if (exec)
-			strlcat(buf, "-executed", sizeof(buf));
-		if (exit)
-			strlcat(buf, "-exited", sizeof(buf));
-
-	} else if (conn_est || conn_closed) {
-		strlcat(buf, "connection", sizeof(buf));
-		if (conn_est)
-			strlcat(buf, "-established", sizeof(buf));
-		if (conn_closed)
-			strlcat(buf, "-closed", sizeof(buf));
-
-	} else if (packet) {
-		strlcat(buf, "packet", sizeof(buf));
+	if (ev & (QUARK_EV_FORK | QUARK_EV_EXEC | QUARK_EV_EXIT)) {
+		if (ev & QUARK_EV_FORK)
+			hanson_add_string(h, "fork", &action_first);
+		if (ev & QUARK_EV_EXEC)
+			hanson_add_string(h, "exec", &action_first);
+		if (ev & QUARK_EV_EXIT)
+			hanson_add_string(h, "end", &action_first);
+	} else if (ev & (QUARK_EV_SOCK_CONN_ESTABLISHED |
+	    QUARK_EV_SOCK_CONN_CLOSED)) {
+		if (ev & QUARK_EV_SOCK_CONN_ESTABLISHED)
+			hanson_add_string(h, "connection-established",
+			    &action_first);
+		if (ev & QUARK_EV_SOCK_CONN_CLOSED)
+			hanson_add_string(h, "connection-closed",
+			    &action_first);
+	} else if (ev & QUARK_EV_PACKET) {
+		strlcpy(buf, "packet", sizeof(buf));
 		if (qev->packet->origin == QUARK_PACKET_ORIGIN_DNS)
 			strlcat(buf, "-dns", sizeof(buf));
 		if (qev->packet->direction == QUARK_PACKET_DIR_INGRESS)
 			strlcat(buf, "-received", sizeof(buf));
 		else if (qev->packet->direction == QUARK_PACKET_DIR_EGRESS)
 			strlcat(buf, "-sent", sizeof(buf));
-	} else if (file) {
+		hanson_add_string(h, buf, &action_first);
+	} else if (ev & QUARK_EV_FILE) {
 		u32 mask = qev->file->op_mask;
 		u32 change = qev->file->change_mask;
+		u32 open = QUARK_FILE_CH_CONTENT | QUARK_FILE_CH_OPEN_WRITE;
 
-		strlcat(buf, "file", sizeof(buf));
 		if (mask & QUARK_FILE_OP_CREATE)
-			strlcat(buf, "-created", sizeof(buf));
-		/*
-		 * An open for write does not say the file was written, also when
-		 * it's aggregated with a chmod or chown: only a content change does
-		 */
-		if ((mask & QUARK_FILE_OP_MODIFY) &&
-		    (change & QUARK_FILE_CH_OPEN_WRITE) &&
-		    !(change & QUARK_FILE_CH_CONTENT))
-			strlcat(buf, "-opened-for-write", sizeof(buf));
-		else if (mask & QUARK_FILE_OP_MODIFY)
-			strlcat(buf, "-written", sizeof(buf));
+			hanson_add_string(h, "creation", &action_first);
+		if (mask & QUARK_FILE_OP_MODIFY) {
+			if (change & open)
+				hanson_add_string(h, "open", &action_first);
+			if (change == 0 || (change & ~open))
+				hanson_add_string(h, "modification",
+				    &action_first);
+		}
 		if (mask & QUARK_FILE_OP_MOVE)
-			strlcat(buf, "-renamed", sizeof(buf));
+			hanson_add_string(h, "rename", &action_first);
 		if (mask & QUARK_FILE_OP_REMOVE)
-			strlcat(buf, "-deleted", sizeof(buf));
-
-	} else {
-		strlcat(buf, "unknown", sizeof(buf));
-		r = -1;
+			hanson_add_string(h, "deletion", &action_first);
 	}
 
-	hanson_add_key_value(h, "action", buf, first);
+	if (action_first) {
+		hanson_add_string(h, "unknown", &action_first);
+		r = -1;
+	}
+	hanson_close_array(h);
 
 	return (r);
 }

@@ -6930,49 +6930,78 @@ t_ecs_file_ids(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * A file modify event is file-written only with a content change. An open for
- * write, also aggregated with a chmod or chown, is file-opened-for-write.
+ * event.action is an array with one value per operation of the event. A file
+ * content change or open for write is "open", any other modify is
+ * "modification", both when aggregated.
  */
 static int
-t_ecs_file_action(const struct test *t, struct quark_queue_attr *qa)
+t_ecs_action(const struct test *t, struct quark_queue_attr *qa)
 {
+#define FC(_c)		QUARK_FILE_CH_ ## _c
+#define FO(_o)		QUARK_FILE_OP_ ## _o
 	const struct {
+		u64		 events;
+		u32		 op_mask;
 		u32		 change_mask;
 		const char	*expected;
 	} cases[] = {
-		{ QUARK_FILE_CH_CONTENT,	"file-written" },
-		{ QUARK_FILE_CH_PERMS,		"file-written" },
-		{ QUARK_FILE_CH_OPEN_WRITE,	"file-opened-for-write" },
-		{ QUARK_FILE_CH_OPEN_WRITE | QUARK_FILE_CH_PERMS,
-						"file-opened-for-write" },
-		{ QUARK_FILE_CH_OPEN_WRITE | QUARK_FILE_CH_OWNER,
-						"file-opened-for-write" },
-		{ QUARK_FILE_CH_OPEN_WRITE | QUARK_FILE_CH_CONTENT,
-						"file-written" },
+		{ QUARK_EV_FORK,	0, 0,	"[\"fork\"]" },
+		{ QUARK_EV_FORK | QUARK_EV_EXEC | QUARK_EV_EXIT, 0, 0,
+					"[\"fork\",\"exec\",\"end\"]" },
+		{ QUARK_EV_SOCK_CONN_ESTABLISHED | QUARK_EV_SOCK_CONN_CLOSED,
+		    0, 0, "[\"connection-established\",\"connection-closed\"]" },
+		{ QUARK_EV_PACKET,	0, 0,	"[\"packet-dns-received\"]" },
+		{ QUARK_EV_FILE,	FO(CREATE), 0,	"[\"creation\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(CONTENT), "[\"open\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(OPEN_WRITE), "[\"open\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(OPEN_WRITE) | FC(CONTENT),
+							"[\"open\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(PERMS),
+							"[\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(OWNER),
+							"[\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), 0,	"[\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(OPEN_WRITE) | FC(PERMS),
+					"[\"open\",\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MOVE), 0,	"[\"rename\"]" },
+		{ QUARK_EV_FILE,	FO(REMOVE), 0,	"[\"deletion\"]" },
+		{ QUARK_EV_FILE,	FO(CREATE) | FO(MODIFY) | FO(MOVE) |
+		    FO(REMOVE), FC(CONTENT),
+		    "[\"creation\",\"open\",\"rename\",\"deletion\"]" },
 	};
+#undef FC
+#undef FO
 	size_t		 i;
 
 	for (i = 0; i < nitems(cases); i++) {
 		struct quark_queue	 qq;
 		struct quark_file	 file;
-		struct quark_event	 event = {
-			.events = QUARK_EV_FILE,
-			.file = &file
-		};
-		char			 want[64], *ecs = NULL;
+		struct quark_packet	 packet;
+		struct quark_event	 event;
+		char			 want[128], *ecs = NULL;
 		size_t			 ecs_len = 0;
 
 		quark_queue_init_bare(&qq);
+		bzero(&event, sizeof(event));
 		bzero(&file, sizeof(file));
-		file.path = "/tmp/file";
-		file.op_mask = QUARK_FILE_OP_MODIFY;
-		file.change_mask = cases[i].change_mask;
+		bzero(&packet, sizeof(packet));
+		event.events = cases[i].events;
+		if (event.events & QUARK_EV_PACKET) {
+			packet.origin = QUARK_PACKET_ORIGIN_DNS;
+			packet.direction = QUARK_PACKET_DIR_INGRESS;
+			event.packet = &packet;
+		}
+		if (event.events & QUARK_EV_FILE) {
+			file.path = "/tmp/file";
+			file.op_mask = cases[i].op_mask;
+			file.change_mask = cases[i].change_mask;
+			event.file = &file;
+		}
 		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
-		snprintf(want, sizeof(want), "\"action\":\"%s\"",
+		snprintf(want, sizeof(want), "\"action\":%s",
 		    cases[i].expected);
 		if (strstr(ecs, want) == NULL)
-			errx(1, "change_mask 0x%x: no %s in:\n%s",
-			    cases[i].change_mask, want, ecs);
+			errx(1, "case %zu: no %s in:\n%s", i, want, ecs);
 		free(ecs);
 		quark_queue_close(&qq);
 	}
@@ -9514,7 +9543,7 @@ struct test all_tests[] = {
 	T(t_ecs_date),
 	T(t_ecs_process_user),
 	T(t_ecs_file_ids),
-	T(t_ecs_file_action),
+	T(t_ecs_action),
 	T_EBPF(t_rule_path),
 	T_EBPF(t_rule_exec_change),
 	T_EBPF(t_rule_path2),

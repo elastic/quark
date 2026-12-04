@@ -367,8 +367,21 @@ Changes from 0.11 to 0.12
     QUARK_FILE_CH_OPEN_WRITE. It covers changes that no write(2) makes,
     like a shared mmap(2), splice(2), copy_file_range(2), fallocate(2)
     and io_uring. The open that creates a file gives the CREATE only.
-    The event dump shows the change mask, ECS has the action
-    file-opened-for-write, and quark-mon(8) -f takes open_write.
+    The event dump shows the change mask, ECS has the action open, and
+    quark-mon(8) -f takes open_write.
+  o BREAKING: ECS event.action is now an array of one value per
+    operation, also when there is only one. Process and file events
+    have new names:
+      process-forked, -executed, -exited  -> fork, exec, end
+      file-created                        -> creation
+      file-written, content change        -> open
+      file-written, any other change      -> modification
+      file-renamed                        -> rename
+      file-deleted                        -> deletion
+    An aggregated event lists each operation, so process-forked-executed
+    is now ["fork","exec"] and file-created-written ["creation","open"].
+    A connection lists connection-established and connection-closed on
+    their own, packet events keep their name.
   o On 4.18 kernels (RHEL 8) a mkdir(2), link(2), symlink(2) or
     mknod(2) no longer turns the next open of an existing file by the
     same thread into a CREATE: an open starts with no create state, and
