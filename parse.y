@@ -109,8 +109,11 @@ blocklines:	/* empty */
 blockline:	EXCEPT ON {
 			ctx->cur_rule = quark_ruleset_append_rule(ctx->ruleset,
 			    QUARK_RA_EXCEPT, 0);
-			if (ctx->cur_rule == NULL)
-				ABORT("except on must come before on");
+			if (ctx->cur_rule == NULL) {
+				if (errno == EINVAL)
+					ABORT("except on must come before on");
+				ABORT("can't add rule: %s", strerror(errno));
+			}
 		} matchlist {
 			ctx->cur_rule = NULL;
 		} | ON {

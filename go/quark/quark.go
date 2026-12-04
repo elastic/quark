@@ -364,11 +364,7 @@ type QueueAttr struct {
 	MaxLength      int
 	CacheGraceTime int
 	HoldTime       int
-	// RuleText is a ruleset in the rule DSL, parsed and installed on
-	// the queue by OpenQueue. Empty means no rules. Processes matched
-	// by poison rules carry the tag in Process.PoisonTag. Events
-	// matched by tag blocks carry the tag names in Event.Tags.
-	RuleText string
+	RuleText       string
 }
 
 // Documented in https://elastic.github.io/quark/quark_queue_get_stats.3.html.
@@ -593,6 +589,9 @@ func (queue *Queue) GetEvent() (Event, bool) {
 // created through CreateContainer gets only container.* from the fields given
 // there, and the name and namespace of a pod created through CreatePod are
 // not emitted. Use GetEvent to read Process.Container and its Pod instead.
+//
+// The tags of tag blocks in QueueAttr.RuleText still affect event delivery,
+// but the ECS JSON omits them. Use GetEvent to read Event.Tags.
 func (queue *Queue) GetEventAsECS() ([]byte, bool, error) {
 	var ecsBuf *C.char
 	var ecsLen C.size_t
