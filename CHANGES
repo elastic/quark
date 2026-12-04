@@ -375,7 +375,6 @@ Changes from 0.11 to 0.12
       process-forked, -executed, -exited  -> fork, exec, end
       file-created                        -> creation
       file-written                        -> modification
-      file-opened-for-write               -> open
       file-renamed                        -> rename
       file-deleted                        -> deletion
     An aggregated event lists each operation, so process-forked-executed
