@@ -351,3 +351,13 @@ Changes from 0.11 to 0.12
   o The Go bindings (go/quark) learned Proc.EntityID, mirroring
     quark_process.proc_entity_id, which is now documented in
     quark_queue_get_event(3). It is the ECS process.entity_id.
+  o quark_queue_attr{} got a file_events member, a mask of QQ_FE_*
+    that selects which modify events QQ_FILE collects: QQ_FE_WRITE,
+    QQ_FE_TRUNCATE, QQ_FE_CHMOD and QQ_FE_CHOWN. Zero, what
+    quark_queue_default_attr(3) sets, means QQ_FE_DEFAULT, all four, as
+    before. A class that is not selected does not load its probes, so
+    leaving out QQ_FE_WRITE removes the per write events. A mask
+    without QQ_FE_CHMOD fails with EINVAL if a rule has
+    file.exec_change, which matches the chmod that makes a file
+    executable. The Go QueueAttr got FileEvents, and quark-mon(8) got
+    -f.

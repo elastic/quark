@@ -4690,6 +4690,28 @@ quark_queue_init_bare(struct quark_queue *qq)
 	qq->queue_ops = &queue_ops_none;
 }
 
+/*
+ * Whether a rule of ruleset matches on the field code, QUARK_RF_*.
+ */
+static int
+ruleset_has_field(const struct quark_ruleset *ruleset, u64 code)
+{
+	const struct quark_rule	*rule;
+	size_t			 i, j;
+
+	if (ruleset == NULL)
+		return (0);
+	for (i = 0; i < ruleset->n_rules; i++) {
+		rule = ruleset->rules + i;
+		for (j = 0; j < rule->n_fields; j++) {
+			if (rule->fields[j].code == code)
+				return (1);
+		}
+	}
+
+	return (0);
+}
+
 int
 quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 {
@@ -4751,6 +4773,23 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	    qa->hold_time < 10)
 		return (errno = EINVAL, -1);
 
+	/*
+	 * File event classes only exist in the EBPF backend.
+	 * A file.exec_change rule matches the chmod that makes a file executable,
+	 * it can't without QQ_FE_CHMOD.
+	 */
+	if (qa->file_events != 0) {
+		if ((qa->file_events & ~QQ_FE_ALL) ||
+		    !(qa->flags & QQ_FILE) ||
+		    !(qa->flags & QQ_EBPF))
+			return (errno = EINVAL, -1);
+		if (!(qa->file_events & QQ_FE_CHMOD) &&
+		    ruleset_has_field(qa->ruleset, QUARK_RF_FILE_EXEC_CHANGE)) {
+			qwarnx("file.exec_change rules need QQ_FE_CHMOD");
+			return (errno = EINVAL, -1);
+		}
+	}
+
 	if (quark_init() == -1)
 		return (-1);
 
@@ -4761,6 +4800,7 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	qq->cache_grace_time = MS_TO_NS(qa->cache_grace_time);
 	qq->hold_time = qa->hold_time;
 	qq->max_env = qa->max_env;
+	qq->file_events = qa->file_events != 0 ? qa->file_events : QQ_FE_DEFAULT;
 	qq->ruleset = qa->ruleset;
 	qq->length = 0;
 	qq->epollfd = -1;
