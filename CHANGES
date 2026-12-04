@@ -383,3 +383,26 @@ Changes from 0.11 to 0.12
   o Go: QQ_RELATIONS, and Process got Parent, GroupLeader, SessionLeader
     and EntryLeader, filled by GetEvent, Lookup and Snapshot when the
     queue has it.
+  o quark_process.proc_entity_id is computed differently. A process now
+    gets the same id whether quark learned about it from an event or
+    from /proc, and ids no longer repeat across hosts or boots, see
+    quark_queue_get_event(3). It is still 16 characters, but every id
+    changes: a process running across the upgrade gets a new id, so its
+    events from before and after the upgrade don't share a
+    process.entity_id. If the boot id can't be read, a warning is
+    printed and ids are only unique within one host and boot.
+  o When quark runs in a time namespace, proc_time_boot of a process
+    seen by an event now includes the boottime offset of the namespace,
+    as /proc does since Linux 5.11, so both give the same value.
+    Kernels whose /proc doesn't include the offset are unchanged.
+  o Improve handling of re-used pids. When quark misses the exit of a
+    process and a new process gets its pid, the new process now gets its
+    own quark_process{} and proc_entity_id. It used to take over the
+    entry of the old process, keeping its entity_id and other details.
+    quark tells the two apart by their start times, from the first fork,
+    exec, exit, id change or getpid event of the new process, and no
+    longer merges events of the two into one quark_event. An event of
+    the old process that arrives after quark knows the new one is
+    dropped, and counted in the new
+    quark_queue_stats.stale_process_events (Go:
+    Stats.StaleProcessEvents), which should stay near zero.

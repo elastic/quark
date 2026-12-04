@@ -10,6 +10,7 @@
 #include <sys/param.h>
 #include <sys/syscall.h>
 #include <sys/sysinfo.h>
+#include <sys/utsname.h>
 
 #include <assert.h>
 #include <ctype.h>
@@ -166,6 +167,7 @@ struct task_sample {
 	u64	cap_bset;
 	u64	cap_ambient;
 	u64	start_boottime;
+	u64	start_tv_nsec;
 	u64	tty_addr;
 	u64	root_k;
 	u64	mnt_root_k;
@@ -291,6 +293,7 @@ struct kprobe_queue {
 	int				 num_perf_group_leaders;
 	struct kprobe_states		 kprobe_states;
 	int				 qid;
+	int				 start_timespec;
 	/* matches each sample event to a kind like EXEC_SAMPLE, FOO_SAMPLE */
 	struct sample_attr		 id_to_sample_attr[MAX_SAMPLE_ATTR];
 	/* linearizes wrapped perf records, see kprobe_queue_open() */
@@ -433,6 +436,9 @@ task_sample_to_raw_task(struct kprobe_queue *kqq, const struct sample_attr *satt
 	task->cap_bset = w->cap_bset;
 	task->cap_ambient = w->cap_ambient;
 	task->start_boottime = w->start_boottime;
+	if (kqq->start_timespec)
+		task->start_boottime = task->start_boottime * NS_PER_S +
+		    w->start_tv_nsec;
 	task->uid = w->uid;
 	task->gid = w->gid;
 	task->suid = w->suid;
@@ -1084,6 +1090,27 @@ kprobe_exp(const char *exp1, ssize_t *off1, struct quark_btf *qbtf)
 }
 
 /*
+ * Returns 1 if the process start time in task_struct is a struct timespec
+ * (seconds and nanoseconds), as before 3.17, or 0 if it is a u64 of
+ * nanoseconds. The offset tables we have for a kernel give where each field
+ * is but not its type, so this goes by the version from uname(). Red Hat
+ * often brings newer kernel code into RHEL without changing the version, which
+ * can make a version check wrong, but RHEL7 (3.10) kept the timespec.
+ */
+static int
+kprobe_start_timespec(void)
+{
+	struct utsname	uts;
+	unsigned int	major, minor;
+
+	if (uname(&uts) == -1 ||
+	    sscanf(uts.release, "%u.%u", &major, &minor) != 2)
+		return (0);
+
+	return (major < 3 || (major == 3 && minor < 17));
+}
+
+/*
  * Old kernels have some offsets in different structures, not just under a
  * different name(see btf_alternatives{}). We handle those differences here
  * by detecting it at runtime and issuing the correct kprobe_arg.
@@ -1116,6 +1143,16 @@ kprobe_kludge_arg(struct kprobe *k, struct kprobe_arg *karg,
 			return (&ka_task_old_sid);
 
 		return (&ka_task_new_sid);
+	}
+
+	if ((k == &kp_wake_up_new_task ||
+	    k == &kp_exit ||
+	    k == &kp_exec_connector) &&
+	    !strcmp(karg->name, "start_tv_nsec")) {
+		if (kprobe_start_timespec())
+			return (&ka_task_start_tv_nsec);
+
+		return (&ka_task_no_start_tv_nsec);
 	}
 
 	/* No kludges found, carry on */
@@ -1573,6 +1610,7 @@ kprobe_queue_open(struct quark_queue *qq)
 
 	TAILQ_INIT(&kqq->perf_group_leaders);
 	kqq->num_perf_group_leaders = 0;
+	kqq->start_timespec = kprobe_start_timespec();
 	TAILQ_INIT(&kqq->kprobe_states);
 	kqq->qid = qid;
 	qq->queue_be = kqq;
