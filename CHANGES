@@ -426,3 +426,13 @@ Changes from 0.11 to 0.12
     probes run on every setattr, a state lookup when no chmod runs.
     quark_queue_open(3) documents it, quark_event_dump(3) prints it, and
     the Go File got OldMode. ECS has no field for it.
+  o The EBPF backend now reports mknod(2) and mknodat(2) of a regular
+    file, also one made with no file type, as QUARK_FILE_OP_CREATE.
+    These files are never opened, so they gave no event. A FIFO, a
+    device or a socket still gives none. Where do_mknodat can be inlined,
+    where /proc/kallsyms can't be read, or when its probe fails to
+    attach, kprobes on the mknod syscalls set the state, also on the
+    32-bit wrappers of x86_64 and the AArch32 mknod of arm64. If those
+    fail too, the queue opens without mknod events. In kprobe mode, and
+    with the syscall kprobes, a raw tracepoint on every syscall exit ends
+    the state, a filter on the syscall number when no mknod runs.

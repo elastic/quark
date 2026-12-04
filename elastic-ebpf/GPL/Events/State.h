@@ -25,6 +25,7 @@ enum ebpf_events_state_op {
     EBPF_EVENTS_STATE_MEMFD_CREATE   = 11,
     EBPF_EVENTS_STATE_LINK           = 12,
     EBPF_EVENTS_STATE_VFS_TRUNCATE   = 13,
+    EBPF_EVENTS_STATE_MKNOD          = 14,
 };
 
 struct ebpf_events_key {
@@ -73,6 +74,21 @@ struct ebpf_events_link_state {
     u32 depth;
 };
 
+enum ebpf_events_mknod_state_step {
+    MKNOD_STATE_INIT       = 0,
+    MKNOD_STATE_MOUNT_SET  = 1,
+    MKNOD_STATE_DENTRY_SET = 2,
+    MKNOD_STATE_DONE       = 3,
+};
+
+struct ebpf_events_mknod_state {
+    enum ebpf_events_mknod_state_step step;
+    struct vfsmount *mnt;
+    struct dentry *de;
+    // vfs_create() calls in progress, overlayfs nests one in the other
+    u32 depth;
+};
+
 struct ebpf_events_tcp_connect_state {
     struct sock *sk;
 };
@@ -116,6 +132,7 @@ struct ebpf_events_state {
         struct ebpf_events_unlink_state unlink;
         struct ebpf_events_rename_state rename;
         struct ebpf_events_link_state link;
+        struct ebpf_events_mknod_state mknod;
         struct ebpf_events_tcp_connect_state tcp_v4_connect;
         struct ebpf_events_tcp_connect_state tcp_v6_connect;
         struct ebpf_events_chmod_state chmod;
