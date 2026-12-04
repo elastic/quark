@@ -168,9 +168,13 @@
 <dl class="Bl-tag">
   <dt id="QUARK_BPF_KPROBE"><a class="permalink" href="#QUARK_BPF_KPROBE"><code class="Ev">QUARK_BPF_KPROBE</code></a></dt>
   <dd>The EBPF backend attaches to kernel functions with fentry, and uses
-      kprobes if fentry fails. If set, the EBPF backend attaches with kprobes
-      and does not try fentry. Use it to test the kprobe fallback on kernels
-      where fentry works.</dd>
+      kprobes if fentry fails. The process exit is a kprobe either way, as the
+      kernel skips a preempted fentry program for other tasks on that cpu, and a
+      missed exit leaves the process cached. It is fentry only if the kprobe
+      can't be attached, or kprobes are disabled in
+      <span class="Pa">/sys/kernel/debug/kprobes/enabled</span>. If set, the
+      EBPF backend attaches with kprobes and does not try fentry. Use it to test
+      the kprobe fallback on kernels where fentry works.</dd>
 </dl>
 </section>
 <section class="Sh">
@@ -192,7 +196,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 1, 2026</td>
+    <td class="foot-date">December 2, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
