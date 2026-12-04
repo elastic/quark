@@ -1032,7 +1032,7 @@ struct quark_queue {
 	struct quark_ruleset		*ruleset;
 	quark_can_aggregate_fn		 agg_matrix[RAW_NUM_TYPES][RAW_NUM_TYPES];
 	int				 flags;
-	u8				 entity_key[16];	/* see process_entity_id() */
+	u8				 entity_key[16];	/* boot id, see entity_key_init() */
 	u64				 timens_boottime;	/* see timens_boottime() */
 	int				 length;
 	int				 max_length;

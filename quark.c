@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 
 #include <netpacket/packet.h>
 
@@ -69,6 +70,7 @@ static int	process_collect(struct quark_queue *, struct quark_process *);
 static void	socket_cache_delete(struct quark_queue *, struct quark_socket *);
 static int	pod_delete(struct quark_queue *, struct quark_pod *);
 static void	container_delete(struct quark_queue *, struct quark_container *);
+static int	sproc_stat(struct quark_process *, int);
 
 /* For debugging */
 int	quark_verbose;
@@ -892,16 +894,12 @@ process_by_pid_cmp(struct quark_process *a, struct quark_process *b)
 }
 
 /*
- * entity_id identifies a process no matter how we learned about it, events or
- * /proc, and across hosts and boots:
- *
- *	base64(siphash128(boot_id, pid_le32 || start_ticks_le64)[0:12])
- *
- * start_ticks is the start time in clock ticks, the resolution of /proc. The
- * kernel gets it by dividing the nanoseconds events carry, so doing the same
- * yields the same number. boot_id is random on every boot, the hash is keyed
- * with it so the id stays 16 characters. It only has to spread its input, there
- * is no secret.
+ * entity_id is a short id for a process. It is the same whether we learned
+ * about the process from an event or from /proc, and is globally unique, as
+ * the system boot id can be parsed. It is a hash of the pid and start time,
+ * keyed with the boot id, see entity_key_init(). /proc only has the start time
+ * in clock ticks (usually  1/100 of a second), while events have nanoseconds,
+ * so we round down to ticks the same way the kernel does for /proc.
  */
 static void
 process_entity_id(struct quark_queue *qq, struct quark_process *qp)
@@ -917,7 +915,7 @@ process_entity_id(struct quark_queue *qq, struct quark_process *qp)
 	/* Already computed, bail */
 	if (qp->proc_entity_id[0] != 0)
 		return;
-	/* No queue was opened, as in some tests */
+	/* No hz to divide by, bail */
 	if ((hz = quark_hz()) == 0)
 		return;
 
@@ -933,8 +931,11 @@ process_entity_id(struct quark_queue *qq, struct quark_process *qp)
 }
 
 /*
- * The key of entity_id is the boot id, a UUID. Without it the key is zero and
- * ids are only unique within this host and boot.
+ * Parses the boot id into the 16 byte key that process_entity_id() hashes with.
+ * The boot id is a random UUID the kernel makes on each boot, read from
+ * /proc/sys/kernel/random/boot_id. Using it as the key makes ids differ across
+ * hosts and boots. If it can't be read or parsed the key is zero, and ids
+ * are only unique within this host and boot.
  */
 static void
 entity_key_init(struct quark_queue *qq)
@@ -961,10 +962,88 @@ entity_key_init(struct quark_queue *qq)
 }
 
 /*
- * The start time /proc shows has the boottime offset of the time namespace of
- * the reader, the one events carry has not. This is the offset we add to
- * events, zero outside a time namespace. timens_offsets is of the namespace
- * our children get, which is not ours after an unshare(2).
+ * Returns 1 if the start times in /proc/PID/stat include off, the boottime
+ * offset of our time namespace, see timens_boottime(). Linux adds it since
+ * 5.11, but distributions bring kernel changes into older versions, so we
+ * can't go by the version and test it instead. We read CLOCK_BOOTTIME, which
+ * includes the offset, start a child, and read the clock again. If /proc
+ * includes the offset, the child's start time is close to the two reads, if
+ * not it is off by the offset. The child exits right away, and we read its
+ * start time while it is a zombie, before waitpid(2) removes it from /proc.
+ * vfork(2) doesn't copy our memory, and a child that only calls _exit(2) is
+ * safe even if the caller has other threads.
+ */
+static int
+timens_proc_shifted(s64 off)
+{
+	struct quark_process	qp;
+	struct timespec		ts;
+	char			path[64];
+	s64			before, after, start, near, far;
+	pid_t			pid;
+	int			dfd, r;
+
+	if (clock_gettime(CLOCK_BOOTTIME, &ts) == -1)
+		return (1);
+	before = (s64)TS_TO_NS(ts);
+	if ((pid = vfork()) == -1) {
+		qwarn("vfork");
+		return (1);
+	}
+	if (pid == 0)
+		_exit(0);
+	if (clock_gettime(CLOCK_BOOTTIME, &ts) == -1)
+		after = before;
+	else
+		after = (s64)TS_TO_NS(ts);
+
+	bzero(&qp, sizeof(qp));
+	snprintf(path, sizeof(path), "/proc/%d", pid);
+	r = -1;
+	if ((dfd = open(path, O_PATH | O_DIRECTORY)) != -1) {
+		r = sproc_stat(&qp, dfd);
+		close(dfd);
+	}
+	while (waitpid(pid, NULL, 0) == -1 && errno == EINTR)
+		;
+	if (r == -1) {
+		/*
+		 * The child was gone before we read it, as when the caller
+		 * ignores SIGCHLD and the kernel removes children on exit.
+		 */
+		qwarnx("can't tell if /proc has the time namespace offset,"
+		    " assuming it has");
+		return (1);
+	}
+
+	/*
+	 * The child started between before and after. We read those in our
+	 * time namespace, so they include off. If /proc includes off too,
+	 * start falls between them; if not, start + off does. near and far
+	 * are how far start and start + off are from that window, zero if
+	 * inside. The smaller one wins: the right one can be a little over
+	 * zero, as /proc rounds start times down to ticks.
+	 */
+	start = (s64)qp.proc_time_boot;
+	near = start < before ? before - start :
+	    start > after ? start - after : 0;
+	start += off;
+	far = start < before ? before - start :
+	    start > after ? start - after : 0;
+
+	return (near <= far);
+}
+
+/*
+ * Returns the offset we add to the start time of processes seen by events, so
+ * it matches the start time /proc shows. A time namespace (Linux 5.6+) shifts
+ * CLOCK_BOOTTIME by an offset for the processes in it. /proc shows start times
+ * shifted by the offset of the process reading it, us, while events carry the
+ * unshifted time. The offset is zero outside a time namespace, or if /proc
+ * doesn't shift, see timens_proc_shifted().
+ * /proc/self/timens_offsets has the offsets of the namespace our children get.
+ * That is also ours, unless we called unshare(2) to make a new one, which only
+ * our children enter. Then we can't tell our own offset and assume none.
  */
 static u64
 timens_boottime(void)
@@ -975,10 +1054,10 @@ timens_boottime(void)
 	long long	 sec, nsec;
 	u64		 off;
 
-	/* ns/time came in 5.8, two releases after time namespaces */
-	if (stat("/proc/self/ns/time", &st) == 0 &&
-	    stat("/proc/self/ns/time_for_children", &st_children) == 0 &&
-	    st.st_ino != st_children.st_ino) {
+	if (stat("/proc/self/ns/time", &st) == -1 ||
+	    stat("/proc/self/ns/time_for_children", &st_children) == -1)
+		return (0);
+	if (st.st_ino != st_children.st_ino) {
 		qwarnx("can't tell the time namespace offset, assuming none");
 		return (0);
 	}
@@ -986,10 +1065,12 @@ timens_boottime(void)
 		return (0);
 	off = 0;
 	while (fscanf(f, "%31s %lld %lld", name, &sec, &nsec) == 3)
-		/* 5.6 has the clock id, CLOCK_BOOTTIME, not its name */
-		if (!strcmp(name, "boottime") || !strcmp(name, "7"))
+		if (!strcmp(name, "boottime"))
 			off = (u64)sec * NS_PER_S + (u64)nsec;
 	fclose(f);
+
+	if (off != 0 && !timens_proc_shifted((s64)off))
+		off = 0;
 
 	return (off);
 }
@@ -5267,8 +5348,9 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	}
 
 	/*
-	 * Build quark_sysinfo, used for ECS and entity_id, not fatal. Scraping
-	 * needs the boot id and the time namespace offset.
+	 * Read host info into quark_sysinfo, used for ECS and entity_id.
+	 * This comes before scraping /proc below, as scraping computes entity_ids,
+	 * which need the boot id and the time namespace offset.
 	 */
 	if (quark_sysinfo_init(&qq->sysinfo) == -1)
 		qwarn("Can't init quark_sysinfo, not fatal");

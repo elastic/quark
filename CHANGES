@@ -383,18 +383,18 @@ Changes from 0.11 to 0.12
   o Go: QQ_RELATIONS, and Process got Parent, GroupLeader, SessionLeader
     and EntryLeader, filled by GetEvent, Lookup and Snapshot when the
     queue has it.
-  o quark_process.proc_entity_id changed how it is derived, it is now
-    base64 of 96 bits of siphash128(boot id, pid, start time in clock
-    ticks). A process gets the same id if seen by an event or by /proc,
-    and ids don't repeat across hosts or boots. It is still 16
-    characters. Every process running across the upgrade gets a new
-    id, anything joined on process.entity_id splits at that point.
-  o The KPROBE backend now reports the start time of the thread group
-    leader in proc_time_boot, as the EBPF backend does, and in
-    nanoseconds on kernels before 3.17, where it used to be seconds.
-  o In a time namespace, proc_time_boot of a process seen by an event
-    now has the boottime offset of the namespace, as it has when read
-    from /proc.
+  o quark_process.proc_entity_id is computed differently. A process now
+    gets the same id whether quark learned about it from an event or
+    from /proc, and ids no longer repeat across hosts or boots, see
+    quark_queue_get_event(3). It is still 16 characters, but every id
+    changes: a process running across the upgrade gets a new id, so its
+    events from before and after the upgrade don't share a
+    process.entity_id. If the boot id can't be read, a warning is
+    printed and ids are only unique within one host and boot.
+  o When quark runs in a time namespace, proc_time_boot of a process
+    seen by an event now includes the boottime offset of the namespace,
+    as /proc does since Linux 5.11, so both give the same value.
+    Kernels whose /proc doesn't include the offset are unchanged.
   o An event with a start time that differs, in clock ticks, from the
     one of the cached process with the same pid is of another process,
     the exit of the cached one was lost. It gets a new quark_process{}
