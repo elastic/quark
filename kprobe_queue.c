@@ -167,7 +167,7 @@ struct task_sample {
 	u64	cap_bset;
 	u64	cap_ambient;
 	u64	start_boottime;
-	u64	start_nsec;
+	u64	start_tv_nsec;
 	u64	tty_addr;
 	u64	root_k;
 	u64	mnt_root_k;
@@ -293,7 +293,6 @@ struct kprobe_queue {
 	int				 num_perf_group_leaders;
 	struct kprobe_states		 kprobe_states;
 	int				 qid;
-	/* start_boottime is seconds, see kprobe_start_timespec() */
 	int				 start_timespec;
 	/* matches each sample event to a kind like EXEC_SAMPLE, FOO_SAMPLE */
 	struct sample_attr		 id_to_sample_attr[MAX_SAMPLE_ATTR];
@@ -439,7 +438,7 @@ task_sample_to_raw_task(struct kprobe_queue *kqq, const struct sample_attr *satt
 	task->start_boottime = w->start_boottime;
 	if (kqq->start_timespec)
 		task->start_boottime = task->start_boottime * NS_PER_S +
-		    w->start_nsec;
+		    w->start_tv_nsec;
 	task->uid = w->uid;
 	task->gid = w->gid;
 	task->suid = w->suid;
@@ -1091,9 +1090,12 @@ kprobe_exp(const char *exp1, ssize_t *off1, struct quark_btf *qbtf)
 }
 
 /*
- * task_struct.real_start_time is a struct timespec before 3.17, RHEL7 never
- * changed it. The offsets we have can't tell the type of a member, so this goes
- * by the kernel version.
+ * Returns 1 if the process start time in task_struct is a struct timespec
+ * (seconds and nanoseconds), as before 3.17, or 0 if it is a u64 of
+ * nanoseconds. The offset tables we have for a kernel give where each field
+ * is but not its type, so this goes by the version from uname(). Red Hat
+ * often brings newer kernel code into RHEL without changing the version, which
+ * can make a version check wrong, but RHEL7 (3.10) kept the timespec.
  */
 static int
 kprobe_start_timespec(void)
@@ -1146,11 +1148,11 @@ kprobe_kludge_arg(struct kprobe *k, struct kprobe_arg *karg,
 	if ((k == &kp_wake_up_new_task ||
 	    k == &kp_exit ||
 	    k == &kp_exec_connector) &&
-	    !strcmp(karg->name, "start_nsec")) {
+	    !strcmp(karg->name, "start_tv_nsec")) {
 		if (kprobe_start_timespec())
-			return (&ka_task_start_nsec);
+			return (&ka_task_start_tv_nsec);
 
-		return (&ka_task_no_start_nsec);
+		return (&ka_task_no_start_tv_nsec);
 	}
 
 	/* No kludges found, carry on */

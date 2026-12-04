@@ -675,16 +675,12 @@ process_by_pid_cmp(struct quark_process *a, struct quark_process *b)
 }
 
 /*
- * entity_id identifies a process no matter how we learned about it, events or
- * /proc, and across hosts and boots:
- *
- *	base64(siphash128(boot_id, pid_le32 || start_ticks_le64)[0:12])
- *
- * start_ticks is the start time in clock ticks, the resolution of /proc. The
- * kernel gets it by dividing the nanoseconds events carry, so doing the same
- * yields the same number. boot_id is random on every boot, the hash is keyed
- * with it so the id stays 16 characters. It only has to spread its input, there
- * is no secret.
+ * entity_id is a short id for a process. It is the same whether we learned
+ * about the process from an event or from /proc, and is globally unique, as
+ * the system boot id can be parsed. It is a hash of the pid and start time,
+ * keyed with the boot id, see entity_key_init(). /proc only has the start time
+ * in clock ticks (usually  1/100 of a second), while events have nanoseconds,
+ * so we round down to ticks the same way the kernel does for /proc.
  */
 static void
 process_entity_id(struct quark_queue *qq, struct quark_process *qp)
@@ -700,7 +696,7 @@ process_entity_id(struct quark_queue *qq, struct quark_process *qp)
 	/* Already computed, bail */
 	if (qp->proc_entity_id[0] != 0)
 		return;
-	/* No queue was opened, as in some tests */
+	/* No hz to divide by, bail */
 	if ((hz = quark_hz()) == 0)
 		return;
 
@@ -716,8 +712,11 @@ process_entity_id(struct quark_queue *qq, struct quark_process *qp)
 }
 
 /*
- * The key of entity_id is the boot id, a UUID. Without it the key is zero and
- * ids are only unique within this host and boot.
+ * Parses the boot id into the 16 byte key that process_entity_id() hashes with.
+ * The boot id is a random UUID the kernel makes on each boot, read from
+ * /proc/sys/kernel/random/boot_id. Using it as the key makes ids differ across
+ * hosts and boots. If it can't be read or parsed the key is zero, and ids
+ * are only unique within this host and boot.
  */
 static void
 entity_key_init(struct quark_queue *qq)
@@ -744,12 +743,16 @@ entity_key_init(struct quark_queue *qq)
 }
 
 /*
- * /proc/PID/stat start times only have the time namespace offset since 5.11,
- * and distributions may or may not have backported it. Tell by looking at a
- * child we start between two reads of CLOCK_BOOTTIME, which has the offset:
- * the start time /proc shows is either near them or off by the offset. The
- * child only exits, vfork(2) keeps it cheap and safe from a threaded caller.
- * It is read as a zombie, before it is reaped.
+ * Returns 1 if the start times in /proc/PID/stat include off, the boottime
+ * offset of our time namespace, see timens_boottime(). Linux adds it since
+ * 5.11, but distributions bring kernel changes into older versions, so we
+ * can't go by the version and test it instead. We read CLOCK_BOOTTIME, which
+ * includes the offset, start a child, and read the clock again. If /proc
+ * includes the offset, the child's start time is close to the two reads, if
+ * not it is off by the offset. The child exits right away, and we read its
+ * start time while it is a zombie, before waitpid(2) removes it from /proc.
+ * vfork(2) doesn't copy our memory, and a child that only calls _exit(2) is
+ * safe even if the caller has other threads.
  */
 static int
 timens_proc_shifted(s64 off)
@@ -785,13 +788,23 @@ timens_proc_shifted(s64 off)
 	while (waitpid(pid, NULL, 0) == -1 && errno == EINTR)
 		;
 	if (r == -1) {
-		/* Reaped behind our back, as with SIGCHLD ignored */
+		/*
+		 * The child was gone before we read it, as when the caller
+		 * ignores SIGCHLD and the kernel removes children on exit.
+		 */
 		qwarnx("can't tell if /proc has the time namespace offset,"
 		    " assuming it has");
 		return (1);
 	}
 
-	/* Distance to the reads if shifted, and if not */
+	/*
+	 * The child started between before and after. We read those in our
+	 * time namespace, so they include off. If /proc includes off too,
+	 * start falls between them; if not, start + off does. near and far
+	 * are how far start and start + off are from that window, zero if
+	 * inside. The smaller one wins: the right one can be a little over
+	 * zero, as /proc rounds start times down to ticks.
+	 */
 	start = (s64)qp.proc_time_boot;
 	near = start < before ? before - start :
 	    start > after ? start - after : 0;
@@ -803,11 +816,15 @@ timens_proc_shifted(s64 off)
 }
 
 /*
- * The start time /proc shows has the boottime offset of the time namespace of
- * the reader, the one events carry has not. This is the offset we add to
- * events, zero outside a time namespace or if /proc lacks it, see
- * timens_proc_shifted(). timens_offsets is of the namespace our children get,
- * which is not ours after an unshare(2).
+ * Returns the offset we add to the start time of processes seen by events, so
+ * it matches the start time /proc shows. A time namespace (Linux 5.6+) shifts
+ * CLOCK_BOOTTIME by an offset for the processes in it. /proc shows start times
+ * shifted by the offset of the process reading it, us, while events carry the
+ * unshifted time. The offset is zero outside a time namespace, or if /proc
+ * doesn't shift, see timens_proc_shifted().
+ * /proc/self/timens_offsets has the offsets of the namespace our children get.
+ * That is also ours, unless we called unshare(2) to make a new one, which only
+ * our children enter. Then we can't tell our own offset and assume none.
  */
 static u64
 timens_boottime(void)
@@ -5008,8 +5025,9 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	}
 
 	/*
-	 * Build quark_sysinfo, used for ECS and entity_id, not fatal. Scraping
-	 * needs the boot id and the time namespace offset.
+	 * Read host info into quark_sysinfo, used for ECS and entity_id.
+	 * This comes before scraping /proc below, as scraping computes entity_ids,
+	 * which need the boot id and the time namespace offset.
 	 */
 	if (quark_sysinfo_init(&qq->sysinfo) == -1)
 		qwarn("Can't init quark_sysinfo, not fatal");

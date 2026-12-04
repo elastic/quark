@@ -231,12 +231,9 @@ It is derived from the boot id of the host,
 .Em pid
 and
 .Em proc_time_boot
-in clock ticks, so it is the same if the process was seen by an event or by
+, so it is the same if the process was seen by an event or by
 .Pa /proc ,
 and does not repeat across hosts or boots.
-Two processes that get the same pid within one clock tick share an id, as do
-processes of virtual machines restored from the same memory snapshot, which
-share the boot id.
 Start times are the ones of the time namespace quark runs in, an id is not
 comparable with one made in another time namespace.
 .It Dv QUARK_F_EXIT
