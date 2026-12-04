@@ -7342,6 +7342,27 @@ t_rule_tag(const struct test *t, struct quark_queue_attr *qa)
 	assert(ruleset.rules[3].hits == 1);
 	quark_ruleset_clear(&ruleset);
 
+	/*
+	 * An event without a process: a process field matches no line, so
+	 * the except line does not leave the block and on any tags it.
+	 */
+	ruleset_from_string(&ruleset,
+	    "tag alert {\n"
+	    "\ton process.ppid 1\n"
+	    "}\n"
+	    "tag log {\n"
+	    "\texcept on process.ppid 1\n"
+	    "\ton any\n"
+	    "}\n"
+	    "drop on any\n");
+	tag_test_event(&qev, &qp, &file, 1, NULL, 0, 0);
+	qev.process = NULL;
+	rule = quark_ruleset_match(&ruleset, &qev);
+	assert(rule != NULL && rule->action == QUARK_RA_DROP);
+	assert(qev.tags == 2);
+	assert(!strcmp(quark_ruleset_tag_name(&ruleset, 1), "log"));
+	quark_ruleset_clear(&ruleset);
+
 	return (0);
 }
 

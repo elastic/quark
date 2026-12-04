@@ -184,20 +184,22 @@ func TestQuark(t *testing.T) {
 	})
 
 	t.Run("RuleTag", func(t *testing.T) {
-		// Tag the events of our children, deliver only tagged
-		// events, as in t_rule_tag_delivery of quark-test.
+		// Our children are alert, and the except line keeps them
+		// out of log. Every other event is log. Deliver only
+		// tagged events, as in t_rule_tag_delivery of quark-test.
+		pid := os.Getpid()
 		attr := DefaultQueueAttr()
 		attr.HoldTime = 25
 		attr.RuleText = fmt.Sprintf(
 			"tag alert {\n"+
-				"\ton process.pid 1\n"+
+				"\ton process.ppid %d\n"+
 				"}\n"+
 				"tag log {\n"+
-				"\texcept on process.exe /nonexistent\n"+
-				"\ton process.ppid { 1 %d }\n"+
+				"\texcept on process.ppid %d\n"+
+				"\ton any\n"+
 				"}\n"+
 				"drop on any",
-			os.Getpid())
+			pid, pid)
 
 		queue, err := OpenQueue(attr)
 		require.NoError(t, err)
@@ -215,13 +217,19 @@ func TestQuark(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, qevs)
 
-		// Everything that survived the ruleset is tagged, and our
-		// child must be in there.
+		// Every event has exactly one tag, alert for our children
+		// and log for the rest, and our child must be in there. A
+		// child of an earlier subtest can still show up, so check
+		// the parent and not only our child's pid.
 		foundChild := false
 		for _, qev := range qevs {
-			require.NotEmpty(t, qev.Tags)
-			if qev.Process.Pid == uint32(cmd.Process.Pid) {
+			if qev.Process.Proc.Valid &&
+				qev.Process.Proc.Ppid == uint32(pid) {
+				require.Equal(t, []string{"alert"}, qev.Tags)
+			} else {
 				require.Equal(t, []string{"log"}, qev.Tags)
+			}
+			if qev.Process.Pid == uint32(cmd.Process.Pid) {
 				foundChild = true
 			}
 		}
