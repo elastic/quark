@@ -1646,23 +1646,11 @@ t_os_release(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * proc_time_boot of a process forked between the before and after clock
- * reads. Before 3.17 task_struct.real_start_time is a struct timespec and
- * the kprobe backend reads only its tv_sec, so expect seconds there; this
- * fails once that is fixed.
+ * reads.
  */
 static void
-assert_start_time(struct quark_queue *qq, struct quark_queue_attr *qa,
-    const struct quark_process *qp, u64 before, u64 after)
+assert_start_time(const struct quark_process *qp, u64 before, u64 after)
 {
-	const char	*rel = qq->sysinfo.uts_release;
-	unsigned int	 major, minor;
-
-	if ((qa->flags & QQ_KPROBE) && rel != NULL &&
-	    sscanf(rel, "%u.%u", &major, &minor) == 2 &&
-	    (major < 3 || (major == 3 && minor < 17))) {
-		before /= NS_PER_S;
-		after /= NS_PER_S;
-	}
 	assert(qp->proc_time_boot >= before);
 	assert(qp->proc_time_boot <= after);
 }
@@ -1727,7 +1715,7 @@ fork_exec_exit(const struct test *t, struct quark_queue_attr *qa, int relative)
 	assert((pid_t)qp->pid == child);
 	assert((pid_t)qp->proc_ppid == getpid());
 	/* Same clock as qev->time, see t_suspend */
-	assert_start_time(&qq, qa, qp, before, after);
+	assert_start_time(qp, before, after);
 	assert(qp->proc_uid == getuid());
 	assert(qp->proc_gid == getgid());
 	assert(qp->proc_suid == geteuid());
@@ -1851,6 +1839,151 @@ fork_exec_exit(const struct test *t, struct quark_queue_attr *qa, int relative)
 }
 
 static int
+t_siphash(const struct test *t, struct quark_queue_attr *qa)
+{
+	/* Reference vector of 12 bytes, the length of an entity_id message */
+	const u8	expected[16] = {
+		0xd6, 0x26, 0xb2, 0x66, 0x90, 0x5e, 0xf3, 0x58,
+		0x82, 0x63, 0x4d, 0xf6, 0x85, 0x32, 0xc1, 0x25
+	};
+	u8		key[16], msg[16], digest[16];
+	size_t		i;
+
+	for (i = 0; i < sizeof(key); i++)
+		key[i] = msg[i] = i;
+	siphash128(key, msg, 12, digest);
+	assert(!memcmp(digest, expected, sizeof(digest)));
+
+	return (0);
+}
+
+/*
+ * Compute entity_id from /proc alone, an event of the process must end up with
+ * the same.
+ */
+static void
+expected_entity_id(pid_t pid, char out[17])
+{
+	char		 path[64], buf[4096], *p;
+	FILE		*f;
+	size_t		 n;
+	unsigned int	 byte;
+	u8		 key[16], msg[12], digest[16];
+	u32		 pid_le;
+	u64		 ticks_le;
+	int		 i;
+
+	if ((f = fopen("/proc/sys/kernel/random/boot_id", "r")) == NULL)
+		err(1, "boot_id");
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = 0;
+	for (p = buf, i = 0; i < (int)sizeof(key); i++, p += 2) {
+		if (*p == '-')
+			p++;
+		if (sscanf(p, "%2x", &byte) != 1)
+			errx(1, "bad boot_id");
+		key[i] = byte;
+	}
+
+	/* starttime is field 22, comm may have spaces, so skip past ')' */
+	snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+	if ((f = fopen(path, "r")) == NULL)
+		err(1, "%s", path);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = 0;
+	if ((p = strrchr(buf, ')')) == NULL)
+		errx(1, "bad stat");
+	p += 2;				/* now at field 3 */
+	for (i = 3; i < 22; i++) {
+		if ((p = strchr(p, ' ')) == NULL)
+			errx(1, "bad stat");
+		p++;
+	}
+
+	pid_le = htole32(pid);
+	ticks_le = htole64(strtoull(p, NULL, 10));
+	memcpy(msg, &pid_le, sizeof(pid_le));
+	memcpy(msg + sizeof(pid_le), &ticks_le, sizeof(ticks_le));
+	siphash128(key, msg, sizeof(msg), digest);
+	if (qb64_ntop(digest, 12, out, 17) == -1)
+		errx(1, "qb64_ntop");
+}
+
+/*
+ * The id of a process must be the same if seen by /proc or by events.
+ */
+static int
+t_entity_id(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_process	*qp;
+	const struct quark_event	*qev;
+	char				 expected[17];
+	pid_t				 child;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	/* Seen by /proc when the queue opened */
+	qp = quark_process_lookup(&qq, getpid());
+	assert(qp != NULL);
+	assert(qp->flags & QUARK_F_PROC);
+	expected_entity_id(getpid(), expected);
+	assert(!strcmp(qp->proc_entity_id, expected));
+
+	/* Seen by events, /proc has the child until it is reaped */
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0)
+		_exit(0);
+	expected_entity_id(child, expected);
+	qev = drain_for_pid(&qq, child);
+	assert(!strcmp(qev->process->proc_entity_id, expected));
+	if (waitpid(child, NULL, 0) == -1)
+		err(1, "waitpid");
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * The same from a time namespace, where /proc start times are shifted from 5.11
+ * on and the ones in events are not.
+ */
+static int
+t_entity_id_timens(const struct test *t, struct quark_queue_attr *qa)
+{
+	FILE	*f;
+	pid_t	 child;
+	int	 status;
+
+#ifndef CLONE_NEWTIME
+#define CLONE_NEWTIME	0x00000080
+#endif
+	if (unshare(CLONE_NEWTIME) == -1) {
+		warn("%s: unshare(CLONE_NEWTIME), skipping", __func__);
+		return (0);
+	}
+	if ((f = fopen("/proc/self/timens_offsets", "w")) == NULL)
+		err(1, "timens_offsets");
+	if (fprintf(f, "boottime 100000 0\n") < 0 || fclose(f) != 0)
+		err(1, "write timens_offsets");
+	/* Only our children are in the new namespace */
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0)
+		_exit(t_entity_id(t, qa));
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+	return (0);
+}
+
+static int
 t_fork_exec_exit(const struct test *t, struct quark_queue_attr *qa)
 {
 	return (fork_exec_exit(t, qa, 0));
@@ -1957,7 +2090,7 @@ t_suspend(const struct test *t, struct quark_queue_attr *qa)
 	assert(qp != NULL);
 	assert(qp->flags & QUARK_F_PROC);
 	/* A monotonic start would be behind before by asleep */
-	assert_start_time(&qq, qa, qp, before, after);
+	assert_start_time(qp, before, after);
 	/*
 	 * A monotonic exit time would be behind the exit event by asleep,
 	 * raw_event_insert() only bumps the event up to 999ns on collisions
@@ -8637,6 +8770,11 @@ struct test all_tests[] = {
 	T_KPROBE(t_kprobe_clockid),
 	T_EBPF(t_cloexec),
 	T_KPROBE(t_cloexec),
+	T(t_siphash),
+	T_EBPF(t_entity_id),
+	T_KPROBE(t_entity_id),
+	T_EBPF(t_entity_id_timens),
+	T_KPROBE(t_entity_id_timens),
 	T_EBPF(t_os_release),
 	T_KPROBE(t_os_release),
 	T_EBPF(t_fork_exec_exit),

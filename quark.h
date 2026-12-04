@@ -183,6 +183,7 @@ char		*load_file_path_nostat(const char *, size_t *);
 int		 ipv6_supported(void);
 const char	*safe_basename(const char *);
 u64		 clock_diff(clockid_t, clockid_t);
+void		 siphash128(const u8 [16], const void *, size_t, u8 [16]);
 void		 setup_libbpf_logs(void);
 
 enum quark_verbosity_levels {
@@ -292,7 +293,7 @@ struct raw_task {
 	u64	 cap_effective;
 	u64	 cap_bset;
 	u64	 cap_ambient;
-	u64	 start_boottime;
+	u64	 start_boottime;	/* of the group leader, CLOCK_BOOTTIME ns */
 	u32	 uid;
 	u32	 gid;
 	u32	 suid;
@@ -1017,6 +1018,8 @@ struct quark_queue {
 	struct quark_ruleset		*ruleset;
 	quark_can_aggregate_fn		 agg_matrix[RAW_NUM_TYPES][RAW_NUM_TYPES];
 	int				 flags;
+	u8				 entity_key[16];	/* boot id, see entity_key_init() */
+	u64				 timens_boottime;	/* see timens_boottime() */
 	int				 length;
 	int				 max_length;
 	u64				 cache_grace_time;	/* in ns */
