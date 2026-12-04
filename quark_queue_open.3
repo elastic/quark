@@ -81,6 +81,7 @@ struct quark_queue_attr {
 	int	 cache_grace_time;	/* in milliseconds */
 	int	 hold_time;		/* in milliseconds */
 	...
+	struct quark_ruleset	*ruleset;
 };
 .Ed
 .Bl -tag -width "max_length"
@@ -160,6 +161,48 @@ decreases the more loaded it is.
 .Pp
 Details are described in
 .Xr quark 7 .
+.It Em ruleset
+The ruleset that filters and tags the events, or
+.Dv NULL
+for no rules, the default of
+.Xr quark_queue_default_attr 3 .
+The rule language is described in
+.Xr quark-ruleset 5 .
+Build a ruleset with
+.Fn quark_ruleset_parse .
+.Pp
+The queue keeps a pointer to the ruleset, not a copy, and does not free it.
+Do not free or change the ruleset until
+.Xr quark_queue_close 3 ,
+then free it with
+.Fn quark_ruleset_clear .
+.Pp
+When the queue opens,
+.Nm
+runs the ruleset once for each process found in
+.Pa /proc ,
+on an event that has only the process, so that
+.Cm poison
+rules mark those processes too.
+Nothing is delivered or dropped, and tags are discarded.
+After that,
+.Xr quark_queue_get_event 3
+evaluates it on every event.
+A queue opened with
+.Dv QQ_BYPASS
+does not evaluate the ruleset.
+.Pp
+.Nm
+fails with
+.Er EINVAL
+when the ruleset has a tag block that is not closed, and with
+.Er ENOTSUP
+when the backend does not support one of its rules, see the BACKENDS
+section of
+.Xr quark-ruleset 5 .
+The NOVA backend fails with
+.Er EFBIG
+when the ruleset has more rules than it supports.
 .El
 .Sh RETURN VALUES
 Zero on success, -1 otherwise and
@@ -185,6 +228,7 @@ Use it to test the kprobe fallback on kernels where fentry works.
 .Xr quark_queue_get_epollfd 3 ,
 .Xr quark_queue_get_event 3 ,
 .Xr quark_queue_get_stats 3 ,
+.Xr quark-ruleset 5 ,
 .Xr quark 7 ,
 .Xr quark-btf 8 ,
 .Xr quark-mon 8 ,

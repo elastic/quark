@@ -49,7 +49,8 @@
   <li>Evaluates the ruleset on the event if a ruleset is active and
       <code class="Dv">QQ_BYPASS</code> is clear. A matching
       <code class="Cm">drop</code> rule stops evaluation and drops the event
-      only if it has no tags.</li>
+      only if it has no tags. The evaluation is described in
+      <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>.</li>
   <li>Garbage collects cached events that are marked for deletion and are old
       enough. When a process exits, its event cache is marked for deletion, but
       a grace time is given before purging it so that the user might still query
@@ -261,7 +262,8 @@
       <var class="Fa">bit</var>) with the zero-based bit index to obtain the tag
       name.</dd>
   <dt id="ruleset"><a class="permalink" href="#ruleset"><i class="Em">ruleset</i></a></dt>
-  <dd>A borrowed pointer to the ruleset that evaluated the event, or
+  <dd>A pointer to the ruleset that evaluated the event, the one given to
+      <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>, or
       <code class="Dv">NULL</code> if no ruleset evaluated it. The caller owns
       the ruleset and must keep it valid until the queue closes.
     <p class="Pp">Rule evaluation updates the ruleset counters. Use a separate
@@ -310,6 +312,7 @@
     <a class="Xr" href="quark_queue_get_epollfd.3.html">quark_queue_get_epollfd(3)</a>,
     <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>,
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>,
+    <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>,
     <a class="Xr" href="quark.7.html">quark(7)</a>,
     <a class="Xr" href="quark-btf.8.html">quark-btf(8)</a>,
     <a class="Xr" href="quark-mon.8.html">quark-mon(8)</a>,
@@ -318,7 +321,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 1, 2026</td>
+    <td class="foot-date">December 4, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

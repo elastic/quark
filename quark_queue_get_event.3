@@ -41,6 +41,8 @@ is clear.
 A matching
 .Cm drop
 rule stops evaluation and drops the event only if it has no tags.
+The evaluation is described in
+.Xr quark-ruleset 5 .
 .It
 Garbage collects cached events that are marked for deletion and are old enough.
 When a process exits, its event cache is marked for deletion, but a grace time
@@ -277,7 +279,9 @@ For each set bit, call
 .Fn quark_ruleset_tag_name "event->ruleset" "bit"
 with the zero-based bit index to obtain the tag name.
 .It Em ruleset
-A borrowed pointer to the ruleset that evaluated the event, or
+A pointer to the ruleset that evaluated the event, the one given to
+.Xr quark_queue_open 3 ,
+or
 .Dv NULL
 if no ruleset evaluated it.
 The caller owns the ruleset and must keep it valid until the queue closes.
@@ -331,6 +335,7 @@ If there aren't events, NULL is returned and the user should consider calling
 .Xr quark_queue_get_epollfd 3 ,
 .Xr quark_queue_get_stats 3 ,
 .Xr quark_queue_open 3 ,
+.Xr quark-ruleset 5 ,
 .Xr quark 7 ,
 .Xr quark-btf 8 ,
 .Xr quark-mon 8 ,

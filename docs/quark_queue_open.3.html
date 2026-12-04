@@ -77,6 +77,7 @@
 	int	 cache_grace_time;	/* in milliseconds */
 	int	 hold_time;		/* in milliseconds */
 	...
+	struct quark_ruleset	*ruleset;
 };</pre>
 </div>
 <dl class="Bl-tag">
@@ -154,6 +155,36 @@
     <p class="Pp">Details are described in
         <a class="Xr" href="quark.7.html">quark(7)</a>.</p>
   </dd>
+  <dt id="ruleset"><a class="permalink" href="#ruleset"><i class="Em">ruleset</i></a></dt>
+  <dd>The ruleset that filters and tags the events, or
+      <code class="Dv">NULL</code> for no rules, the default of
+      <a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>.
+      The rule language is described in
+      <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>. Build a
+      ruleset with
+      <a class="permalink" href="#quark_ruleset_parse"><code class="Fn" id="quark_ruleset_parse">quark_ruleset_parse</code></a>().
+    <p class="Pp" id="quark_ruleset_clear">The queue keeps a pointer to the
+        ruleset, not a copy, and does not free it. Do not free or change the
+        ruleset until
+        <a class="Xr" href="quark_queue_close.3.html">quark_queue_close(3)</a>,
+        then free it with
+        <a class="permalink" href="#quark_ruleset_clear"><code class="Fn">quark_ruleset_clear</code></a>().</p>
+    <p class="Pp">When the queue opens, <code class="Nm">quark_queue_open</code>
+        runs the ruleset once for each process found in
+        <span class="Pa">/proc</span>, on an event that has only the process, so
+        that <code class="Cm">poison</code> rules mark those processes too.
+        Nothing is delivered or dropped, and tags are discarded. After that,
+        <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>
+        evaluates it on every event. A queue opened with
+        <code class="Dv">QQ_BYPASS</code> does not evaluate the ruleset.</p>
+    <p class="Pp"><code class="Nm">quark_queue_open</code> fails with
+        <code class="Er">EINVAL</code> when the ruleset has a tag block that is
+        not closed, and with <code class="Er">ENOTSUP</code> when the backend
+        does not support one of its rules, see the BACKENDS section of
+        <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>. The NOVA
+        backend fails with <code class="Er">EFBIG</code> when the ruleset has
+        more rules than it supports.</p>
+  </dd>
 </dl>
 <section class="Sh">
 <h1 class="Sh" id="RETURN_VALUES"><a class="permalink" href="#RETURN_VALUES">RETURN
@@ -184,6 +215,7 @@
     <a class="Xr" href="quark_queue_get_epollfd.3.html">quark_queue_get_epollfd(3)</a>,
     <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>,
     <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>,
+    <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>,
     <a class="Xr" href="quark.7.html">quark(7)</a>,
     <a class="Xr" href="quark-btf.8.html">quark-btf(8)</a>,
     <a class="Xr" href="quark-mon.8.html">quark-mon(8)</a>,
@@ -192,7 +224,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 1, 2026</td>
+    <td class="foot-date">December 4, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
