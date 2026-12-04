@@ -163,9 +163,10 @@
       <dd>Each
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/write.2.html">write(2)</a>,
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/pwrite.2.html">pwrite(2)</a>,
-          <a class="Lk" href="https://man7.org/linux/man-pages/man2/writev.2.html">writev(2)</a>
-          and
+          <a class="Lk" href="https://man7.org/linux/man-pages/man2/writev.2.html">writev(2)</a>,
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/pwritev.2.html">pwritev(2)</a>
+          and
+          <a class="Lk" href="https://man7.org/linux/man-pages/man2/pwritev2.2.html">pwritev2(2)</a>
           that writes at least one byte. This is the most frequent file
         event.</dd>
       <dt id="QQ_FE_TRUNCATE"><a class="permalink" href="#QQ_FE_TRUNCATE"><code class="Dv">QQ_FE_TRUNCATE</code></a></dt>
@@ -181,7 +182,8 @@
       <dt id="QQ_FE_CHOWN"><a class="permalink" href="#QQ_FE_CHOWN"><code class="Dv">QQ_FE_CHOWN</code></a></dt>
       <dd>Each successful
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/chown.2.html">chown(2)</a>,
-          <a class="Lk" href="https://man7.org/linux/man-pages/man2/fchown.2.html">fchown(2)</a>
+          <a class="Lk" href="https://man7.org/linux/man-pages/man2/fchown.2.html">fchown(2)</a>,
+          <a class="Lk" href="https://man7.org/linux/man-pages/man2/lchown.2.html">lchown(2)</a>
           or
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/fchownat.2.html">fchownat(2)</a>.</dd>
     </dl>
@@ -196,7 +198,7 @@
         are aggregated into one <code class="Dv">QUARK_EV_FILE</code> whose
         <a class="permalink" href="#change_mask"><i class="Em">change_mask</i></a>
         joins them, unless <code class="Dv">QQ_MIN_AGG</code> is set.</p>
-    <p class="Pp"><a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>
+    <p class="Pp" id="file.exec_change"><a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>
         sets it to zero, which means <code class="Dv">QQ_FE_DEFAULT</code>: all
         of the above. There is no way to select no class at all.
         <code class="Dv">QQ_FE_ALL</code> is all the classes there are, and may
@@ -206,7 +208,16 @@
         <code class="Er">EINVAL</code> if <i class="Em">file_events</i> has an
         unknown bit, or if it is not zero and <code class="Dv">QQ_FILE</code> or
         <code class="Dv">QQ_EBPF</code> is not set: the other backends have no
-        file events.</p>
+        file events. A caller that retries with
+        <code class="Dv">QQ_KPROBE</code> after <code class="Dv">QQ_EBPF</code>
+        failed must set <i class="Em">file_events</i> to zero. It also fails
+        with <code class="Er">EINVAL</code> if <i class="Em">file_events</i>
+        leaves out <code class="Dv">QQ_FE_CHMOD</code> and a rule of
+        <i class="Em">ruleset</i> has
+        <a class="permalink" href="#file.exec_change"><i class="Em">file.exec_change</i></a>,
+        which matches the chmod that makes a file executable. Only the rules
+        that <i class="Em">ruleset</i> has when
+        <code class="Nm">quark_queue_open</code> is called are checked.</p>
   </dd>
 </dl>
 <section class="Sh">

@@ -385,6 +385,12 @@ func TestFileEvents(t *testing.T) {
 	attr.FileEvents = 1 << 32
 	_, err = OpenQueue(attr)
 	require.ErrorIs(t, err, syscall.EINVAL)
+	// A file.exec_change rule without QQ_FE_CHMOD
+	attr.FileEvents = QQ_FE_WRITE
+	attr.RuleText = "pass on file.exec_change"
+	_, err = OpenQueue(attr)
+	require.ErrorIs(t, err, syscall.EINVAL)
+	attr.RuleText = ""
 
 	if os.Geteuid() != 0 {
 		t.Skip("skipping the open, needs root")

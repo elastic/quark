@@ -356,5 +356,8 @@ Changes from 0.11 to 0.12
     QQ_FE_TRUNCATE, QQ_FE_CHMOD and QQ_FE_CHOWN. Zero, what
     quark_queue_default_attr(3) sets, means QQ_FE_DEFAULT, all four, as
     before. A class that is not selected does not load its probes, so
-    leaving out QQ_FE_WRITE removes the per write events. The Go
-    QueueAttr got FileEvents, and quark-mon(8) got -f.
+    leaving out QQ_FE_WRITE removes the per write events. A mask
+    without QQ_FE_CHMOD fails with EINVAL if a rule has
+    file.exec_change, which matches the chmod that makes a file
+    executable. The Go QueueAttr got FileEvents, and quark-mon(8) got
+    -f.

@@ -373,10 +373,7 @@ type QueueAttr struct {
 	// RuleText is a ruleset in the rule DSL, parsed and installed on
 	// the queue by OpenQueue. Empty means no rules. Processes matched
 	// by poison rules carry the tag in Process.PoisonTag.
-	RuleText string
-	// FileEvents is a mask of QQ_FE_*, the modify events that QQ_FILE
-	// collects. Zero means QQ_FE_DEFAULT. Non-zero requires QQ_FILE
-	// and QQ_EBPF.
+	RuleText   string
 	FileEvents int
 }
 

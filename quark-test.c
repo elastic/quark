@@ -2655,6 +2655,7 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue_attr	 bad;
 	struct quark_queue	 qq;
+	struct quark_ruleset	 ruleset;
 	int			 i, kprobe, saw;
 	struct {
 		int	fe;
@@ -2693,6 +2694,24 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	bad.file_events = QQ_FE_WRITE;
 	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
 		errx(1, "file_events with QQ_KPROBE not rejected");
+	/*
+	 * A file.exec_change rule, in any rule of the ruleset, matches a chmod:
+	 * it needs QQ_FE_CHMOD, and opens with it.
+	 */
+	bad = *qa;
+	bad.file_events = QQ_FE_WRITE | QQ_FE_TRUNCATE | QQ_FE_CHOWN;
+	ruleset_from_string(&ruleset,
+	    "pass on process.pid 1\n"
+	    "drop on file.path /tmp/* file.exec_change\n");
+	bad.ruleset = &ruleset;
+	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
+		errx(1, "file.exec_change rule without QQ_FE_CHMOD not "
+		    "rejected");
+	bad.file_events |= QQ_FE_CHMOD;
+	if (quark_queue_open(&qq, &bad) != 0)
+		err(1, "file.exec_change rule with QQ_FE_CHMOD");
+	quark_queue_close(&qq);
+	quark_ruleset_clear(&ruleset);
 
 	/*
 	 * Run the cases with fentry, then with the kprobe fallback, unless
@@ -6464,9 +6483,16 @@ t_rule_exec_change(const struct test *t, struct quark_queue_attr *qa)
 	char				 transientpath[] = "/tmp/quark-test-exectransient.XXXXXX";
 	char				 modpath[] = "/tmp/quark-test-execmod.XXXXXX";
 	char				 plainpath[] = "/tmp/quark-test-plain.XXXXXX";
-	int				 execfd, transientfd, modfd, plainfd;
+	char				 createpath[64];
+	int				 execfd, transientfd, modfd, plainfd, createfd;
+	mode_t				 omask;
 	char				*text_ruleset;
 
+	/* createpath is created executable once we watch, it must not exist */
+	snprintf(createpath, sizeof(createpath),
+	    "/tmp/quark-test-execcreate.%d", getpid());
+	if (unlink(createpath) == -1 && errno != ENOENT)
+		err(1, "unlink");
 	if ((execfd = mkstemp(execpath)) == -1)
 		err(1, "mkstemp");
 	if ((transientfd = mkstemp(transientpath)) == -1)
@@ -6532,6 +6558,19 @@ t_rule_exec_change(const struct test *t, struct quark_queue_attr *qa)
 	close(transientfd);
 	if (unlink(transientpath) == -1)
 		err(1, "unlink");
+	/*
+	 * Create createpath executable, without a chmod, must pass: the create
+	 * matches by itself, whatever file_events says about chmod.
+	 */
+	omask = umask(022);
+	createfd = open(createpath, O_CREAT | O_EXCL | O_WRONLY, 0755);
+	if (createfd == -1)
+		err(1, "open %s", createpath);
+	umask(omask);
+	assert(write(createfd, "1", 1) == 1);
+	close(createfd);
+	if (unlink(createpath) == -1)
+		err(1, "unlink");
 
 	qev = drain_for_pid(&qq, getpid());
 	assert(qev->events & QUARK_EV_FILE);
@@ -6549,6 +6588,15 @@ t_rule_exec_change(const struct test *t, struct quark_queue_attr *qa)
 	assert(qev->file->mode & (S_IXUSR | S_IXGRP | S_IXOTH));
 	/* The transient executable change must hit the rule too */
 	assert(pass_rule->hits == 2);
+
+	qev = drain_for_pid(&qq, getpid());
+	assert(qev->events & QUARK_EV_FILE);
+	assert(!strcmp(qev->file->path, createpath));
+	assert(qev->file->op_mask & QUARK_FILE_OP_CREATE);
+	assert(!(qev->file->change_mask & QUARK_FILE_CH_PERMS));
+	assert(qev->file->mode & (S_IXUSR | S_IXGRP | S_IXOTH));
+	/* The executable create must hit the rule without a chmod */
+	assert(pass_rule->hits == 3);
 	/* evals must be bigger than hits, since it must have dropped others */
 	assert(pass_rule->evals > pass_rule->hits);
 

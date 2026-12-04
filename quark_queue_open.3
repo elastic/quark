@@ -170,9 +170,10 @@ collect, a bitmask of:
 Each
 .Lk https://man7.org/linux/man-pages/man2/write.2.html write(2) ,
 .Lk https://man7.org/linux/man-pages/man2/pwrite.2.html pwrite(2) ,
-.Lk https://man7.org/linux/man-pages/man2/writev.2.html writev(2)
-and
+.Lk https://man7.org/linux/man-pages/man2/writev.2.html writev(2) ,
 .Lk https://man7.org/linux/man-pages/man2/pwritev.2.html pwritev(2)
+and
+.Lk https://man7.org/linux/man-pages/man2/pwritev2.2.html pwritev2(2)
 that writes at least one byte.
 This is the most frequent file event.
 .It Dv QQ_FE_TRUNCATE
@@ -189,7 +190,8 @@ or
 .It Dv QQ_FE_CHOWN
 Each successful
 .Lk https://man7.org/linux/man-pages/man2/chown.2.html chown(2) ,
-.Lk https://man7.org/linux/man-pages/man2/fchown.2.html fchown(2)
+.Lk https://man7.org/linux/man-pages/man2/fchown.2.html fchown(2) ,
+.Lk https://man7.org/linux/man-pages/man2/lchown.2.html lchown(2)
 or
 .Lk https://man7.org/linux/man-pages/man2/fchownat.2.html fchownat(2) .
 .El
@@ -230,6 +232,29 @@ has an unknown bit, or if it is not zero and
 or
 .Dv QQ_EBPF
 is not set: the other backends have no file events.
+A caller that retries with
+.Dv QQ_KPROBE
+after
+.Dv QQ_EBPF
+failed must set
+.Em file_events
+to zero.
+It also fails with
+.Er EINVAL
+if
+.Em file_events
+leaves out
+.Dv QQ_FE_CHMOD
+and a rule of
+.Em ruleset
+has
+.Em file.exec_change ,
+which matches the chmod that makes a file executable.
+Only the rules that
+.Em ruleset
+has when
+.Nm
+is called are checked.
 .El
 .Sh RETURN VALUES
 Zero on success, -1 otherwise and
