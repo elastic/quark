@@ -508,12 +508,10 @@ static int do_filp_open__exit(struct file *f, bool open_write_only)
             prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_CREATE,
                                         EBPF_FILE_CHANGE_TYPE_UNKNOWN, false);
     } else {
-        // check if memfd file is being opened
-        struct path p              = BPF_CORE_READ(f, f_path);
-        struct dentry *curr_dentry = BPF_CORE_READ(&p, dentry);
+        // check if memfd file is being opened, on the dentry read above
         // only the name pointer, not the whole qstr: 4.18 has no stack to spare
-        const unsigned char *name  = BPF_CORE_READ(curr_dentry, d_name.name);
-        char buf_filename[8]       = {0};
+        const unsigned char *name = BPF_CORE_READ(de, d_name.name);
+        char buf_filename[8]      = {0};
         int ret = bpf_probe_read_kernel_str(buf_filename, sizeof(MEMFD_STRING), (void *)name);
         if (ret <= 0) {
             bpf_printk("could not read d_name at %p\n", name);
@@ -523,7 +521,7 @@ static int do_filp_open__exit(struct file *f, bool open_write_only)
         // anonymous file, whose dentry has no parent (d_alloc_pseudo(), through
         // alloc_file_pseudo() after 4.18), not a file a user named memfd:x
         int is_memfd = is_equal_prefix(MEMFD_STRING, buf_filename, sizeof(MEMFD_STRING) - 1) &&
-                       BPF_CORE_READ(curr_dentry, d_parent) == curr_dentry;
+                       BPF_CORE_READ(de, d_parent) == de;
         if (is_memfd) {
             // generate a memfd file open event
             if (!open_write_only)
@@ -545,8 +543,7 @@ static int do_filp_open__exit(struct file *f, bool open_write_only)
         if (open_write_only)
             goto out;
 
-        struct vfsmount *curr_vfsmount = BPF_CORE_READ(&p, mnt);
-        const char *fs_type_name       = BPF_CORE_READ(curr_vfsmount, mnt_sb, s_type, name);
+        const char *fs_type_name = BPF_CORE_READ(f, f_path.mnt, mnt_sb, s_type, name);
 
         // check if /dev/shm shared memory file is being opened
         // first check if fs is tmpfs
