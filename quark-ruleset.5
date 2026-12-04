@@ -466,6 +466,10 @@ and
 The NOVA backend rejects these three fields,
 .Cm file.exec_change ,
 value lists with more than one value and tag blocks.
+It also evaluates the rules in the kernel, on each fork, exec and exit
+before aggregation, and drops there an event that a rule does not pass.
+There only the exec has
+.Cm process.exe .
 The kprobe backend has no file events, so it accepts
 .Cm file.path
 and
