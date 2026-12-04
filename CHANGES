@@ -395,11 +395,14 @@ Changes from 0.11 to 0.12
     seen by an event now includes the boottime offset of the namespace,
     as /proc does since Linux 5.11, so both give the same value.
     Kernels whose /proc doesn't include the offset are unchanged.
-  o An event with a start time that differs, in clock ticks, from the
-    one of the cached process with the same pid is of another process,
-    the exit of the cached one was lost. It gets a new quark_process{}
-    and entity id, as a fork for a pid that exited does. This is done
-    for fork, exec, exit, id change and getpid events. An event of an
-    older process than the cached one is dropped and counted in the
-    new quark_queue_stats.stale_process_events, Go
-    Stats.StaleProcessEvents.
+  o Improve handling of re-used pids. When quark misses the exit of a
+    process and a new process gets its pid, the new process now gets its
+    own quark_process{} and proc_entity_id. It used to take over the
+    entry of the old process, keeping its entity_id and other details.
+    quark tells the two apart by their start times, from the first fork,
+    exec, exit, id change or getpid event of the new process, and no
+    longer merges events of the two into one quark_event. An event of
+    the old process that arrives after quark knows the new one is
+    dropped, and counted in the new
+    quark_queue_stats.stale_process_events (Go:
+    Stats.StaleProcessEvents), which should stay near zero.

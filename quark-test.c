@@ -1984,10 +1984,8 @@ t_entity_id_timens(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * A fork on a pid we still have cached from a process whose exit we never saw
- * (or saw but gc didn't collect) is a different process: it must get its own
- * entity_id, while events of the same process, with a start time differing
- * below clock tick resolution, must keep it.
+ * Queues a made up process event, as if the kernel had sent it. inject_task()
+ * also returns the event quark makes of it.
  */
 static void
 queue_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime)
@@ -2013,13 +2011,20 @@ inject_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime)
 	return (drain_for_pid(qq, pid));
 }
 
+/*
+ * Three processes use the same pid one after the other, told apart only by
+ * their start times. Events of one process must keep its entity_id, even when
+ * their start times differ by less than a clock tick, as /proc only has ticks.
+ * A process with a later start time is a new one and must get a new entity_id,
+ * whether or not we saw the exit of the one before.
+ */
 static int
 t_entity_id_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue		 qq;
 	const struct quark_event	*qev;
 	char				 first[17], second[17];
-	/* Above any pid_max (4194304), we're the only ones to know about it */
+	/* Above the highest possible pid (4194304), no real process has it */
 	const u32			 pid = 0x7ffffff0;
 	const u64			 tick = NS_PER_S / sysconf(_SC_CLK_TCK);
 	const u64			 start1 = 1000 * NS_PER_S + 3 * tick;
@@ -2032,12 +2037,12 @@ t_entity_id_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 	assert(qev->process->proc_entity_id[0] != 0);
 	strlcpy(first, qev->process->proc_entity_id, sizeof(first));
 
-	/* Same process, different sub-tick precision, same id */
+	/* Same process, start time differs by less than a tick: same id */
 	qev = inject_task(&qq, RAW_EXIT_THREAD, pid, start1 + 5678);
 	assert(!strcmp(qev->process->proc_entity_id, first));
 	assert(qev->process->flags & QUARK_F_EXIT);
 
-	/* The exit was seen, but gc hasn't collected: a new process */
+	/* A fork while the exited process is still cached: a new process */
 	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1 + 10 * tick);
 	assert(qev->process->proc_entity_id[0] != 0);
 	assert(strcmp(qev->process->proc_entity_id, first));
@@ -2045,7 +2050,7 @@ t_entity_id_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 	assert(qev->process->proc_time_boot == start1 + 10 * tick);
 	strlcpy(second, qev->process->proc_entity_id, sizeof(second));
 
-	/* Its exit is lost, the next process is only seen by its own exit */
+	/* Its exit is missed, and the next process is first seen by its exit */
 	qev = inject_task(&qq, RAW_EXIT_THREAD, pid, start1 + 20 * tick);
 	assert(strcmp(qev->process->proc_entity_id, second));
 	assert(strcmp(qev->process->proc_entity_id, first));
@@ -2056,8 +2061,9 @@ t_entity_id_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * Pid reuse seen first by an id change or getpid event: the entry must not
- * keep the previous process' entity_id, poison tag or entry leader.
+ * The exit of a process is missed, and a new process with its pid is first
+ * seen by an event of type, an id change or getpid. The new process must not
+ * keep the entity_id, poison tag or entry leader of the old one.
  */
 static int
 entity_id_reuse_event(struct quark_queue_attr *qa, int type)
@@ -2082,7 +2088,7 @@ entity_id_reuse_event(struct quark_queue_attr *qa, int type)
 	qp->proc_entry_leader = 4242;
 	qp->proc_entry_leader_type = QUARK_ELT_TERM;
 
-	/* Exit lost, a new process shows up through this event only */
+	/* The exit is missed, a new process is first seen by this event */
 	qev = inject_task(&qq, type, pid, start1 + 10 * tick);
 	assert(qev->process != NULL);
 	assert(qev->process->proc_entity_id[0] != 0);
@@ -2109,10 +2115,11 @@ t_entity_id_reuse_getpid(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * Two occupants of a pid with both their events queued, they must not
- * aggregate, the second gets its own entity_id. Then an event of an older
- * occupant, as from a pid that was reused while we were starting, is dropped
- * and leaves the newer one alone.
+ * Events of two processes that had the same pid are queued together. quark
+ * must not merge them into one event, and the second process gets its own
+ * entity_id. Then an event of the older process arrives after we know the
+ * newer one, as when a pid is reused while the queue opens. It must be dropped
+ * and counted, and leave the newer process as it is.
  */
 static int
 t_entity_id_pid_reuse_queued(const struct test *t,
@@ -2139,7 +2146,7 @@ t_entity_id_pid_reuse_queued(const struct test *t,
 	assert(strcmp(qev->process->proc_entity_id, first));
 	strlcpy(second, qev->process->proc_entity_id, sizeof(second));
 
-	/* The older one is dropped, the getpid after it is ours */
+	/* The older process's exit is dropped, the getpid is the newer's */
 	queue_task(&qq, RAW_EXIT_THREAD, pid, start1);
 	queue_task(&qq, RAW_GETPID, pid, start1 + 10 * tick);
 	qev = drain_for_pid(&qq, pid);

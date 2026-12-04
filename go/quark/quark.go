@@ -392,7 +392,7 @@ type Stats struct {
 	Lost                  uint64
 	GarbageCollections    uint64
 	RetainedProcesses     uint64 // Exited, kept only for the relations of others.
-	StaleProcessEvents    uint64 // Dropped, of a process older than the cached one.
+	StaleProcessEvents    uint64 // Events dropped, of an older process on a reused pid.
 	BPFStateLost          uint64
 	BPFMetadataLost       uint64
 	BPFRetprobeMissed     uint64

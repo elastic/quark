@@ -965,7 +965,7 @@ struct quark_queue_stats {
 	u64	lost;
 	u64	garbage_collections;
 	u64	retained_processes; /* exited, kept only for relations */
-	u64	stale_process_events; /* dropped, of a process older than the cached */
+	u64	stale_process_events; /* dropped, older process on a reused pid */
 	u64	bpf_state_lost; /* discarded/rejected BPF invocation frames */
 	u64	bpf_metadata_lost; /* metadata capture failed for an operation */
 	u64	bpf_retprobe_missed; /* tracefs misses; may overlap state_lost */

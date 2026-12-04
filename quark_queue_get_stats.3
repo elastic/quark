@@ -77,10 +77,9 @@ in
 Each process is related to at most four others, so this is at most four times
 the number of other processes in the cache.
 .It Em stale_process_events
-A counter of process events dropped because they are of a process older than
-the cached one with the same pid, as told by their start times.
-It is expected to stay near zero, a pid has to be reused while the queue is
-being opened.
+A counter of process events dropped because they are of a process that already
+exited and gave its pid to a newer process quark knows about.
+The two are told apart by their start times.
 .It Em bpf_state_lost
 Discarded or rejected BPF invocation frames: bounded-depth or map exhaustion,
 missed-return recovery, task exit with pending state, or ambiguous metadata.

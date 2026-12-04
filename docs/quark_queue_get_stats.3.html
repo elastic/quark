@@ -91,10 +91,9 @@
       Each process is related to at most four others, so this is at most four
       times the number of other processes in the cache.</dd>
   <dt id="stale_process_events"><a class="permalink" href="#stale_process_events"><i class="Em">stale_process_events</i></a></dt>
-  <dd>A counter of process events dropped because they are of a process older
-      than the cached one with the same pid, as told by their start times. It is
-      expected to stay near zero, a pid has to be reused while the queue is
-      being opened.</dd>
+  <dd>A counter of process events dropped because they are of a process that
+      already exited and gave its pid to a newer process quark knows about. The
+      two are told apart by their start times.</dd>
   <dt id="bpf_state_lost"><a class="permalink" href="#bpf_state_lost"><i class="Em">bpf_state_lost</i></a></dt>
   <dd>Discarded or rejected BPF invocation frames: bounded-depth or map
       exhaustion, missed-return recovery, task exit with pending state, or
@@ -140,7 +139,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 2, 2026</td>
+    <td class="foot-date">December 4, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

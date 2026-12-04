@@ -3295,7 +3295,7 @@ quark_cmdline_iter_next(struct quark_cmdline_iter *qcmdi)
 	return (arg);
 }
 
-/* The task of a raw event, or NULL if it carries none */
+/* The process info a raw event carries, or NULL if its type has none */
 static const struct raw_task *
 raw_event_task(const struct raw_event *src)
 {
@@ -3317,9 +3317,12 @@ raw_event_task(const struct raw_event *src)
 }
 
 /*
- * Two start times that differ in clock ticks are of two processes. Ticks,
- * because a process scraped from /proc only has that resolution. Returns > 0 if
- * b is newer than a, < 0 if older and 0 if the same or if one is unknown.
+ * Compares the start times of two processes with the same pid, to tell if they
+ * are one process or two. Returns > 0 if b started later than a, < 0 if
+ * earlier, and 0 if they are the same process or we can't tell, as when a start
+ * time is 0. Start times are compared in clock ticks (usually 1/100 of a
+ * second), as that is all /proc has for a process we found there, while events
+ * have nanoseconds.
  */
 static int
 start_boottime_cmp(u64 a, u64 b)
@@ -3531,8 +3534,11 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 		start_cmp = start_boottime_cmp(qp->proc_time_boot,
 		    raw_task->start_boottime + qq->timens_boottime);
 	/*
-	 * An event of a process older than the one we know, its pid was reused
-	 * while we were starting. The newer one stays.
+	 * The event is of a process that started before the one we have for
+	 * this pid, so it is of an older process that has since exited and
+	 * given its pid away. This happens when the pid is reused while the
+	 * queue opens: we found the new process in /proc, but events of the
+	 * old one were still on their way. Drop the event, keep what we have.
 	 */
 	if (start_cmp < 0) {
 		qq->stats.stale_process_events++;
@@ -3543,9 +3549,9 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 	 * it away but stays until freed, relations might point to it. So does
 	 * a retained one on any event, a new process whose fork went unseen. A
 	 * kprobe thread event is a fork of a live process from the same opid,
-	 * the exit of one of its threads sets QUARK_F_EXIT. An event with a
-	 * newer start time is also a new process, the exit of the one we know
-	 * was lost.
+	 * the exit of one of its threads sets QUARK_F_EXIT. Any event with a
+	 * later start time than the process we have is also of a new process
+	 * on a reused pid, and we missed the exit of the old one.
 	 */
 	if (qp->retained || (src->type == RAW_WAKE_UP_NEW_TASK &&
 	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid) ||
@@ -5644,7 +5650,7 @@ can_aggregate(struct quark_queue *qq, struct raw_event *p, struct raw_event *c)
 	if (p->pid != c->pid)
 		return (0);
 
-	/* Nor can two processes that had the same pid */
+	/* Nor can two processes that had the same pid, one after the other */
 	if ((pt = raw_event_task(p)) != NULL &&
 	    (ct = raw_event_task(c)) != NULL &&
 	    start_boottime_cmp(pt->start_boottime, ct->start_boottime) != 0)

@@ -228,12 +228,13 @@
           <a class="permalink" href="#pid"><i class="Em" id="pid">pid</i></a>
           and <i class="Em">proc_time_boot</i> , so it is the same if the
           process was seen by an event or by <span class="Pa">/proc</span>, and
-          does not repeat across hosts or boots. A process that takes over the
-          pid of one whose exit was lost is told apart by its start time and
-          gets a new <var class="Vt">quark_process</var> and id, on its first
-          fork, exec, exit, id change or getpid event. Start times are the ones
-          of the time namespace quark runs in, an id is not comparable with one
-          made in another time namespace.</dd>
+          does not repeat across hosts or boots. If quark misses the exit of a
+          process and another process gets its pid, the two are told apart by
+          their start times: the new process gets its own
+          <var class="Vt">quark_process</var> and id from its first fork, exec,
+          exit, id change or getpid event. Start times are the ones of the time
+          namespace quark runs in, an id is not comparable with one made in
+          another time namespace.</dd>
       <dt id="QUARK_F_EXIT"><a class="permalink" href="#QUARK_F_EXIT"><code class="Dv">QUARK_F_EXIT</code></a></dt>
       <dd><a class="permalink" href="#exit_code"><i class="Em" id="exit_code">exit_code</i></a>
           and <i class="Em">exit_time_event</i> are valid.
