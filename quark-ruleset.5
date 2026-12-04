@@ -8,9 +8,6 @@
 A ruleset decides which
 .Xr quark 7
 events are delivered, and sets tags on them.
-.Xr quark-mon 8
-reads a ruleset from a file with
-.Fl r .
 A program parses one with
 .Fn quark_ruleset_parse
 and passes it to
@@ -27,30 +24,17 @@ drop on process.uid 0 process.exe /usr/bin/*
 pass on any
 .Ed
 .Pp
+The actions are
+.Cm pass ,
+.Cm drop
+and
+.Cm poison Ar N ,
+see
+.Sx Order .
 A
 .Sq #
 starts a comment that ends at the end of the line.
 Blank lines are ignored.
-.Ss Actions
-.Bl -tag -width "poison N"
-.It Cm pass
-The event is delivered, and the evaluation ends.
-.It Cm drop
-The event is dropped, unless it has a tag, see
-.Sx TAG BLOCKS .
-The evaluation ends.
-.It Cm poison Ar N
-The process of the event gets the poison tag
-.Ar N ,
-which the
-.Cm poison
-field matches.
-The process keeps it for its later events, and its children inherit it.
-The evaluation goes on.
-.El
-.Pp
-.Sx EVALUATION
-describes how the actions and the tag blocks work together.
 .Ss Fields
 All fields of a rule must match.
 A field without data for the event, like
@@ -67,10 +51,7 @@ and
 .Cm process.ppid 0
 are rejected.
 .It Cm process.exe Ar path
-The executable of the process, the
-.Em exe
-of
-.Xr quark_event_dump 3 .
+The executable of the process.
 For a script, it is the interpreter: a
 .Dq #!/bin/sh
 script matches
@@ -83,17 +64,21 @@ The kprobe backend reports the path given to
 .It Cm file.path Ar path
 The path of the file of a file event.
 .It Cm file.exec_change
-A file was created, or its permissions changed, and it is executable
-afterwards.
-This field takes no value.
+A file event that creates a file or changes its permissions, where the
+file has an execute bit, for the user, the group or others, afterwards.
+The field takes no value, it is the whole condition, as in
+.Dq on file.exec_change .
 .It Cm event.scope Ar container | host | unknown
 See
 .Sx CONTAINER SCOPE .
 .It Cm pod.name Ar name
-The name of the Kubernetes pod of the process container.
+The name of the Kubernetes pod of the process container, as given to
+.Fn quark_pod_create
+or reported by quark-kube-talker.
 .It Cm container.image Ar image
-The image reference of the process container, exactly as Kubernetes reports
-it, or as given to the container API, as in
+The image of the process container, as given to
+.Fn quark_container_create
+or reported by quark-kube-talker, as in
 .Dq container.image docker.io/library/nginx:1.25 .
 .It Cm poison Ar N
 The process has the poison tag
@@ -113,17 +98,14 @@ So
 .Dq file.path /etc/*
 matches every file under
 .Pa /etc ,
+.Dq file.path /etc/*/config
+matches
+.Pa /etc/a/config
+and
+.Pa /etc/a/b/config ,
 and
 .Dq container.image */nginx:1.25
 matches that image from any registry.
-.Cm pod.name
-and
-.Cm container.image
-require container metadata, from quark-kube-talker, see
-.Fl K
-in
-.Xr quark-mon 8 ,
-or from the container API of the library.
 .Ss Quoting
 A value with a blank, a
 .Sq # ,
@@ -146,62 +128,38 @@ A word with a quote or an escaped character in it is always a value, so
 is the same as
 .Ql \(dqany\(dq .
 .Pp
-A value spelled like
+The values
 .Cm pass ,
 .Cm drop ,
 .Cm on ,
 .Cm tag
-or
+and
 .Cm except
-needs no quotes, as in
+need no quotes, as in
 .Ql drop on pod.name tag .
-A value spelled like a field name, including
+A field name, including
 .Cm poison ,
-must be quoted, as in
-.Ql drop on pod.name \(dqprocess.exe\(dq ,
-since unquoted it is read as the next field and the rule fails to load.
-So must
-.Ql \(dqany\(dq :
-unquoted after a field,
+and
 .Cm any
-is an error, it means every event only after
-.Cm on .
-A
-.Sq *
-matches every value of a text field, see
-.Sx Fields .
-A program that writes rules should quote every value, so that a new word
-of the language never changes the meaning of its rules.
+must be quoted as a value, as in
+.Ql drop on pod.name \(dqprocess.exe\(dq .
+A program that writes rules should quote every value.
 .Ss Line continuation
 A
 .Sq \e
-at the end of a line continues the rule on the next line.
-The next line is joined to the end of the line, so a blank before the
+at the end of a line joins the next line to it.
+Two words need a blank before the
 .Sq \e
-or at the start of the next line is needed between two words.
+or at the start of the next line.
 A word split by a
 .Sq \e
-is always a value, so a word of the language must stay on one line.
-The
+is a value, so a word of the language stays on one line.
+Inside quotes, a
 .Sq \e
-must be the last character of the line, a
-.Sq \e
-before a blank makes the blank part of a value:
+is no continuation.
 .Bd -literal -offset indent
 drop on process.uid 0 \e
 	process.exe /usr/bin/*
-.Ed
-.Pp
-A
-.Sq \e
-inside quotes is no continuation.
-To continue a quoted value, close the quotes before the
-.Sq \e
-and open them again at the very start of the next line, since a blank
-there would end the value:
-.Bd -literal -offset indent
-drop on process.exe "/opt/my "\e
-"app/*"
 .Ed
 .Sh VALUE LISTS
 A field can take a list of values in braces.
@@ -214,8 +172,6 @@ This rule drops an event from root or uid 1000 that runs a program in
 .Pa /bin
 or curl.
 A list may span lines, and an empty list is an error.
-.Cm file.exec_change
-takes no list.
 .Sh TAG BLOCKS
 A tag block sets a named tag on the event.
 It has
@@ -245,42 +201,24 @@ other than ssh, or any program of root other than ssh, gets the tag
 The name is
 .Sy log
 or
-.Sy alert ,
-the actions of a Defend for Containers response.
+.Sy alert .
 The
 .Sq {
-follows the name, and the
+ends the first line, and the
 .Sq }
 has a line of its own.
-Blank lines and comments are allowed inside the block.
-A block needs at least one
+A block needs an
 .Cm on
-line, and the
-.Cm except on
-lines come first.
-An
-.Cm except on
-line needs a field,
-.Cm any
-is an error there.
-A block holds no
-.Cm pass ,
-.Cm drop
-or
-.Cm poison
-rule and no other block.
+line, and
+.Cm except on any
+is an error.
+A block holds no other rule or block.
 Blocks with the same name are alternatives.
 No rule tests a tag.
-.Pp
-.Xr quark_event_dump 3
-prints the tag names of an event, and
-.Xr quark_queue_get_event 3
-describes how to read them.
 .Sh EVALUATION
 Quark evaluates the ruleset once for each event, in
-.Xr quark_queue_get_event 3 ,
-after it aggregates the event and adds the process data.
-So a rule sees the event as it is delivered: a fork, exec and exit of one
+.Xr quark_queue_get_event 3 .
+A rule sees the aggregated event, where the fork, exec and exit of one
 process can be one event, see
 .Xr quark 7 .
 A queue opened with
@@ -300,7 +238,12 @@ The event is dropped if it has no tag, and delivered otherwise.
 .It Cm poison Ar N
 The process of the event gets the poison tag
 .Ar N ,
-and the evaluation goes on with the next rule.
+which the
+.Cm poison
+field matches.
+It keeps the tag for its later events, and the processes that it forks
+later inherit it.
+The evaluation goes on.
 An event without a process gets no poison tag.
 .It a tag block
 The block may set its tag, and the evaluation goes on with the rule after
@@ -314,27 +257,15 @@ or
 rule matches, the evaluation ends after the last rule, and the event is
 delivered.
 .Ss Inside a tag block
-.Bl -bullet
-.It
-When the event already has the tag of the block, from an earlier block
-with the same name, the block is skipped.
-.It
-The
+A block is skipped when the event already has its tag.
+Otherwise its lines are evaluated in order.
+A matching
 .Cm except on
-lines are evaluated in order.
-When one matches, the evaluation leaves the block, and the block sets no
-tag.
-Other blocks are not affected, and the tags that the event already has
-stay.
-.It
-Then the
+line leaves the block without the tag.
+The first matching
 .Cm on
-lines are evaluated in order.
-The first that matches sets the tag, and the evaluation leaves the block.
-The later lines of the block are not evaluated.
-.It
-When no line matches, the block sets no tag.
-.El
+line sets the tag and leaves the block.
+A block does not change the tags of other blocks.
 .Ss Delivery
 The event keeps the tags that it has when the evaluation ends.
 Whether it is delivered depends on how the evaluation ends:
@@ -421,12 +352,20 @@ gets
 .Sy log ,
 and every other event is dropped by the last rule.
 .Ss The existing processes
+When the queue opens,
 .Xr quark_queue_open 3
-evaluates the ruleset once on each process that exists when the queue
-opens, so that
+runs the ruleset once for each process found in
+.Pa /proc ,
+on an event that has only the process, so that
 .Cm poison
-rules apply to them too.
-This sets no tag and drops nothing, and the order above applies: a
+rules mark those processes too.
+Nothing is delivered or dropped, and tags are discarded.
+The event has no file, so
+.Cm file.path
+and
+.Cm file.exec_change
+do not match.
+The order above applies: a
 .Cm pass
 or
 .Cm drop
@@ -443,22 +382,11 @@ field puts every event in exactly one of three scopes:
 .Bl -tag -width "container"
 .It Cm container
 The last component of the process cgroup is a container scope of the
-systemd cgroup driver, like
-.Pa cri-containerd-<id>.scope
-or
-.Pa crio-<id>.scope ,
+systemd cgroup driver,
+.Pa <runtime>-<id>.scope ,
 where
 .Ar id
 is the container ID in lowercase hex.
-This is the kubeadm default since Kubernetes 1.22.
-A path relative to a cgroup namespace also identifies a container when
-it ends in a recognized container scope, such as
-.Pa /../cri-containerd-<id>.scope .
-Host units that share the prefix, like the conmon monitor in
-.Pa crio-conmon-<id>.scope
-or the service
-.Pa crio-wipe.service ,
-are not containers.
 .It Cm host
 The process cgroup is an absolute path under
 .Pa /init.scope ,
@@ -518,19 +446,13 @@ fork, exec or exit, or when quark started.
 A process that moves to another cgroup without an exec keeps its old
 scope until its next exec or its exit.
 .Pp
-For the processes that exist when quark starts, quark reads the cgroup
-from
-.Pa /proc .
-The kernel shows it relative to the cgroup namespace of quark, even with
-the host PID namespace or a host
-.Pa /proc .
-In a private cgroup namespace rooted below the hierarchy root, such as
-the one of a container, a host process that already exists is
+For a process that exists when quark starts, quark reads the cgroup from
+.Pa /proc ,
+relative to its own cgroup namespace.
+In a cgroup namespace rooted below the hierarchy root, as in a container,
+such a host process is
 .Cm unknown
 until its next exec or its exit.
-If quark runs in a container that has its own systemd, the units of
-that container can be
-.Cm host .
 .Pp
 The field is only supported by the EBPF backend.
 .Sh BACKENDS
@@ -579,15 +501,8 @@ and
 any other file event gets
 .Sy log ,
 and an event without a file is dropped.
-Save the ruleset to
-.Pa rules.conf .
-To capture file events and apply the ruleset, without the unfiltered
-initial snapshot, run
-.Dl quark-mon -Fs -r rules.conf
 .Sh SEE ALSO
-.Xr quark_event_dump 3 ,
 .Xr quark_process_iter 3 ,
 .Xr quark_queue_get_event 3 ,
 .Xr quark_queue_open 3 ,
-.Xr quark 7 ,
-.Xr quark-mon 8
+.Xr quark 7

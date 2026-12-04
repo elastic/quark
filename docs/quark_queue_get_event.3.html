@@ -262,7 +262,8 @@
       <var class="Fa">bit</var>) with the zero-based bit index to obtain the tag
       name.</dd>
   <dt id="ruleset"><a class="permalink" href="#ruleset"><i class="Em">ruleset</i></a></dt>
-  <dd>A borrowed pointer to the ruleset that evaluated the event, or
+  <dd>A pointer to the ruleset that evaluated the event, the one given to
+      <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>, or
       <code class="Dv">NULL</code> if no ruleset evaluated it. The caller owns
       the ruleset and must keep it valid until the queue closes.
     <p class="Pp">Rule evaluation updates the ruleset counters. Use a separate

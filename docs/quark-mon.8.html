@@ -163,7 +163,9 @@ The <code class="Nm">quark-mon</code> program listens to all incoming
     <var class="Ar">rulefile</var></dt>
   <dd>Read a ruleset from <var class="Ar">rulefile</var>, use
       <i class="Em">-</i> for stdin. The rules filter and tag the events, the
-      initial snapshot is not filtered. The tags are printed in a
+      initial snapshot is not filtered. The <code class="Cm">file.path</code>
+      and <code class="Cm">file.exec_change</code> fields need file events, see
+      <code class="Fl">-F</code>. The tags are printed in a
       <a class="permalink" href="#TAGS"><b class="Sy" id="TAGS">TAGS</b></a>
       line. The rule language is described in
       <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>:

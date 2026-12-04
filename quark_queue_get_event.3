@@ -279,7 +279,9 @@ For each set bit, call
 .Fn quark_ruleset_tag_name "event->ruleset" "bit"
 with the zero-based bit index to obtain the tag name.
 .It Em ruleset
-A borrowed pointer to the ruleset that evaluated the event, or
+A pointer to the ruleset that evaluated the event, the one given to
+.Xr quark_queue_open 3 ,
+or
 .Dv NULL
 if no ruleset evaluated it.
 The caller owns the ruleset and must keep it valid until the queue closes.

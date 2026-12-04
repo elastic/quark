@@ -169,20 +169,22 @@ for no rules, the default of
 The rule language is described in
 .Xr quark-ruleset 5 .
 Build a ruleset with
-.Fn quark_ruleset_parse ,
-and free it with
+.Fn quark_ruleset_parse .
+.Pp
+The queue keeps a pointer to the ruleset, not a copy, and does not free it.
+Do not free or change the ruleset until
+.Xr quark_queue_close 3 ,
+then free it with
 .Fn quark_ruleset_clear .
 .Pp
-The queue borrows the ruleset, it does not copy it.
-Keep it valid and unchanged until
-.Xr quark_queue_close 3 ,
-then free it.
-.Pp
+When the queue opens,
 .Nm
-evaluates the ruleset once on each process that exists when the queue
-opens, so that
+runs the ruleset once for each process found in
+.Pa /proc ,
+on an event that has only the process, so that
 .Cm poison
-rules apply to them too.
+rules mark those processes too.
+Nothing is delivered or dropped, and tags are discarded.
 After that,
 .Xr quark_queue_get_event 3
 evaluates it on every event.
