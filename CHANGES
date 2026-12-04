@@ -436,3 +436,10 @@ Changes from 0.11 to 0.12
     fail too, the queue opens without mknod events. In kprobe mode, and
     with the syscall kprobes, a raw tracepoint on every syscall exit ends
     the state, a filter on the syscall number when no mknod runs.
+  o The EBPF backend resolved the path of a disconnected dentry to the
+    mountpoint of its filesystem. open_by_handle_at(2) gives one for a
+    file whose dentry is not cached, and nothing links it to a
+    directory, so the event named the mountpoint, or /, as the file.
+    Such a path is now "(unreachable)", the mark getcwd(2) and mountinfo
+    use for a path the kernel can't name, in every path the backend
+    resolves: file events, and the filename of an exec of such a file.
