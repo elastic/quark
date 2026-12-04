@@ -183,6 +183,59 @@ func TestQuark(t *testing.T) {
 		require.True(t, foundChild)
 	})
 
+	t.Run("RuleTag", func(t *testing.T) {
+		// Our children are alert, and the except line keeps them
+		// out of log. Every other event is log. Deliver only
+		// tagged events, as in t_rule_tag_delivery of quark-test.
+		pid := os.Getpid()
+		attr := DefaultQueueAttr()
+		attr.HoldTime = 25
+		attr.RuleText = fmt.Sprintf(
+			"tag alert {\n"+
+				"\ton process.ppid %d\n"+
+				"}\n"+
+				"tag log {\n"+
+				"\texcept on process.ppid %d\n"+
+				"\ton any\n"+
+				"}\n"+
+				"drop on any",
+			pid, pid)
+
+		queue, err := OpenQueue(attr)
+		require.NoError(t, err)
+
+		defer queue.Close()
+
+		require.Equal(t, []string{"alert", "log"}, queue.tagNames)
+
+		// XXX assumes /bin/true exists
+		cmd := exec.Command("/bin/true")
+		err = cmd.Run()
+		require.NoError(t, err)
+
+		qevs, err := drainFor(queue, 200*time.Millisecond)
+		require.NoError(t, err)
+		require.NotEmpty(t, qevs)
+
+		// Every event has exactly one tag, alert for our children
+		// and log for the rest, and our child must be in there. A
+		// child of an earlier subtest can still show up, so check
+		// the parent and not only our child's pid.
+		foundChild := false
+		for _, qev := range qevs {
+			if qev.Process.Proc.Valid &&
+				qev.Process.Proc.Ppid == uint32(pid) {
+				require.Equal(t, []string{"alert"}, qev.Tags)
+			} else {
+				require.Equal(t, []string{"log"}, qev.Tags)
+			}
+			if qev.Process.Pid == uint32(cmd.Process.Pid) {
+				foundChild = true
+			}
+		}
+		require.True(t, foundChild)
+	})
+
 	t.Run("SocketLookup", func(t *testing.T) {
 		attr := DefaultQueueAttr()
 		attr.HoldTime = 25
@@ -358,12 +411,42 @@ func TestRuleText(t *testing.T) {
 	ruleset, err := rulesetFromText("drop on any")
 	require.NoError(t, err)
 	require.NotNil(t, ruleset)
+	require.Empty(t, tagNamesFromC(ruleset))
+	freeRuleset(ruleset)
+
+	// Tag names are indexed by bit, a repeated name keeps its bit
+	ruleset, err = rulesetFromText(
+		"tag log {\n" +
+			"\ton process.pid { 1 2 }\n" +
+			"}\n" +
+			"tag alert {\n" +
+			"\texcept on process.uid 0\n" +
+			"\ton any\n" +
+			"}\n" +
+			"tag log {\n" +
+			"\ton process.pid 3\n" +
+			"}\n" +
+			"drop on any")
+	require.NoError(t, err)
+	require.Equal(t, []string{"log", "alert"}, tagNamesFromC(ruleset))
+	queue := Queue{tagNames: tagNamesFromC(ruleset)}
+	require.Nil(t, queue.tagsFromBits(0))
+	require.Equal(t, []string{"alert"}, queue.tagsFromBits(2))
+	require.Equal(t, []string{"log", "alert"}, queue.tagsFromBits(3))
 	freeRuleset(ruleset)
 
 	attr := DefaultQueueAttr()
 	attr.RuleText = "this is not a valid rule"
 	_, err = OpenQueue(attr)
 	require.ErrorContains(t, err, "can't parse ruleset")
+
+	attr.RuleText = "tag log {\n\ton any\n}\n" + "tag log {\n}\n"
+	_, err = OpenQueue(attr)
+	require.ErrorContains(t, err, "tag block without an on line")
+
+	attr.RuleText = "tag child {\n\ton any\n}\n"
+	_, err = OpenQueue(attr)
+	require.ErrorContains(t, err, "only log and alert are supported")
 }
 
 func testStats(t *testing.T, attr QueueAttr) {
