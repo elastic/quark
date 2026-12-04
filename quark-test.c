@@ -6931,7 +6931,7 @@ t_ecs_file_ids(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * event.action is an array with one value per operation of the event. A file
- * content change or open for write is "open", any other modify is
+ * open for write is "open", any other modify, a content change too, is
  * "modification", both when aggregated.
  */
 static int
@@ -6952,10 +6952,13 @@ t_ecs_action(const struct test *t, struct quark_queue_attr *qa)
 		    0, 0, "[\"connection-established\",\"connection-closed\"]" },
 		{ QUARK_EV_PACKET,	0, 0,	"[\"packet-dns-received\"]" },
 		{ QUARK_EV_FILE,	FO(CREATE), 0,	"[\"creation\"]" },
-		{ QUARK_EV_FILE,	FO(MODIFY), FC(CONTENT), "[\"open\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(CONTENT),
+							"[\"modification\"]" },
 		{ QUARK_EV_FILE,	FO(MODIFY), FC(OPEN_WRITE), "[\"open\"]" },
 		{ QUARK_EV_FILE,	FO(MODIFY), FC(OPEN_WRITE) | FC(CONTENT),
-							"[\"open\"]" },
+					"[\"open\",\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(CONTENT) | FC(PERMS),
+							"[\"modification\"]" },
 		{ QUARK_EV_FILE,	FO(MODIFY), FC(PERMS),
 							"[\"modification\"]" },
 		{ QUARK_EV_FILE,	FO(MODIFY), FC(OWNER),
@@ -6966,8 +6969,9 @@ t_ecs_action(const struct test *t, struct quark_queue_attr *qa)
 		{ QUARK_EV_FILE,	FO(MOVE), 0,	"[\"rename\"]" },
 		{ QUARK_EV_FILE,	FO(REMOVE), 0,	"[\"deletion\"]" },
 		{ QUARK_EV_FILE,	FO(CREATE) | FO(MODIFY) | FO(MOVE) |
-		    FO(REMOVE), FC(CONTENT),
-		    "[\"creation\",\"open\",\"rename\",\"deletion\"]" },
+		    FO(REMOVE), FC(OPEN_WRITE) | FC(CONTENT),
+		    "[\"creation\",\"open\",\"modification\",\"rename\","
+		    "\"deletion\"]" },
 	};
 #undef FC
 #undef FO

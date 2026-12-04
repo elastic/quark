@@ -374,12 +374,13 @@ Changes from 0.11 to 0.12
     have new names:
       process-forked, -executed, -exited  -> fork, exec, end
       file-created                        -> creation
-      file-written, content change        -> open
-      file-written, any other change      -> modification
+      file-written                        -> modification
+      file-opened-for-write               -> open
       file-renamed                        -> rename
       file-deleted                        -> deletion
     An aggregated event lists each operation, so process-forked-executed
-    is now ["fork","exec"] and file-created-written ["creation","open"].
+    is now ["fork","exec"] and file-created-written
+    ["creation","modification"].
     A connection lists connection-established and connection-closed on
     their own, packet events keep their name.
   o On 4.18 kernels (RHEL 8) a mkdir(2), link(2), symlink(2) or

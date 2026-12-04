@@ -115,14 +115,15 @@ bad:
  *
  *	FORK, EXEC, EXIT		fork, exec, end
  *	file CREATE			creation
- *	file MODIFY, content change or	open: the content can only change
- *	open for write			through a file opened for write
- *	file MODIFY, any other change	modification
+ *	file MODIFY, open for write	open
+ *	file MODIFY, any other change	modification: a write, a truncate, a
+ *					chmod or a chown
  *	file MOVE			rename
  *	file REMOVE			deletion
  *
- * Network events keep their names, a connection established and closed lists
- * both.
+ * open is the open for write alone, so that it tells a file that may change
+ * from one that did. Network events keep their names, a connection established
+ * and closed lists both.
  */
 static int
 ecs_event_action(struct hanson *h, const struct quark_event *qev, int *first)
@@ -162,14 +163,14 @@ ecs_event_action(struct hanson *h, const struct quark_event *qev, int *first)
 	} else if (ev & QUARK_EV_FILE) {
 		u32 mask = qev->file->op_mask;
 		u32 change = qev->file->change_mask;
-		u32 open = QUARK_FILE_CH_CONTENT | QUARK_FILE_CH_OPEN_WRITE;
 
 		if (mask & QUARK_FILE_OP_CREATE)
 			hanson_add_string(h, "creation", &action_first);
 		if (mask & QUARK_FILE_OP_MODIFY) {
-			if (change & open)
+			if (change & QUARK_FILE_CH_OPEN_WRITE)
 				hanson_add_string(h, "open", &action_first);
-			if (change == 0 || (change & ~open))
+			if (change == 0 ||
+			    (change & ~QUARK_FILE_CH_OPEN_WRITE))
 				hanson_add_string(h, "modification",
 				    &action_first);
 		}
