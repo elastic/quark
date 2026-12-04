@@ -119,6 +119,7 @@ bad:
  *	file MODIFY, any other change	modification: a write, a truncate, a
  *					chmod or a chown
  *	file MOVE			rename
+ *	file LINK			link
  *	file REMOVE			deletion
  *
  * open is the open for write alone, so that it tells a file that may change
@@ -176,6 +177,8 @@ ecs_event_action(struct hanson *h, const struct quark_event *qev, int *first)
 		}
 		if (mask & QUARK_FILE_OP_MOVE)
 			hanson_add_string(h, "rename", &action_first);
+		if (mask & QUARK_FILE_OP_LINK)
+			hanson_add_string(h, "link", &action_first);
 		if (mask & QUARK_FILE_OP_REMOVE)
 			hanson_add_string(h, "deletion", &action_first);
 	}
