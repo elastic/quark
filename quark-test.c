@@ -9586,8 +9586,9 @@ exclude_tests(const char *arg)
 	if ((list = strdup(arg)) == NULL)
 		err(1, "strdup");
 	for (name = strtok_r(list, ",", &last); name != NULL;
-	     name = strtok_r(NULL, ",", &last))
+	     name = strtok_r(NULL, ",", &last)) {
 		exclude_test(name);
+	}
 	free(list);
 }
 
