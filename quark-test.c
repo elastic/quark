@@ -2595,7 +2595,8 @@ static void test_fs_tmpfs(struct test_fs *);
  * link(2) and linkat(2) give a LINK event each, with the new name in path and
  * the linked file in old_path, and a symlink target only for a symlink. A
  * failed link gives nothing, leaves no probe state and does not hide a later
- * unlink(2) or rename(2). Without QQ_FE_LINK there is no event.
+ * unlink(2) or rename(2). Without QQ_FE_LINK there is no event. A LINK never
+ * aggregates, not even with the remove of its new name.
  *
  * The symlink is on a tmpfs, which keeps the target of a short symlink where
  * the probes read it on every kernel; not every filesystem does.
@@ -2764,6 +2765,22 @@ t_file_link(const struct test *t, struct quark_queue_attr *qa)
 		err(1, "link");
 	if (unlink(link1) == -1)
 		err(1, "unlink");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, link1);
+	quark_queue_close(&qq);
+
+	/*
+	 * Without QQ_MIN_AGG: the remove of the new name right after the link
+	 * has the same inode and path, but a LINK never aggregates.
+	 */
+	qa->flags &= ~QQ_MIN_AGG;
+	qa->file_events = QQ_FE_DEFAULT | QQ_FE_LINK;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	if (link(path, link1) == -1)
+		err(1, "link");
+	if (unlink(link1) == -1)
+		err(1, "unlink");
+	drain_link_event(&qq, st.st_ino, link1, path);
 	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, link1);
 	quark_queue_close(&qq);
 
