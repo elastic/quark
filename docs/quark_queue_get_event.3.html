@@ -224,17 +224,19 @@
           is a 16 character NUL terminated string identifying the process, the
           ECS
           <a class="permalink" href="#process.entity_id"><i class="Em" id="process.entity_id">process.entity_id</i></a>.
-          It is derived from the boot id of the host,
-          <a class="permalink" href="#pid"><i class="Em" id="pid">pid</i></a>
-          and <i class="Em">proc_time_boot</i> , so it is the same if the
-          process was seen by an event or by <span class="Pa">/proc</span>, and
-          does not repeat across hosts or boots. If quark misses the exit of a
-          process and another process gets its pid, the two are told apart by
-          their start times: the new process gets its own
-          <var class="Vt">quark_process</var> and id from its first fork, exec,
-          exit, id change or getpid event. Start times are the ones of the time
-          namespace quark runs in, an id is not comparable with one made in
-          another time namespace.</dd>
+          It is derived from the boot id of the host, <i class="Em">pid</i> and
+          <i class="Em">proc_time_boot</i> in clock ticks, so it is the same if
+          the process was seen by an event or by <span class="Pa">/proc</span>,
+          and does not repeat across hosts or boots, except for virtual machines
+          restored from the same memory snapshot, which share the boot id. If
+          quark misses the exit of a process and another process gets its pid,
+          the two are told apart by their start times: the new process gets its
+          own <var class="Vt">quark_process</var> and id from its first fork,
+          exec, exit, id change or getpid event. Two processes that get the same
+          <i class="Em">pid</i> within one clock tick are not told apart and get
+          the same id. Start times are the ones of the time namespace quark runs
+          in, an id is not comparable with one made in another time
+        namespace.</dd>
       <dt id="QUARK_F_EXIT"><a class="permalink" href="#QUARK_F_EXIT"><code class="Dv">QUARK_F_EXIT</code></a></dt>
       <dd><a class="permalink" href="#exit_code"><i class="Em" id="exit_code">exit_code</i></a>
           and <i class="Em">exit_time_event</i> are valid.
@@ -326,7 +328,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 4, 2026</td>
+    <td class="foot-date">December 7, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

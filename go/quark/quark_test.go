@@ -47,6 +47,7 @@ func TestQuark(t *testing.T) {
 		require.NotEmpty(t, pid1.Comm)
 		require.NotEmpty(t, pid1.Cwd)
 		require.True(t, pid1.Proc.Valid)
+		require.NotEmpty(t, pid1.Proc.EntityID)
 	})
 
 	t.Run("Relations", func(t *testing.T) {

@@ -236,13 +236,17 @@ It is derived from the boot id of the host,
 .Em pid
 and
 .Em proc_time_boot
-, so it is the same if the process was seen by an event or by
+in clock ticks, so it is the same if the process was seen by an event or by
 .Pa /proc ,
-and does not repeat across hosts or boots.
+and does not repeat across hosts or boots, except for virtual machines restored
+from the same memory snapshot, which share the boot id.
 If quark misses the exit of a process and another process gets its pid, the two
 are told apart by their start times: the new process gets its own
 .Vt quark_process
 and id from its first fork, exec, exit, id change or getpid event.
+Two processes that get the same
+.Em pid
+within one clock tick are not told apart and get the same id.
 Start times are the ones of the time namespace quark runs in, an id is not
 comparable with one made in another time namespace.
 .It Dv QUARK_F_EXIT
