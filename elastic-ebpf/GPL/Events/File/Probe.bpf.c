@@ -30,6 +30,12 @@ DECL_FUNC_ARG_EXISTS(vfs_rename, rd);
 /* do_truncate */
 DECL_FUNC_ARG(do_truncate, filp);
 DECL_FUNC_RET(do_truncate);
+/* do_file_open_root */
+DECL_FUNC_RET(do_file_open_root);
+
+// Send a modify event when an existing regular file is opened for write. Set
+// by userspace, the open probes are shared with file creation.
+const volatile bool file_open_write = false;
 
 static int do_unlinkat__enter()
 {
@@ -352,13 +358,14 @@ out:
 // if devshm_only the event is only sent if the file path starts with /dev/shm
 //
 // Global function, see ebpf_ptr_to_scalar(): do_filp_open__exit() reaches
-// this from three places (create, memfd, shmem) and the verifier would walk
-// the path resolvers once per place otherwise. `file` is the struct file *
-// as a scalar: 4.18's verifier only accepts scalar arguments for a global
-// function and rejects a struct file * or void * taken from the probe context
-// ("Caller passes invalid args"). Disables preemption itself for the per-cpu
-// event buffer and resolver scratch: the caller must not, as a global function
-// may not be called with preemption disabled on 6.10-6.14 verifiers.
+// this from four places (create, open for write, memfd, shmem) and the
+// verifier would walk the path resolvers once per place otherwise. `file` is
+// the struct file * as a scalar: 4.18's verifier only accepts scalar arguments
+// for a global function and rejects a struct file * or void * taken from the
+// probe context ("Caller passes invalid args"). Disables preemption itself for
+// the per-cpu event buffer and resolver scratch: the caller must not, as a
+// global function may not be called with preemption disabled on 6.10-6.14
+// verifiers.
 __noinline int prepare_and_send_file_event(u64 file, enum ebpf_event_type type, bool devshm_only)
 {
     struct file *f = (struct file *)file;
@@ -414,8 +421,10 @@ out:
 }
 
 // Runs with preemption enabled, see prepare_and_send_file_event(); nothing
-// here but that call touches per-cpu state.
-static int do_filp_open__exit(struct file *f)
+// here but that call touches per-cpu state. open_write_only sends the open for
+// write event alone: the do_file_open_root() probes are loaded only for it,
+// and must not make create, memfd and shmem events depend on that class.
+static int do_filp_open__exit(struct file *f, bool open_write_only)
 {
     /*
     'ret' fields such f_mode and f_path should be obtained via BPF_CORE_READ
@@ -429,33 +438,60 @@ static int do_filp_open__exit(struct file *f)
     if (ebpf_events_is_trusted_pid())
         goto out;
 
-    fmode_t fmode = BPF_CORE_READ(f, f_mode);
-    if ((fmode & (fmode_t)0x100000) ||                                 // FMODE_CREATED
-        (ebpf_events_state__get(EBPF_EVENTS_STATE_FS_CREATE) != NULL)) { // 4.18.x
+    fmode_t fmode       = BPF_CORE_READ(f, f_mode);
+    // The inode of the opened dentry, not f_inode: where overlayfs files open
+    // through d_real(), upstream 4.18 without the stacked file ops of 4.19
+    // that RHEL 8 has, f_inode is the upper inode and FS_CREATE below has the
+    // overlay one. Elsewhere they are the same inode. Read once, in place of
+    // f_inode: 4.18 counts this frame in a call chain already at its 512
+    // bytes, and a second inode read goes over.
+    struct dentry *de   = BPF_CORE_READ(f, f_path.dentry);
+    struct inode *inode = BPF_CORE_READ(de, d_inode);
+    // 4.18.x: the state is from a create during this open call (open__enter()
+    // clears it), the copy-up of overlayfs too: only the create of this file
+    // counts, by its inode.
+    struct ebpf_events_state *fs_create = ebpf_events_state__get(EBPF_EVENTS_STATE_FS_CREATE);
+    bool created                        = fs_create != NULL && fs_create->fs_create.inode == inode;
+    if ((fmode & (fmode_t)0x100000 /* FMODE_CREATED */) || created) {
         // generate a file creation event
-        prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_CREATE, false);
+        if (!open_write_only)
+            prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_CREATE, false);
     } else {
-        // check if memfd file is being opened
-        struct path p              = BPF_CORE_READ(f, f_path);
-        struct dentry *curr_dentry = BPF_CORE_READ(&p, dentry);
-        struct qstr component      = BPF_CORE_READ(curr_dentry, d_name);
-        char buf_filename[8]       = {0};
-        int ret =
-            bpf_probe_read_kernel_str(buf_filename, sizeof(MEMFD_STRING), (void *)component.name);
+        // check if memfd file is being opened, on the dentry read above
+        // only the name pointer, not the whole qstr: 4.18 has no stack to spare
+        const unsigned char *name = BPF_CORE_READ(de, d_name.name);
+        char buf_filename[8]      = {0};
+        int ret = bpf_probe_read_kernel_str(buf_filename, sizeof(MEMFD_STRING), (void *)name);
         if (ret <= 0) {
-            bpf_printk("could not read d_name at %p\n", component.name);
+            bpf_printk("could not read d_name at %p\n", name);
             goto out;
         }
-        // check if file name starts with "memfd:"
-        int is_memfd = is_equal_prefix(MEMFD_STRING, buf_filename, sizeof(MEMFD_STRING) - 1);
+        // check if file name starts with "memfd:", and that it is a memfd: an
+        // anonymous file, whose dentry has no parent (d_alloc_pseudo(), through
+        // alloc_file_pseudo() after 4.18), not a file a user named memfd:x
+        int is_memfd = is_equal_prefix(MEMFD_STRING, buf_filename, sizeof(MEMFD_STRING) - 1) &&
+                       BPF_CORE_READ(de, d_parent) == de;
         if (is_memfd) {
             // generate a memfd file open event
-            prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_MEMFD_OPEN, false);
+            if (!open_write_only)
+                prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_MEMFD_OPEN,
+                                            false);
             goto out;
         }
 
-        struct vfsmount *curr_vfsmount = BPF_CORE_READ(&p, mnt);
-        const char *fs_type_name       = BPF_CORE_READ(curr_vfsmount, mnt_sb, s_type, name);
+        // generate an open for write event for an existing regular file. Not
+        // for a memfd above: a reopen through /proc/self/fd has no real path,
+        // and MEMFD_OPEN reports it. A /dev/shm file is a real file and gets
+        // both events. Not for O_TMPFILE either: the open makes a new file
+        // without a name, and sets neither FMODE_CREATED nor FS_CREATE.
+        if (file_open_write && (fmode & (fmode_t)0x2) && // FMODE_WRITE
+            S_ISREG(BPF_CORE_READ(inode, i_mode)) &&
+            !(BPF_CORE_READ(f, f_flags) & 020000000)) // __O_TMPFILE
+            prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_OPEN_WRITE, false);
+        if (open_write_only)
+            goto out;
+
+        const char *fs_type_name = BPF_CORE_READ(f, f_path.mnt, mnt_sb, s_type, name);
 
         // check if /dev/shm shared memory file is being opened
         // first check if fs is tmpfs
@@ -479,12 +515,26 @@ out:
     return 0;
 }
 
-static int fsnotify__enter(u32 mask)
+// 4.18.x: fsnotify(to_tell, mask, data, data_is, file_name, cookie).
+// fsnotify_create() and fsnotify_link() pass the inode as data with
+// FSNOTIFY_EVENT_INODE. The open exit takes the state as a create only for the
+// inode of the dentry it opened, the last FS_CREATE of the thread wins. On
+// overlayfs a create notifies the upper inode first and the overlay inode last
+// (lookup_open() after ->create()), and the opened file has the overlay
+// dentry.
+//
+// fsnotify() runs for every access, modify and open, so the callers test
+// FS_CREATE before anything else.
+#define FSNOTIFY_FS_CREATE 0x100
+static int fsnotify__enter(const void *data, int data_is)
 {
-    if (mask & 0x100) { // FS_CREATE
-        struct ebpf_events_state state = {};
-        ebpf_events_state__set(EBPF_EVENTS_STATE_FS_CREATE, &state);
-    }
+    struct ebpf_events_state state = {};
+
+    if (data_is == 2) // FSNOTIFY_EVENT_INODE
+        state.fs_create.inode = (struct inode *)data;
+    else if (data_is == 1) // FSNOTIFY_EVENT_PATH
+        state.fs_create.inode = BPF_CORE_READ((struct path *)data, dentry, d_inode);
+    ebpf_events_state__set(EBPF_EVENTS_STATE_FS_CREATE, &state);
 
     return 0;
 }
@@ -500,29 +550,74 @@ int BPF_KPROBE(kprobe__fsnotify,
 {
     int r;
 
+    if (!(mask & FSNOTIFY_FS_CREATE))
+        return 0;
+
     preempt_disable();
-    r = fsnotify__enter(mask);
+    r = fsnotify__enter(data, data_is);
     preempt_enable();
 
     return r;
 }
 
+// data and data_is are read through the context: the 4.18 verifier refuses a
+// context load of the void *.
 SEC("fentry/fsnotify")
-int BPF_PROG(fentry__fsnotify,
-             struct inode *to_tell,
-             u32 mask,
-             const void *data,
-             int data_is,
-             const unsigned char *file_name,
-             u32 cookie)
+int BPF_PROG(fentry__fsnotify, struct inode *to_tell, u32 mask)
 {
+    const void *data = NULL;
+    u64 data_is      = 0;
     int r;
 
+    if (!(mask & FSNOTIFY_FS_CREATE))
+        return 0;
+
+    bpf_probe_read_kernel(&data, sizeof(data), ctx + 2);
+    bpf_probe_read_kernel(&data_is, sizeof(data_is), ctx + 3);
+
     preempt_disable();
-    r = fsnotify__enter(mask);
+    // data_is is an int, the upper half of its slot is undefined
+    r = fsnotify__enter(data, (int)data_is);
     preempt_enable();
 
     return r;
+}
+
+// 4.18.x: an open starts with no create state, so the state the open exit
+// reads is from an FS_CREATE of this open call. Without it, link(old, new)
+// then an open of new or old in the same thread matches the inode, and the
+// open was taken as a create. Loaded with the fsnotify probes.
+static int open__enter(void)
+{
+    // a lookup takes no lock, a delete does: most opens have no state
+    if (ebpf_events_state__get(EBPF_EVENTS_STATE_FS_CREATE) != NULL)
+        ebpf_events_state__del(EBPF_EVENTS_STATE_FS_CREATE);
+
+    return 0;
+}
+
+SEC("fentry/do_filp_open")
+int BPF_PROG(fentry__do_filp_open)
+{
+    return open__enter();
+}
+
+SEC("kprobe/do_filp_open")
+int BPF_KPROBE(kprobe__do_filp_open)
+{
+    return open__enter();
+}
+
+SEC("fentry/do_file_open_root")
+int BPF_PROG(fentry__do_file_open_root)
+{
+    return open__enter();
+}
+
+SEC("kprobe/do_file_open_root")
+int BPF_KPROBE(kprobe__do_file_open_root)
+{
+    return open__enter();
 }
 
 SEC("fexit/do_filp_open")
@@ -532,13 +627,13 @@ int BPF_PROG(fexit__do_filp_open,
              const struct open_flags *op,
              struct file *ret)
 {
-    return do_filp_open__exit(ret);
+    return do_filp_open__exit(ret, false);
 }
 
 SEC("kretprobe/do_filp_open")
 int BPF_KRETPROBE(kretprobe__do_filp_open, struct file *ret)
 {
-    return do_filp_open__exit(ret);
+    return do_filp_open__exit(ret, false);
 }
 
 SEC("fexit/do_file_open")
@@ -548,13 +643,33 @@ int BPF_PROG(fexit__do_file_open,
              const struct open_flags *op,
              struct file *ret)
 {
-    return do_filp_open__exit(ret);
+    return do_filp_open__exit(ret, false);
 }
 
 SEC("kretprobe/do_file_open")
 int BPF_KRETPROBE(kretprobe__do_file_open, struct file *ret)
 {
-    return do_filp_open__exit(ret);
+    return do_filp_open__exit(ret, false);
+}
+
+// open_by_handle_at(2) opens through do_file_open_root(), not do_file_open().
+// Loaded only for open for write events, and sends only them: other opens
+// through it, like a core dump that creates its file, are not reported, with
+// or without the class. Its arguments changed across kernels
+// (a dentry and a vfsmount on 4.18, a struct path later), so the return value
+// is relocated.
+SEC("fexit/do_file_open_root")
+int BPF_PROG(fexit__do_file_open_root)
+{
+    struct file *ret = FUNC_RET_READ(struct file *, do_file_open_root);
+
+    return do_filp_open__exit(ret, true);
+}
+
+SEC("kretprobe/do_file_open_root")
+int BPF_KRETPROBE(kretprobe__do_file_open_root, struct file *ret)
+{
+    return do_filp_open__exit(ret, true);
 }
 
 static int do_renameat2__enter()

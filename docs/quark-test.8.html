@@ -26,7 +26,8 @@
   <tr>
     <td><code class="Nm">quark-test</code></td>
     <td>[<code class="Fl">-1bKkRtv</code>] [<code class="Fl">-x</code>
-      <var class="Ar">test</var>] [<var class="Ar">tests ...</var>]</td>
+      <var class="Ar">test</var>[,<var class="Ar">...</var>]]
+      [<var class="Ar">tests ...</var>]</td>
   </tr>
 </table>
 <br/>
@@ -97,9 +98,9 @@ The <code class="Nm">quark-test</code> program runs tests for
   <dt id="V"><a class="permalink" href="#V"><code class="Fl">-V</code></a></dt>
   <dd>Print version and exit.</dd>
   <dt id="x"><a class="permalink" href="#x"><code class="Fl">-x</code></a>
-    <var class="Ar">test</var></dt>
-  <dd>Exclude <var class="Ar">test</var> from the run, can be specified multiple
-      times.</dd>
+    <var class="Ar">test</var>[,<var class="Ar">...</var>]</dt>
+  <dd>Exclude <var class="Ar">test</var> from the run, or each test of a comma
+      separated list, can be specified multiple times.</dd>
 </dl>
 <section class="Sh">
 <h1 class="Sh" id="ENVIRONMENT"><a class="permalink" href="#ENVIRONMENT">ENVIRONMENT</a></h1>
@@ -156,7 +157,7 @@ failed tests 0</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">November 26, 2026</td>
+    <td class="foot-date">December 4, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

@@ -194,6 +194,41 @@ Each successful
 .Lk https://man7.org/linux/man-pages/man2/lchown.2.html lchown(2)
 or
 .Lk https://man7.org/linux/man-pages/man2/fchownat.2.html fchownat(2) .
+.It Dv QQ_FE_OPEN_WRITE
+Each successful open of an existing regular file for write, with
+.Dv O_WRONLY
+or
+.Dv O_RDWR ,
+also by
+.Lk https://man7.org/linux/man-pages/man2/open_by_handle_at.2.html open_by_handle_at(2) .
+The event has
+.Dv QUARK_FILE_CH_OPEN_WRITE
+in
+.Em change_mask .
+It says that the content may change, not that it did, and it also covers
+changes that no
+.Lk https://man7.org/linux/man-pages/man2/write.2.html write(2)
+makes, like a shared
+.Lk https://man7.org/linux/man-pages/man2/mmap.2.html mmap(2) ,
+.Lk https://man7.org/linux/man-pages/man2/splice.2.html splice(2) ,
+.Lk https://man7.org/linux/man-pages/man2/copy_file_range.2.html copy_file_range(2) ,
+.Lk https://man7.org/linux/man-pages/man2/fallocate.2.html fallocate(2)
+or io_uring.
+It does not cover every truncation.
+An open with
+.Dv O_RDONLY
+and
+.Dv O_TRUNC
+empties the file without opening it for write;
+.Dv QQ_FE_TRUNCATE
+reports that one.
+.Lk https://man7.org/linux/man-pages/man2/truncate.2.html truncate(2)
+opens no file and is reported by no class.
+The open that creates the file gives the create event only.
+An open with
+.Dv O_TMPFILE ,
+which makes a file without a name, gives neither a create nor an open
+for write event.
 .El
 .Pp
 Every class reports operations on regular files only, a
@@ -215,13 +250,18 @@ is set.
 .Xr quark_queue_default_attr 3
 sets it to zero, which means
 .Dv QQ_FE_DEFAULT :
-all of the above.
+.Dv QQ_FE_WRITE ,
+.Dv QQ_FE_TRUNCATE ,
+.Dv QQ_FE_CHMOD
+and
+.Dv QQ_FE_CHOWN .
 There is no way to select no class at all.
 .Dv QQ_FE_ALL
-is all the classes there are, and may grow beyond
-.Dv QQ_FE_DEFAULT .
+is all the classes there are.
 Create, remove and move events are always collected.
-A class that is not selected does not load its probes.
+A class that is not selected does not load its probes, except
+.Dv QQ_FE_OPEN_WRITE ,
+which shares a probe with the create events and is turned off in it.
 .Nm
 fails with
 .Er EINVAL

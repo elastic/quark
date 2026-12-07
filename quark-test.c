@@ -631,7 +631,7 @@ usage(void)
 {
 	fprintf(stderr, "usage: %s -h\n",
 	    program_invocation_short_name);
-	fprintf(stderr, "usage: %s [-1bKkRtv] [-x test] [tests ...]\n",
+	fprintf(stderr, "usage: %s [-1bKkRtv] [-x test[,...]] [tests ...]\n",
 	    program_invocation_short_name);
 	fprintf(stderr, "usage: %s -l\n",
 	    program_invocation_short_name);
@@ -2379,10 +2379,10 @@ t_file_hardlink(const struct test *t, struct quark_queue_attr *qa)
 	qa->flags |= QQ_FILE;
 
 	/*
-	 * Create the file and its link before the probes are loaded. On 4.18
-	 * kernels the create probe keys off fsnotify(FS_CREATE), which
-	 * link(2) also raises, and the stale state would turn the open of
-	 * the link below into a spurious create.
+	 * Create the file and its link before the probes are loaded, so that
+	 * the queue sees only the open of the link below. On 4.18 the open of a
+	 * link must not be a create; t_file_open_write checks it with the link
+	 * made while the queue is open.
 	 */
 	if ((fd = mkstemp(path)) == -1)
 		err(1, "mkstemp");
@@ -2554,15 +2554,16 @@ t_file_rename(const struct test *t, struct quark_queue_attr *qa)
 #define FE_SAW_CHMOD	(1 << 2)
 #define FE_SAW_CHOWN	(1 << 3)
 #define FE_SAW_CREATE	(1 << 4)
-#define FE_SAW_WRITE2	(1 << 5)	/* writev(2), size 2 */
+#define FE_SAW_OPEN_WRITE (1 << 5)
+#define FE_SAW_WRITE2	(1 << 6)	/* writev(2), size 2 */
 #define FE_SAW_WRITE	(FE_SAW_WRITE1|FE_SAW_WRITE2)
 
 /*
- * Create a file, run one write, writev, truncate, chmod and chown on it, then
- * remove it. Return which operations gave an event, as a mask of FE_SAW_*.
- * With QQ_MIN_AGG every probe event is a quark event of its own, and the size
- * tells the write (one byte) and the writev (two bytes) from the truncate
- * (zero bytes), so that each probe must send its own event.
+ * Create a file, run one write, writev, truncate, chmod, chown and open for
+ * write on it, then remove it. Return which operations gave an event, as a
+ * mask of FE_SAW_*. With QQ_MIN_AGG every probe event is a quark event of its
+ * own, and the size tells the write (one byte) and the writev (two bytes)
+ * from the truncate (zero bytes), so that each probe must send its own event.
  */
 static int
 file_events_mask_run(struct quark_queue_attr *qa)
@@ -2573,7 +2574,7 @@ file_events_mask_run(struct quark_queue_attr *qa)
 	struct stat			 st;
 	struct iovec			 iov;
 	char				 path[] = "/tmp/quark-test.XXXXXX";
-	int				 fd, saw;
+	int				 fd, fd2, saw;
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
@@ -2592,6 +2593,9 @@ file_events_mask_run(struct quark_queue_attr *qa)
 		err(1, "fchmod");
 	if (fchown(fd, getuid(), getgid()) == -1)
 		err(1, "fchown");
+	if ((fd2 = open(path, O_WRONLY)) == -1)
+		err(1, "open");
+	close(fd2);
 	close(fd);
 	if (unlink(path) == -1)
 		err(1, "unlink");
@@ -2635,6 +2639,9 @@ file_events_mask_run(struct quark_queue_attr *qa)
 		case QUARK_FILE_CH_OWNER:
 			saw |= FE_SAW_CHOWN;
 			break;
+		case QUARK_FILE_CH_OPEN_WRITE:
+			saw |= FE_SAW_OPEN_WRITE;
+			break;
 		default:
 			errx(1, "unexpected file change_mask 0x%x",
 			    qf->change_mask);
@@ -2669,9 +2676,13 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 		{ QQ_FE_TRUNCATE,	FE_SAW_TRUNCATE },
 		{ QQ_FE_CHMOD,		FE_SAW_CHMOD },
 		{ QQ_FE_CHOWN,		FE_SAW_CHOWN },
+		{ QQ_FE_OPEN_WRITE,	FE_SAW_OPEN_WRITE },
 		{ QQ_FE_TRUNCATE | QQ_FE_CHMOD | QQ_FE_CHOWN,
 					FE_SAW_TRUNCATE | FE_SAW_CHMOD |
 					FE_SAW_CHOWN },
+		{ QQ_FE_ALL,		FE_SAW_WRITE | FE_SAW_TRUNCATE |
+					FE_SAW_CHMOD | FE_SAW_CHOWN |
+					FE_SAW_OPEN_WRITE },
 	};
 
 	qa->flags |= QQ_FILE;
@@ -2737,6 +2748,274 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 		if (kprobe && unsetenv("QUARK_BPF_KPROBE") == -1)
 			err(1, "unsetenv");
 	}
+
+	return (0);
+}
+
+#ifndef O_TMPFILE
+#define O_TMPFILE	(020000000 | O_DIRECTORY)	/* Linux 3.11, glibc 2.19 */
+#endif
+
+static void
+file_open_write_run(struct quark_queue_attr *qa, int fe)
+{
+	struct quark_queue	 qq;
+	struct stat		 st, new_st, memfd_st;
+	char			 dir[] = "/tmp/quark-test.XXXXXX";
+	char			 path[PATH_MAX], fifo[PATH_MAX], sub[PATH_MAX];
+	char			 new_path[PATH_MAX], sub2[PATH_MAX], link_path[PATH_MAX];
+	char			 link2_path[PATH_MAX], memfd_path[PATH_MAX];
+	int			 fd, i, nopen;
+#ifndef NO_MEMFD
+	char			 proc_path[64];
+	int			 mfd;
+#endif
+	int			 wflags[] = {
+		O_WRONLY,
+		O_RDWR,
+		O_WRONLY | O_APPEND,
+		O_WRONLY | O_CREAT,	/* the file exists, nothing is created */
+	};
+
+	if (mkdtemp(dir) == NULL)
+		err(1, "mkdtemp");
+	if (snprintf(path, sizeof(path), "%s/file", dir) >= (int)sizeof(path) ||
+	    snprintf(fifo, sizeof(fifo), "%s/fifo", dir) >= (int)sizeof(fifo) ||
+	    snprintf(sub, sizeof(sub), "%s/dir", dir) >= (int)sizeof(sub) ||
+	    snprintf(new_path, sizeof(new_path), "%s/new", dir) >=
+	    (int)sizeof(new_path) ||
+	    snprintf(sub2, sizeof(sub2), "%s/dir2", dir) >= (int)sizeof(sub2) ||
+	    snprintf(link_path, sizeof(link_path), "%s/link", dir) >=
+	    (int)sizeof(link_path) ||
+	    snprintf(link2_path, sizeof(link2_path), "%s/link2", dir) >=
+	    (int)sizeof(link2_path) ||
+	    snprintf(memfd_path, sizeof(memfd_path), "%s/memfd:file", dir) >=
+	    (int)sizeof(memfd_path))
+		errx(1, "path too long");
+
+	/* Make what exists before the queue is opened */
+	if ((fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0644)) == -1)
+		err(1, "open %s", path);
+	if (fstat(fd, &st) == -1)
+		err(1, "fstat");
+	close(fd);
+	/* A regular file named like a memfd */
+	if ((fd = open(memfd_path, O_CREAT | O_EXCL | O_WRONLY, 0644)) == -1)
+		err(1, "open %s", memfd_path);
+	if (fstat(fd, &memfd_st) == -1)
+		err(1, "fstat");
+	close(fd);
+	if (mkfifo(fifo, 0644) == -1)
+		err(1, "mkfifo");
+	if (mkdir(sub, 0755) == -1)
+		err(1, "mkdir");
+
+	qa->file_events = fe;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	for (i = 0; i < (int)nitems(wflags); i++) {
+		if ((fd = open(path, wflags[i], 0644)) == -1)
+			err(1, "open %s 0x%x", path, wflags[i]);
+		close(fd);
+	}
+	nopen = i;
+	/*
+	 * A create of something else in this thread, then an open of the
+	 * existing file: not a create. On 4.18 both raise fsnotify(FS_CREATE)
+	 * before the open, link(2) with the inode of the file itself.
+	 */
+	if (mkdir(sub2, 0755) == -1)
+		err(1, "mkdir");
+	if ((fd = open(path, O_WRONLY)) == -1)
+		err(1, "open %s", path);
+	close(fd);
+	nopen++;
+	if (link(path, link_path) == -1)
+		err(1, "link");
+	if ((fd = open(path, O_WRONLY)) == -1)
+		err(1, "open %s", path);
+	close(fd);
+	nopen++;
+	/*
+	 * The open of the new name right after link(2): on 4.18 the inode
+	 * matches the FS_CREATE of the link, which the open must not see.
+	 */
+	if (link(path, link2_path) == -1)
+		err(1, "link");
+	if ((fd = open(link2_path, O_WRONLY)) == -1)
+		err(1, "open %s", link2_path);
+	close(fd);
+	/* A regular file named memfd:file is not a memfd */
+	if ((fd = open(memfd_path, O_WRONLY)) == -1)
+		err(1, "open %s", memfd_path);
+	close(fd);
+#ifndef NO_MEMFD
+	/* A memfd reopened for write is not a regular file open */
+	if ((mfd = memfd_create("quark-test-open-write", 0)) == -1)
+		err(1, "memfd_create");
+	(void)snprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d", mfd);
+	if ((fd = open(proc_path, O_RDWR)) == -1)
+		err(1, "open %s", proc_path);
+	close(fd);
+	close(mfd);
+#endif
+	/* Read only */
+	if ((fd = open(path, O_RDONLY)) == -1)
+		err(1, "open %s", path);
+	close(fd);
+	/* A directory, which can't be opened for write */
+	if ((fd = open(sub, O_RDONLY | O_DIRECTORY)) == -1)
+		err(1, "open %s", sub);
+	close(fd);
+	if (open(sub, O_WRONLY) != -1 || errno != EISDIR)
+		errx(1, "open of a directory for write did not fail");
+	/* A FIFO, O_RDWR does not block */
+	if ((fd = open(fifo, O_RDWR)) == -1)
+		err(1, "open %s", fifo);
+	close(fd);
+	/* O_TMPFILE makes a new file without a name: no open for write */
+	if ((fd = open(dir, O_TMPFILE | O_RDWR, 0600)) != -1)
+		close(fd);
+	else if (errno == EOPNOTSUPP || errno == EISDIR || errno == EINVAL)
+		warn("open O_TMPFILE, skipping it");
+	else
+		err(1, "open %s O_TMPFILE", dir);
+	/*
+	 * Created by the open, gives the create only. Its remove, which is
+	 * always reported, ends the sequence.
+	 */
+	if ((fd = open(new_path, O_CREAT | O_EXCL | O_RDWR, 0644)) == -1)
+		err(1, "open %s", new_path);
+	if (fstat(fd, &new_st) == -1)
+		err(1, "fstat");
+	close(fd);
+	if (unlink(new_path) == -1)
+		err(1, "unlink");
+
+	if (fe & QQ_FE_OPEN_WRITE) {
+		for (i = 0; i < nopen; i++)
+			drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+			    QUARK_FILE_CH_OPEN_WRITE, path);
+		drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+		    QUARK_FILE_CH_OPEN_WRITE, link2_path);
+		drain_file_event(&qq, memfd_st.st_ino, QUARK_FILE_OP_MODIFY,
+		    QUARK_FILE_CH_OPEN_WRITE, memfd_path);
+	}
+	drain_file_event(&qq, new_st.st_ino, QUARK_FILE_OP_CREATE, 0, new_path);
+	drain_file_event(&qq, new_st.st_ino, QUARK_FILE_OP_REMOVE, 0, new_path);
+
+	quark_queue_close(&qq);
+
+	if (unlink(path) == -1 || unlink(link_path) == -1 ||
+	    unlink(link2_path) == -1 || unlink(memfd_path) == -1 ||
+	    unlink(fifo) == -1 || rmdir(sub) == -1 || rmdir(sub2) == -1 ||
+	    rmdir(dir) == -1)
+		err(1, "cleanup");
+}
+
+/*
+ * An open of an existing regular file for write gives MODIFY with
+ * QUARK_FILE_CH_OPEN_WRITE, and only with QQ_FE_OPEN_WRITE, also after a
+ * mkdir(2) or link(2) in the same thread, of the new name of a link, and of a
+ * file named memfd:file. A read only open, an open that creates the file, an
+ * O_TMPFILE open, a memfd, a directory and a FIFO give none.
+ */
+static int
+t_file_open_write(const struct test *t, struct quark_queue_attr *qa)
+{
+	qa->flags |= QQ_FILE | QQ_MIN_AGG;
+
+	file_open_write_run(qa, QQ_FE_OPEN_WRITE);
+	file_open_write_run(qa, QQ_FE_DEFAULT);
+
+	return (0);
+}
+
+/*
+ * open_by_handle_at(2) opens through do_file_open_root(), not through
+ * do_filp_open(), and has a probe of its own. It needs CAP_DAC_READ_SEARCH
+ * and a filesystem that exports file handles.
+ */
+static int
+t_file_open_by_handle(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct stat		 st, sst;
+	struct {
+		struct file_handle	fh;
+		unsigned char		f_handle[MAX_HANDLE_SZ];
+	} h;
+	char			 path[] = "/tmp/quark-test.XXXXXX";
+	char			 sentinel[sizeof(path)];
+	int			 fd, mount_fd, mount_id, i;
+	int			 fes[] = { QQ_FE_OPEN_WRITE, QQ_FE_DEFAULT };
+
+	if ((fd = mkstemp(path)) == -1)
+		err(1, "mkstemp");
+	if (fstat(fd, &st) == -1)
+		err(1, "fstat");
+	close(fd);
+
+	memset(&h, 0, sizeof(h));
+	h.fh.handle_bytes = MAX_HANDLE_SZ;
+	if (name_to_handle_at(AT_FDCWD, path, &h.fh, &mount_id, 0) == -1) {
+		if (errno != EOPNOTSUPP && errno != ENOSYS)
+			err(1, "name_to_handle_at");
+		warn("%s: no file handles on this filesystem, skipping",
+		    __func__);
+		(void)unlink(path);
+		return (0);
+	}
+	if ((mount_fd = open("/tmp", O_RDONLY | O_DIRECTORY)) == -1)
+		err(1, "open /tmp");
+	/* Without CAP_DAC_READ_SEARCH, as in some containers */
+	if ((fd = open_by_handle_at(mount_fd, &h.fh, O_RDONLY)) == -1) {
+		if (errno != EPERM)
+			err(1, "open_by_handle_at");
+		warn("%s: skipping", __func__);
+		close(mount_fd);
+		(void)unlink(path);
+		return (0);
+	}
+	close(fd);
+
+	qa->flags |= QQ_FILE | QQ_MIN_AGG;
+	for (i = 0; i < (int)nitems(fes); i++) {
+		qa->file_events = fes[i];
+		if (quark_queue_open(&qq, qa) != 0)
+			err(1, "quark_queue_open");
+
+		if ((fd = open_by_handle_at(mount_fd, &h.fh, O_WRONLY)) == -1)
+			err(1, "open_by_handle_at O_WRONLY");
+		close(fd);
+		if ((fd = open_by_handle_at(mount_fd, &h.fh, O_RDONLY)) == -1)
+			err(1, "open_by_handle_at O_RDONLY");
+		close(fd);
+		/* A file made and removed, always reported, ends the sequence */
+		strlcpy(sentinel, "/tmp/quark-test.XXXXXX", sizeof(sentinel));
+		if ((fd = mkstemp(sentinel)) == -1)
+			err(1, "mkstemp");
+		if (fstat(fd, &sst) == -1)
+			err(1, "fstat");
+		close(fd);
+		if (unlink(sentinel) == -1)
+			err(1, "unlink");
+
+		if (fes[i] & QQ_FE_OPEN_WRITE)
+			drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+			    QUARK_FILE_CH_OPEN_WRITE, path);
+		drain_file_event(&qq, sst.st_ino, QUARK_FILE_OP_CREATE, 0,
+		    sentinel);
+		drain_file_event(&qq, sst.st_ino, QUARK_FILE_OP_REMOVE, 0,
+		    sentinel);
+
+		quark_queue_close(&qq);
+	}
+
+	close(mount_fd);
+	if (unlink(path) == -1)
+		err(1, "unlink");
 
 	return (0);
 }
@@ -6407,6 +6686,92 @@ t_ecs_file_ids(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * event.action is an array with one value per operation of the event. A file
+ * open for write is "open", any other modify, a content change too, is
+ * "modification", both when aggregated.
+ */
+static int
+t_ecs_action(const struct test *t, struct quark_queue_attr *qa)
+{
+#define FC(_c)		QUARK_FILE_CH_ ## _c
+#define FO(_o)		QUARK_FILE_OP_ ## _o
+	const struct {
+		u64		 events;
+		u32		 op_mask;
+		u32		 change_mask;
+		const char	*expected;
+	} cases[] = {
+		{ QUARK_EV_FORK,	0, 0,	"[\"fork\"]" },
+		{ QUARK_EV_FORK | QUARK_EV_EXEC | QUARK_EV_EXIT, 0, 0,
+					"[\"fork\",\"exec\",\"end\"]" },
+		{ QUARK_EV_SOCK_CONN_ESTABLISHED | QUARK_EV_SOCK_CONN_CLOSED,
+		    0, 0, "[\"connection-established\",\"connection-closed\"]" },
+		{ QUARK_EV_PACKET,	0, 0,	"[\"packet-dns-received\"]" },
+		{ QUARK_EV_FILE,	FO(CREATE), 0,	"[\"creation\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(CONTENT),
+							"[\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(OPEN_WRITE), "[\"open\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(OPEN_WRITE) | FC(CONTENT),
+					"[\"open\",\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(CONTENT) | FC(PERMS),
+							"[\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(PERMS),
+							"[\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(OWNER),
+							"[\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(XATTRS),
+							"[\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), 0,	"[\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(OPEN_WRITE) | FC(PERMS),
+					"[\"open\",\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MOVE), 0,	"[\"rename\"]" },
+		{ QUARK_EV_FILE,	FO(REMOVE), 0,	"[\"deletion\"]" },
+		{ QUARK_EV_FILE,	FO(CREATE) | FO(MODIFY) | FO(MOVE) |
+		    FO(REMOVE), FC(OPEN_WRITE) | FC(CONTENT),
+		    "[\"creation\",\"open\",\"modification\",\"rename\","
+		    "\"deletion\"]" },
+	};
+#undef FC
+#undef FO
+	size_t		 i;
+
+	for (i = 0; i < nitems(cases); i++) {
+		struct quark_queue	 qq;
+		struct quark_file	 file;
+		struct quark_packet	 packet;
+		struct quark_event	 event;
+		char			 want[128], *ecs = NULL;
+		size_t			 ecs_len = 0;
+
+		quark_queue_init_bare(&qq);
+		bzero(&event, sizeof(event));
+		bzero(&file, sizeof(file));
+		bzero(&packet, sizeof(packet));
+		event.events = cases[i].events;
+		if (event.events & QUARK_EV_PACKET) {
+			packet.origin = QUARK_PACKET_ORIGIN_DNS;
+			packet.direction = QUARK_PACKET_DIR_INGRESS;
+			event.packet = &packet;
+		}
+		if (event.events & QUARK_EV_FILE) {
+			file.path = "/tmp/file";
+			file.op_mask = cases[i].op_mask;
+			file.change_mask = cases[i].change_mask;
+			event.file = &file;
+		}
+		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+		snprintf(want, sizeof(want), "\"action\":%s",
+		    cases[i].expected);
+		if (strstr(ecs, want) == NULL)
+			errx(1, "case %zu: no %s in:\n%s", i, want, ecs);
+		free(ecs);
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
 static int
 t_rule_path(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -8876,6 +9241,8 @@ struct test all_tests[] = {
 	T_EBPF(t_file_bad_unlink_rename),
 	T_EBPF(t_file_rename),
 	T_EBPF(t_file_events_mask),
+	T_EBPF(t_file_open_write),
+	T_EBPF(t_file_open_by_handle),
 	T_EBPF(t_bypass),
 	T_EBPF(t_file_bypass),
 	T_EBPF(t_memfd),
@@ -8938,6 +9305,7 @@ struct test all_tests[] = {
 	T(t_ecs_date),
 	T(t_ecs_process_user),
 	T(t_ecs_file_ids),
+	T(t_ecs_action),
 	T_EBPF(t_rule_path),
 	T_EBPF(t_rule_exec_change),
 	T_EBPF(t_rule_path2),
@@ -8995,6 +9363,25 @@ toggle_test(const char *name, int excluded)
 
 #define exclude_test(_n) toggle_test(_n, 1)
 #define include_test(_n) toggle_test(_n, 0)
+
+/*
+ * Exclude each test of a comma separated list. CI passes the arguments on the
+ * guest kernel command line, and old kernels panic past 32 init arguments, so
+ * a long list must fit in one argument.
+ */
+static void
+exclude_tests(const char *arg)
+{
+	char	*list, *name, *last;
+
+	if ((list = strdup(arg)) == NULL)
+		err(1, "strdup");
+	for (name = strtok_r(list, ",", &last); name != NULL;
+	     name = strtok_r(NULL, ",", &last)) {
+		exclude_test(name);
+	}
+	free(list);
+}
 
 static int
 run_test_doit(struct test *t, struct quark_queue_attr *qa)
@@ -9408,7 +9795,7 @@ main(int argc, char *argv[])
 			display_version();
 			break;	/* NOTREACHED */
 		case 'x':
-			exclude_test(optarg);
+			exclude_tests(optarg);
 			break;
 		default:
 			usage();
