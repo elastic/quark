@@ -1991,16 +1991,25 @@ static void
 queue_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime)
 {
 	struct raw_event	*raw;
+	struct raw_task		*task;
 
 	if ((raw = raw_event_alloc(type)) == NULL)
 		err(1, "raw_event_alloc");
 	raw->pid = pid;
 	raw->tid = pid;
 	raw->time = ns_clock();
-	raw->task.start_boottime = start_boottime;
-	raw->task.ppid = 1;
+	task = type == RAW_EXEC_CONNECTOR ?
+	    &raw->exec_connector.task : &raw->task;
+	/* Shares a union with task */
+	if (type != RAW_EXEC) {
+		task->start_boottime = start_boottime;
+		task->ppid = 1;
+	}
 	if (raw_event_insert(qq, raw) == -1)
 		errx(1, "raw_event_insert");
+	/* Like kprobe, the exec has no task, the connector after it does */
+	if (type == RAW_EXEC)
+		queue_task(qq, RAW_EXEC_CONNECTOR, pid, start_boottime);
 }
 
 static const struct quark_event *
@@ -2062,8 +2071,8 @@ t_entity_id_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * The exit of a process is missed, and a new process with its pid is first
- * seen by an event of type, an id change or getpid. The new process must not
- * keep the entity_id, poison tag or entry leader of the old one.
+ * seen by an event of type, an exec, id change or getpid. The new process must
+ * not keep the entity_id, poison tag or entry leader of the old one.
  */
 static int
 entity_id_reuse_event(struct quark_queue_attr *qa, int type)
@@ -2100,6 +2109,12 @@ entity_id_reuse_event(struct quark_queue_attr *qa, int type)
 	quark_queue_close(&qq);
 
 	return (0);
+}
+
+static int
+t_entity_id_reuse_exec(const struct test *t, struct quark_queue_attr *qa)
+{
+	return (entity_id_reuse_event(qa, RAW_EXEC));
 }
 
 static int
@@ -9708,6 +9723,8 @@ struct test all_tests[] = {
 	T_KPROBE(t_entity_id_timens),
 	T_EBPF(t_entity_id_pid_reuse),
 	T_KPROBE(t_entity_id_pid_reuse),
+	T_EBPF(t_entity_id_reuse_exec),
+	T_KPROBE(t_entity_id_reuse_exec),
 	T_EBPF(t_entity_id_reuse_id_change),
 	T_KPROBE(t_entity_id_reuse_id_change),
 	T_EBPF(t_entity_id_reuse_getpid),

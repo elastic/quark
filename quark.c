@@ -3392,13 +3392,12 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		break;
 	case RAW_EXEC_CONNECTOR:
 		dst->events |= QUARK_EV_EXEC;
+		/* The kprobe exec has no task, but its connector does */
+		raw_task = &src->exec_connector.task;
 		args = src->exec_connector.args;
 		args_len = src->exec_connector.args_len;
 		src->exec_connector.args = NULL;
 		src->exec_connector.args_len = 0;
-		/* The kprobe exec has no task, but its connector does */
-		process_set_ids(qq, qp, src->exec_connector.task.ppid,
-		    src->exec_connector.task.pgid, src->exec_connector.task.sid);
 		break;
 	case RAW_ID_CHANGE:
 		dst->events |= QUARK_EV_ID_CHANGE;
@@ -3425,7 +3424,8 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		reparent = (qq->flags & QQ_RELATIONS) == 0 ||
 		    (qp->flags & QUARK_F_PROC) == 0 ||
 		    (src->type == RAW_WAKE_UP_NEW_TASK &&
-		    src->opid != src->pid) || src->type == RAW_EXEC;
+		    src->opid != src->pid) || src->type == RAW_EXEC ||
+		    src->type == RAW_EXEC_CONNECTOR;
 		qp->flags |= QUARK_F_PROC;
 
 		qp->proc_cap_inheritable = raw_task->cap_inheritable;
@@ -3529,8 +3529,13 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 
 	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
+	/* A kprobe exec has no task, the connector aggregated to it has */
+	raw_task = raw_event_task(src);
+	for (agg = TAILQ_FIRST(&src->agg_queue); raw_task == NULL &&
+	    agg != NULL; agg = TAILQ_NEXT(agg, agg_entry))
+		raw_task = raw_event_task(agg);
 	start_cmp = 0;
-	if ((raw_task = raw_event_task(src)) != NULL)
+	if (raw_task != NULL)
 		start_cmp = start_boottime_cmp(qp->proc_time_boot,
 		    raw_task->start_boottime + qq->timens_boottime);
 	/*
