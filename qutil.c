@@ -356,7 +356,8 @@ clock_diff(clockid_t hi, clockid_t lo)
 
 /*
  * SipHash-2-4 with a 128 bit output, after the reference implementation of
- * Aumasson and Bernstein.
+ * Aumasson and Bernstein. Only used to make ids: the key, the boot id, isn't
+ * secret.
  */
 #define SIP_ROTL(_x, _b)	(((_x) << (_b)) | ((_x) >> (64 - (_b))))
 #define SIP_ROUND(_v) do {						\
