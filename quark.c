@@ -760,7 +760,8 @@ timens_proc_shifted(s64 off)
 	struct quark_process	qp;
 	struct timespec		ts;
 	char			path[64];
-	s64			before, after, start, near, far;
+	s64			before, after, start, near, far, lo, hi, tick;
+	unsigned int		hz;
 	pid_t			pid;
 	int			dfd, r;
 
@@ -799,18 +800,22 @@ timens_proc_shifted(s64 off)
 
 	/*
 	 * The child started between before and after. We read those in our
-	 * time namespace, so they include off. If /proc includes off too,
-	 * start falls between them; if not, start + off does. near and far
-	 * are how far start and start + off are from that window, zero if
-	 * inside. The smaller one wins: the right one can be a little over
-	 * zero, as /proc rounds start times down to ticks.
+	 * time namespace, so they include off. If /proc includes off too, start
+	 * falls between them; if not, start + off does. near and far are how far
+	 * start is from the window each case gives, zero if inside. /proc rounds
+	 * start times down to ticks, so we compare in ticks, the right one is
+	 * then always zero. On a tie we keep the offset.
 	 */
-	start = (s64)qp.proc_time_boot;
-	near = start < before ? before - start :
-	    start > after ? start - after : 0;
-	start += off;
-	far = start < before ? before - start :
-	    start > after ? start - after : 0;
+	if ((hz = quark_hz()) == 0)
+		return (1);
+	tick = NS_PER_S / hz;
+	start = (s64)qp.proc_time_boot / tick;
+	lo = before / tick;
+	hi = after / tick;
+	near = start < lo ? lo - start : start > hi ? start - hi : 0;
+	lo = (before - off) / tick;
+	hi = (after - off) / tick;
+	far = start < lo ? lo - start : start > hi ? start - hi : 0;
 
 	return (near <= far);
 }
