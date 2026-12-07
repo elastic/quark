@@ -69,6 +69,10 @@
 
 #define STATUS_LINELEN_MIN	32
 
+#ifndef O_TMPFILE
+#define O_TMPFILE	(020000000 | O_DIRECTORY)	/* Linux 3.11, glibc 2.19 */
+#endif
+
 struct udphdr {
 	u16 source;
 	u16 dest;
@@ -3165,10 +3169,6 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 
 	return (0);
 }
-
-#ifndef O_TMPFILE
-#define O_TMPFILE	(020000000 | O_DIRECTORY)	/* Linux 3.11, glibc 2.19 */
-#endif
 
 static void
 file_open_write_run(struct quark_queue_attr *qa, int fe)
