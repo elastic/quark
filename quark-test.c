@@ -2350,6 +2350,15 @@ assert_file_path(const struct quark_file *qf, const char *want)
 		errx(1, "file event path is %s, want %s", qf->path, want);
 }
 
+static void
+assert_sym_target(const struct quark_file *qf, const char *want)
+{
+	if (qf->sym_target == NULL || strcmp(qf->sym_target, want) != 0)
+		errx(1, "file event sym_target is %s, want %s (path %s)",
+		    qf->sym_target != NULL ? qf->sym_target : "NULL", want,
+		    qf->path);
+}
+
 static const struct quark_file *
 drain_file_event(struct quark_queue *qq, u64 inode, u32 op_mask,
     u32 change_mask, const char *path)
@@ -2560,7 +2569,7 @@ t_file_rename(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
-static void
+static const struct quark_file *
 drain_link_event(struct quark_queue *qq, u64 inode, const char *path,
     const char *old_path)
 {
@@ -2572,13 +2581,20 @@ drain_link_event(struct quark_queue *qq, u64 inode, const char *path,
 	if (old_path != NULL && strcmp(qf->old_path, old_path) != 0)
 		errx(1, "link event old_path is %s, want %s", qf->old_path,
 		    old_path);
+
+	return (qf);
 }
+
+static void test_fs_tmpfs(struct test_fs *);
 
 /*
  * link(2) and linkat(2) give a LINK event each, with the new name in path and
  * the linked file in old_path, and a symlink target only for a symlink. A
  * failed link gives nothing, leaves no probe state and does not hide a later
  * unlink(2) or rename(2). Without QQ_FE_LINK there is no event.
+ *
+ * The symlink is on a tmpfs, which keeps the target of a short symlink where
+ * the probes read it on every kernel; not every filesystem does.
  */
 static int
 t_file_link(const struct test *t, struct quark_queue_attr *qa)
@@ -2594,7 +2610,12 @@ t_file_link(const struct test *t, struct quark_queue_attr *qa)
 	char				 dirlink[sizeof(dir) + 5];
 	char				 devlink[64];
 	struct stat			 devst;
-	int				 fd, devfd, dev_target;
+	struct test_fs			 fs;
+	struct stat			 symst;
+	char				 sym[sizeof(fs.dir) + 4];
+	char				 symlink1[sizeof(fs.dir) + 9];
+	char				 symmoved[sizeof(fs.dir) + 10];
+	int				 fd, devfd, dev_target, have_fs;
 
 	qa->flags |= QQ_FILE | QQ_MIN_AGG;
 	qa->file_events = QQ_FE_DEFAULT | QQ_FE_LINK;
@@ -2616,6 +2637,22 @@ t_file_link(const struct test *t, struct quark_queue_attr *qa)
 	    snprintf(dirlink, sizeof(dirlink), "%s.link", dir) >=
 	    (int)sizeof(dirlink))
 		errx(1, "snprintf");
+	/* test_fs_tmpfs() needs it for its mount */
+	if ((have_fs = geteuid() == 0)) {
+		test_fs_tmpfs(&fs);
+		if (snprintf(sym, sizeof(sym), "%s/sym", fs.dir) >=
+		    (int)sizeof(sym) ||
+		    snprintf(symlink1, sizeof(symlink1), "%s/sym.link",
+		    fs.dir) >= (int)sizeof(symlink1) ||
+		    snprintf(symmoved, sizeof(symmoved), "%s/sym.moved",
+		    fs.dir) >= (int)sizeof(symmoved))
+			errx(1, "snprintf");
+		if (symlink(path, sym) == -1)
+			err(1, "symlink %s", sym);
+		if (lstat(sym, &symst) == -1)
+			err(1, "lstat %s", sym);
+	} else
+		warnx("%s: not root, skipping the symlink case", t->name);
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
@@ -2623,7 +2660,9 @@ t_file_link(const struct test *t, struct quark_queue_attr *qa)
 	if (link(path, link1) == -1)
 		err(1, "link");
 	assert_no_bpf_state(&qq, "link");
-	drain_link_event(&qq, st.st_ino, link1, path);
+	qf = drain_link_event(&qq, st.st_ino, link1, path);
+	if (qf->sym_target != NULL)
+		errx(1, "link of a regular file has a symlink target");
 
 	/*
 	 * On 4.18 link(2) raises fsnotify(FS_CREATE), which the create probe
@@ -2689,6 +2728,28 @@ t_file_link(const struct test *t, struct quark_queue_attr *qa)
 	}
 	close(devfd);
 
+	/*
+	 * Without AT_SYMLINK_FOLLOW linkat(2) links the symlink itself: the
+	 * LINK, and the MOVE and the REMOVE of the new name, have its target.
+	 */
+	if (have_fs) {
+		if (linkat(AT_FDCWD, sym, AT_FDCWD, symlink1, 0) == -1)
+			err(1, "linkat %s", sym);
+		assert_no_bpf_state(&qq, "symlink link");
+		qf = drain_link_event(&qq, symst.st_ino, symlink1, sym);
+		assert_sym_target(qf, path);
+		if (rename(symlink1, symmoved) == -1)
+			err(1, "rename %s", symlink1);
+		qf = drain_file_event(&qq, symst.st_ino, QUARK_FILE_OP_MOVE, 0,
+		    symmoved);
+		assert_sym_target(qf, path);
+		if (unlink(symmoved) == -1)
+			err(1, "unlink %s", symmoved);
+		qf = drain_file_event(&qq, symst.st_ino, QUARK_FILE_OP_REMOVE,
+		    0, symmoved);
+		assert_sym_target(qf, path);
+	}
+
 	quark_queue_close(&qq);
 
 	/* Without the class, the remove is the first event */
@@ -2706,6 +2767,8 @@ t_file_link(const struct test *t, struct quark_queue_attr *qa)
 		err(1, "unlink");
 	if (rmdir(dir) == -1)
 		err(1, "rmdir");
+	if (have_fs)
+		test_fs_close(&fs);
 
 	return (0);
 }
@@ -2776,8 +2839,6 @@ t_file_tmpfile_link(const struct test *t, struct quark_queue_attr *qa)
 
 	return (0);
 }
-
-static void test_fs_tmpfs(struct test_fs *);
 
 /*
  * A link on overlayfs of a file of the lower layer copies the file up and
