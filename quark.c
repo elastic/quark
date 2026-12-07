@@ -515,14 +515,7 @@ event_storage_clear(struct quark_queue *qq)
 static struct gc_queue *
 gc_queue(struct quark_queue *qq, enum gc_type type)
 {
-	switch (type) {
-	case GC_PROCESS:
-		return (&qq->process_gc);
-	case GC_RELEASED:
-		return (&qq->release_gc);
-	default:
-		return (&qq->event_gc);
-	}
+	return (type == GC_PROCESS ? &qq->process_gc : &qq->event_gc);
 }
 
 static void
@@ -569,13 +562,6 @@ gc_collect(struct quark_queue *qq)
 		    (min != NULL && min->time <= qp->gc_until))
 			break;
 		/* A retained process counts when freed */
-		n += process_collect(qq, qp);
-	}
-	/* Past their grace time already, these only wait for queued events */
-	while ((gc = TAILQ_FIRST(&qq->release_gc)) != NULL) {
-		qp = (struct quark_process *)gc;
-		if (min != NULL && min->time <= qp->gc_until)
-			break;
 		n += process_collect(qq, qp);
 	}
 	while ((gc = TAILQ_FIRST(&qq->event_gc)) != NULL) {
@@ -710,23 +696,14 @@ process_gc_mark(struct quark_queue *qq, struct quark_process *qp)
 }
 
 /*
- * The last relation to a retained process frees it, unless queued events might
- * still relate to it, as a fork from before a setsid aggregated ahead of it,
- * then gc collects it once they're gone, without another grace time.
+ * The last relation to a retained process frees it. A queued fork from before a
+ * setsid aggregated ahead of it then has its old leaders unknown.
  */
 static void
 process_unref(struct quark_queue *qq, struct quark_process *qp)
 {
-	struct raw_event	*max;
-
 	if (--qp->refcnt != 0 || !qp->retained)
 		return;
-	if ((max = RB_MAX(raw_event_by_time,
-	    &qq->raw_event_by_time)) != NULL) {
-		qp->gc_until = max->time;
-		gc_mark(qq, &qp->gc, GC_RELEASED);
-		return;
-	}
 	qq->stats.garbage_collections++;
 	process_cache_delete(qq, qp);
 }
@@ -4965,7 +4942,6 @@ quark_queue_init_trees(struct quark_queue *qq)
 	RB_INIT(&qq->pod_by_uid);
 	TAILQ_INIT(&qq->event_gc);
 	TAILQ_INIT(&qq->process_gc);
-	TAILQ_INIT(&qq->release_gc);
 }
 
 static int
@@ -5323,8 +5299,6 @@ quark_queue_close(struct quark_queue *qq)
 	while ((qp = RB_ROOT(&qq->process_by_pid)) != NULL)
 		process_drop(qq, qp);
 	while ((gc = TAILQ_FIRST(&qq->process_gc)) != NULL)
-		process_drop(qq, (struct quark_process *)gc);
-	while ((gc = TAILQ_FIRST(&qq->release_gc)) != NULL)
 		process_drop(qq, (struct quark_process *)gc);
 	/* Clean up all cached sockets */
 	while ((qsk = RB_ROOT(&qq->socket_by_src_dst)) != NULL)
