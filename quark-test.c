@@ -2176,6 +2176,77 @@ t_entity_id_pid_reuse_queued(const struct test *t,
 }
 
 static int
+entity_thread(void *unused)
+{
+	char	*argv[] = { "true", NULL };
+	char	*envp[] = { NULL };
+
+	if (syscall(SYS_setsid) == -1 || syscall(SYS_setuid, 0) == -1)
+		_exit(1);
+	execve("/usr/bin/true", argv, envp);
+	execve("/bin/true", argv, envp);
+	_exit(1);
+
+	/* NOTREACHED */
+	return (0);
+}
+
+/*
+ * Events caused by a thread other than the leader are of the same process, the
+ * id must not change, or the start time comparison would split the process. The
+ * thread starts ticks after its leader. kprobe only sees the thread's fork with
+ * QQ_THREAD_EVENTS, its exec has the leader's start time anyway.
+ */
+static int
+t_entity_id_thread(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	char				 expected[17];
+	int				 pfd[2];
+	pid_t				 child;
+	u8				*stack;
+	char				 c;
+
+	qa->flags |= QQ_THREAD_EVENTS;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	if (pipe(pfd) == -1)
+		err(1, "pipe");
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		close(pfd[1]);
+		if (read(pfd[0], &c, 1) == -1)
+			_exit(1);
+		usleep(50000);
+		stack = mmap(NULL, 128 * 1024, PROT_READ | PROT_WRITE,
+		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+		if (stack == MAP_FAILED)
+			_exit(1);
+		if (clone(entity_thread, stack + 128 * 1024, CLONE_VM |
+		    CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |
+		    CLONE_SYSVSEM, NULL) == -1)
+			_exit(1);
+		pause();
+		_exit(1);
+	}
+	close(pfd[0]);
+	expected_entity_id(child, expected);
+	close(pfd[1]);
+	do {
+		qev = drain_for_pid(&qq, child);
+		assert(!strcmp(qev->process->proc_entity_id, expected));
+	} while ((qev->events & QUARK_EV_EXEC) == 0);
+	if (waitpid(child, NULL, 0) == -1)
+		err(1, "waitpid");
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+static int
 t_fork_exec_exit(const struct test *t, struct quark_queue_attr *qa)
 {
 	return (fork_exec_exit(t, qa, 0));
@@ -9723,6 +9794,8 @@ struct test all_tests[] = {
 	T_KPROBE(t_entity_id_timens),
 	T_EBPF(t_entity_id_pid_reuse),
 	T_KPROBE(t_entity_id_pid_reuse),
+	T_EBPF(t_entity_id_thread),
+	T_KPROBE(t_entity_id_thread),
 	T_EBPF(t_entity_id_reuse_exec),
 	T_KPROBE(t_entity_id_reuse_exec),
 	T_EBPF(t_entity_id_reuse_id_change),
