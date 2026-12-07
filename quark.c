@@ -35,6 +35,8 @@
 #include <strings.h>
 #include <poll.h>
 #include <pwd.h>
+#include <sched.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -742,6 +744,12 @@ entity_key_init(struct quark_queue *qq)
 	}
 }
 
+static int
+timens_child(void *unused)
+{
+	return (0);
+}
+
 /*
  * Returns 1 if the start times in /proc/PID/stat include off, the boottime
  * offset of our time namespace, see timens_boottime(). Linux adds it since
@@ -751,15 +759,19 @@ entity_key_init(struct quark_queue *qq)
  * includes the offset, the child's start time is close to the two reads, if
  * not it is off by the offset. The child exits right away, and we read its
  * start time while it is a zombie, before waitpid(2) removes it from /proc.
- * vfork(2) doesn't copy our memory, and a child that only calls _exit(2) is
- * safe even if the caller has other threads.
+ * Like with vfork(2), the child shares our memory and we wait until it exits,
+ * which is safe even if the caller has other threads. Signals are blocked, so
+ * no handler of the caller runs in it. It exits with no signal, so the kernel
+ * doesn't reap it if the caller ignores SIGCHLD, and only a wait with __WALL,
+ * ours, can.
  */
 static int
 timens_proc_shifted(s64 off)
 {
 	struct quark_process	qp;
 	struct timespec		ts;
-	char			path[64];
+	sigset_t		set, oset;
+	char			path[64], stack[4096];
 	s64			before, after, start, near, far, lo, hi, tick;
 	unsigned int		hz;
 	pid_t			pid;
@@ -768,12 +780,15 @@ timens_proc_shifted(s64 off)
 	if (clock_gettime(CLOCK_BOOTTIME, &ts) == -1)
 		return (1);
 	before = (s64)TS_TO_NS(ts);
-	if ((pid = vfork()) == -1) {
-		qwarn("vfork");
+	sigfillset(&set);
+	sigprocmask(SIG_BLOCK, &set, &oset);
+	pid = clone(timens_child, stack + sizeof(stack), CLONE_VM | CLONE_VFORK,
+	    NULL);
+	sigprocmask(SIG_SETMASK, &oset, NULL);
+	if (pid == -1) {
+		qwarn("clone");
 		return (1);
 	}
-	if (pid == 0)
-		_exit(0);
 	if (clock_gettime(CLOCK_BOOTTIME, &ts) == -1)
 		after = before;
 	else
@@ -786,13 +801,9 @@ timens_proc_shifted(s64 off)
 		r = sproc_stat(&qp, dfd);
 		close(dfd);
 	}
-	while (waitpid(pid, NULL, 0) == -1 && errno == EINTR)
+	while (waitpid(pid, NULL, __WALL) == -1 && errno == EINTR)
 		;
 	if (r == -1) {
-		/*
-		 * The child was gone before we read it, as when the caller
-		 * ignores SIGCHLD and the kernel removes children on exit.
-		 */
 		qwarnx("can't tell if /proc has the time namespace offset,"
 		    " assuming it has");
 		return (1);
