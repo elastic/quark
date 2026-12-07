@@ -631,20 +631,6 @@ process_cache_get(struct quark_queue *qq, int pid, int alloc)
 	return (qp);
 }
 
-/*
- * Past its grace time, an exited process kept for the relations to it is only
- * reachable through them.
- */
-static struct quark_process *
-process_lookup(struct quark_queue *qq, int pid)
-{
-	struct quark_process	*qp;
-
-	qp = process_cache_get(qq, pid, 0);
-
-	return (qp != NULL && qp->retained ? NULL : qp);
-}
-
 static void
 process_cache_inherit(struct quark_queue *qq, struct quark_process *qp, int ppid)
 {
@@ -793,7 +779,7 @@ process_cache_delete(struct quark_queue *qq, struct quark_process *qp)
 	struct gc_link	*gc;
 
 	gc = &qp->gc;
-	/* Not in the tree if its pid was reused */
+	/* Not in the tree if its pid was reused or it's retained */
 	if (RB_FIND(process_by_pid, &qq->process_by_pid, qp) == qp)
 		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
 	process_unlink_container(qp);
@@ -805,15 +791,15 @@ process_cache_delete(struct quark_queue *qq, struct quark_process *qp)
 }
 
 /*
- * Past its grace time, kept only for the relations to it, which don't read its
- * env.
+ * Past its grace time, kept only for the relations to it, so it leaves the pid
+ * tree, nothing finds it by pid. They don't read its env.
  */
 static void
 process_retain(struct quark_queue *qq, struct quark_process *qp)
 {
+	if (RB_FIND(process_by_pid, &qq->process_by_pid, qp) == qp)
+		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
 	gc_unlink(qq, &qp->gc);
-	if (qp->retained)
-		return;
 	qp->retained = 1;
 	qq->stats.retained_processes++;
 	free(qp->env);
@@ -825,7 +811,7 @@ process_retain(struct quark_queue *qq, struct quark_process *qp)
  * Free an exited process past its grace time, unless a relation still points
  * to it, then it's retained until the last one goes. A retained process drops
  * its own relations, nothing reads them anymore, so it never keeps others.
- * Returns 1 if freed.
+ * Queue close uses it for every process. Returns 1 if freed.
  */
 static int
 process_collect(struct quark_queue *qq, struct quark_process *qp)
@@ -838,23 +824,6 @@ process_collect(struct quark_queue *qq, struct quark_process *qp)
 	process_unrelate(qq, qp);
 
 	return (0);
-}
-
-/*
- * Queue close, relations go first, a process still pointed to is retained and
- * freed with the last one.
- */
-static void
-process_drop(struct quark_queue *qq, struct quark_process *qp)
-{
-	if (RB_FIND(process_by_pid, &qq->process_by_pid, qp) == qp)
-		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
-	process_unrelate(qq, qp);
-	if (qp->refcnt == 0) {
-		process_cache_delete(qq, qp);
-		return;
-	}
-	process_retain(qq, qp);
 }
 
 static int
@@ -2837,7 +2806,7 @@ quark_process_lookup(struct quark_queue *qq, int pid)
 {
 	struct quark_process *qp;
 
-	qp = process_lookup(qq, pid);
+	qp = process_cache_get(qq, pid, 0);
 	if (qp != NULL)
 		link_container_data(qq, qp);
 
@@ -3117,12 +3086,10 @@ quark_process_iter_next(struct quark_process_iter *qi)
 {
 	struct quark_process *qp;
 
-	/* Skip retained ones, see process_lookup() */
-	while ((qp = qi->qp) != NULL) {
-		qi->qp = RB_NEXT(process_by_pid, &qi->qq->process_by_pid, qp);
-		if (!qp->retained)
-			break;
-	}
+	qp = qi->qp;
+	if (qi->qp != NULL)
+		qi->qp = RB_NEXT(process_by_pid, &qi->qq->process_by_pid,
+		    qi->qp);
 	if (qp != NULL)
 		link_container_data(qi->qq, qp);
 
@@ -3348,18 +3315,16 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 		return (NULL);
 	/*
 	 * A fork for a PID we saw exit is a reused PID, the old process gives
-	 * it away but stays until freed, relations might point to it. So does
-	 * a retained one on any event, a new process whose fork went unseen. A
-	 * kprobe thread event is a fork of a live process from the same opid,
-	 * the exit of one of its threads sets QUARK_F_EXIT.
+	 * it away but stays until freed, relations might point to it. A kprobe
+	 * thread event is a fork of a live process from the same opid, the exit
+	 * of one of its threads sets QUARK_F_EXIT.
 	 */
-	if (qp->retained || (src->type == RAW_WAKE_UP_NEW_TASK &&
-	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid)) {
+	if (src->type == RAW_WAKE_UP_NEW_TASK &&
+	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid) {
 		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
 		process_unlink_container(qp);
 		/* Not queued if only a thread exit was seen, it would leak */
-		if (!qp->retained)
-			gc_mark(qq, &qp->gc, GC_PROCESS);
+		gc_mark(qq, &qp->gc, GC_PROCESS);
 		if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 			return (NULL);
 	}
@@ -5294,12 +5259,13 @@ quark_queue_close(struct quark_queue *qq)
 		qwarnx("raw_event trees not empty");
 	/*
 	 * Clean up all cached quark_processs, then the ones that gave their pid
-	 * away, these are queued for gc or retained.
+	 * away, these are queued for gc. Retained ones go with their last
+	 * relation.
 	 */
 	while ((qp = RB_ROOT(&qq->process_by_pid)) != NULL)
-		process_drop(qq, qp);
+		process_collect(qq, qp);
 	while ((gc = TAILQ_FIRST(&qq->process_gc)) != NULL)
-		process_drop(qq, (struct quark_process *)gc);
+		process_collect(qq, (struct quark_process *)gc);
 	/* Clean up all cached sockets */
 	while ((qsk = RB_ROOT(&qq->socket_by_src_dst)) != NULL)
 		socket_cache_delete(qq, qsk);
@@ -5628,7 +5594,7 @@ raw_event_sock(struct quark_queue *qq, struct raw_event *raw)
 	qsk->pid_last_use = raw->pid;
 
 	qev->socket = qsk;
-	qev->process = process_lookup(qq, qsk->pid_origin);
+	qev->process = process_cache_get(qq, qsk->pid_origin, 0);
 
 	return (qev);
 }
@@ -5647,7 +5613,7 @@ raw_event_packet(struct quark_queue *qq, struct raw_event *raw)
 	qev = &qq->event_storage;
 
 	qev->events = QUARK_EV_PACKET;
-	qev->process = process_lookup(qq, raw->pid);
+	qev->process = process_cache_get(qq, raw->pid, 0);
 
 	/* Steal the packet */
 	qev->packet = raw->packet.quark_packet;
@@ -5672,7 +5638,7 @@ raw_event_file(struct quark_queue *qq, struct raw_event *raw)
 	qev = &qq->event_storage;
 
 	qev->events = QUARK_EV_FILE;
-	qev->process = process_lookup(qq, raw->pid);
+	qev->process = process_cache_get(qq, raw->pid, 0);
 
 	/*
 	 * File aggregation is basically joining op_mask and then using the last
@@ -5703,7 +5669,7 @@ raw_event_ptrace(struct quark_queue *qq, struct raw_event *raw)
 	qev = &qq->event_storage;
 
 	qev->events = QUARK_EV_PTRACE;
-	qev->process = process_lookup(qq, raw->pid);
+	qev->process = process_cache_get(qq, raw->pid, 0);
 	qev->ptrace = raw->ptrace.quark_ptrace;
 
 	return (qev);
@@ -5731,7 +5697,7 @@ raw_event_mprotect(struct quark_queue *qq, struct raw_event *raw)
 	qev = &qq->event_storage;
 
 	qev->events = QUARK_EV_MPROTECT;
-	qev->process = process_lookup(qq, raw->pid);
+	qev->process = process_cache_get(qq, raw->pid, 0);
 	qev->mprotect = raw->mprotect.quark_mprotect;
 	/* Steal the path; event_storage_clear() frees it */
 	raw->mprotect.quark_mprotect.path = NULL;
@@ -5747,7 +5713,7 @@ raw_event_module_load(struct quark_queue *qq, struct raw_event *raw)
 	qev = &qq->event_storage;
 
 	qev->events = QUARK_EV_MODULE_LOAD;
-	qev->process = process_lookup(qq, raw->pid);
+	qev->process = process_cache_get(qq, raw->pid, 0);
 	/* Steal it */
 	qev->module_load = raw->module_load.quark_module_load;
 	raw->module_load.quark_module_load = NULL;
@@ -5763,7 +5729,7 @@ raw_event_shm(struct quark_queue *qq, struct raw_event *raw)
 	qev = &qq->event_storage;
 
 	qev->events = QUARK_EV_SHM;
-	qev->process = process_lookup(qq, raw->pid);
+	qev->process = process_cache_get(qq, raw->pid, 0);
 	/* Steal it */
 	qev->shm = raw->shm.quark_shm;
 	raw->shm.quark_shm = NULL;
@@ -5786,7 +5752,7 @@ raw_event_tty(struct quark_queue *qq, struct raw_event *raw)
 	qev = &qq->event_storage;
 
 	qev->events = QUARK_EV_TTY;
-	qev->process = process_lookup(qq, raw->pid);
+	qev->process = process_cache_get(qq, raw->pid, 0);
 
 	/* Link raw (our head) to the first chunk in tha agg queue */
 	next = TAILQ_FIRST(&raw->agg_queue);

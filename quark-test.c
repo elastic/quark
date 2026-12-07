@@ -6417,9 +6417,9 @@ t_relations_queued(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * An event for a retained process is a new process with that pid, a retained
- * process has no relations, so freeing it can't free another. Only the exit
- * of the leader thread retires a process.
+ * An event for a retained process is a new process with that pid, nothing finds
+ * the retained one by pid. A retained process has no relations, so freeing it
+ * can't free another. Only the exit of the leader thread retires a process.
  */
 static int
 t_relations_retained_event(const struct test *t, struct quark_queue_attr *qa)
@@ -6452,6 +6452,9 @@ t_relations_retained_event(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_queue_get_event(&qq) == NULL);
 	assert(p->retained);
 	assert(p->group_leader == NULL);
+	/* A process with the pid of p, its fork lost, forks, it's not p */
+	assert(test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 104, 100, 104, 104,
+	    0)->parent == NULL);
 
 	/* The other thread execs, a new process to p */
 	n = test_raw_event(&qq,
