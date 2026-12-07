@@ -108,68 +108,101 @@ bad:
 }
 
 
+/*
+ * One quark event can encapsulate several operations: a process that forked,
+ * exec'd and exited within the hold time is delivered as one event, and so
+ * is a file that was created and then written.
+ *
+ * We emit event.action as a JSON array with one value per operation. It is
+ * always an array, even when there is only one value. This way a query for a
+ * single action, say event.action:"exec", also matches an event that
+ * aggregates exec with something else. The process and file operations have
+ * these values, always in this order:
+ *
+ *	QUARK_EV_FORK			"fork"
+ *	QUARK_EV_EXEC			"exec"
+ *	QUARK_EV_EXIT			"end"
+ *	QUARK_FILE_OP_CREATE		"creation"
+ *	QUARK_FILE_OP_MODIFY		"open" and/or "modification", see below
+ *	QUARK_FILE_OP_MOVE		"rename"
+ *	QUARK_FILE_OP_REMOVE		"deletion"
+ *
+ * A MODIFY is split by its change_mask. QUARK_FILE_CH_OPEN_WRITE gives
+ * "open": the file was opened for write, so it may change, but we don't know
+ * that it did. Any other change bit (a write, a truncate, a chmod or a
+ * chown) gives "modification": the file did change. A MODIFY with no change
+ * bit at all is taken as a change too. An event with both lists both, "open"
+ * first.
+ *
+ * A connection event has one value, "connection-established" or
+ * "connection-closed". We don't aggregate the two today. If an event ever
+ * carries both, we list both, in this order. A packet event has one value,
+ * like "packet-dns-received".
+ *
+ * An operation that is not mentioned here has no value: a process event that
+ * also aggregates a QUARK_EV_SETPROCTITLE lists only its fork, exec or exit.
+ * If nothing at all matches, the array holds "unknown".
+ */
 static int
 ecs_event_action(struct hanson *h, const struct quark_event *qev, int *first)
 {
-	int	fork, exec, exit, conn_est, conn_closed;
-	int	packet, file;
+	u64	ev = qev->events;
 	char	buf[64];
-	int	r;
+	int	r, action_first;
 
 	r = 0;
-	*buf = 0;
+	action_first = 1;
+	hanson_add_array(h, "action", first);
 
-	fork = !!(qev->events & QUARK_EV_FORK);
-	exec = !!(qev->events & QUARK_EV_EXEC);
-	exit = !!(qev->events & QUARK_EV_EXIT);
-	conn_est = !!(qev->events & QUARK_EV_SOCK_CONN_ESTABLISHED);
-	conn_closed = !!(qev->events & QUARK_EV_SOCK_CONN_CLOSED);
-	packet = !!(qev->events & QUARK_EV_PACKET);
-	file = !!(qev->events & QUARK_EV_FILE);
-
-	if (fork || exec || exit) {
-		strlcat(buf, "process", sizeof(buf));
-		if (fork)
-			strlcat(buf, "-forked", sizeof(buf));
-		if (exec)
-			strlcat(buf, "-executed", sizeof(buf));
-		if (exit)
-			strlcat(buf, "-exited", sizeof(buf));
-
-	} else if (conn_est || conn_closed) {
-		strlcat(buf, "connection", sizeof(buf));
-		if (conn_est)
-			strlcat(buf, "-established", sizeof(buf));
-		if (conn_closed)
-			strlcat(buf, "-closed", sizeof(buf));
-
-	} else if (packet) {
-		strlcat(buf, "packet", sizeof(buf));
+	if (ev & (QUARK_EV_FORK | QUARK_EV_EXEC | QUARK_EV_EXIT)) {
+		if (ev & QUARK_EV_FORK)
+			hanson_add_string(h, "fork", &action_first);
+		if (ev & QUARK_EV_EXEC)
+			hanson_add_string(h, "exec", &action_first);
+		if (ev & QUARK_EV_EXIT)
+			hanson_add_string(h, "end", &action_first);
+	} else if (ev & (QUARK_EV_SOCK_CONN_ESTABLISHED |
+	    QUARK_EV_SOCK_CONN_CLOSED)) {
+		if (ev & QUARK_EV_SOCK_CONN_ESTABLISHED)
+			hanson_add_string(h, "connection-established",
+			    &action_first);
+		if (ev & QUARK_EV_SOCK_CONN_CLOSED)
+			hanson_add_string(h, "connection-closed",
+			    &action_first);
+	} else if (ev & QUARK_EV_PACKET) {
+		strlcpy(buf, "packet", sizeof(buf));
 		if (qev->packet->origin == QUARK_PACKET_ORIGIN_DNS)
 			strlcat(buf, "-dns", sizeof(buf));
 		if (qev->packet->direction == QUARK_PACKET_DIR_INGRESS)
 			strlcat(buf, "-received", sizeof(buf));
 		else if (qev->packet->direction == QUARK_PACKET_DIR_EGRESS)
 			strlcat(buf, "-sent", sizeof(buf));
-	} else if (file) {
+		hanson_add_string(h, buf, &action_first);
+	} else if (ev & QUARK_EV_FILE) {
 		u32 mask = qev->file->op_mask;
+		u32 change = qev->file->change_mask;
 
-		strlcat(buf, "file", sizeof(buf));
 		if (mask & QUARK_FILE_OP_CREATE)
-			strlcat(buf, "-created", sizeof(buf));
-		if (mask & QUARK_FILE_OP_MODIFY)
-			strlcat(buf, "-written", sizeof(buf));
+			hanson_add_string(h, "creation", &action_first);
+		if (mask & QUARK_FILE_OP_MODIFY) {
+			if (change & QUARK_FILE_CH_OPEN_WRITE)
+				hanson_add_string(h, "open", &action_first);
+			if (change == 0 ||
+			    (change & ~QUARK_FILE_CH_OPEN_WRITE))
+				hanson_add_string(h, "modification",
+				    &action_first);
+		}
 		if (mask & QUARK_FILE_OP_MOVE)
-			strlcat(buf, "-renamed", sizeof(buf));
+			hanson_add_string(h, "rename", &action_first);
 		if (mask & QUARK_FILE_OP_REMOVE)
-			strlcat(buf, "-deleted", sizeof(buf));
-
-	} else {
-		strlcat(buf, "unknown", sizeof(buf));
-		r = -1;
+			hanson_add_string(h, "deletion", &action_first);
 	}
 
-	hanson_add_key_value(h, "action", buf, first);
+	if (action_first) {
+		hanson_add_string(h, "unknown", &action_first);
+		r = -1;
+	}
+	hanson_close_array(h);
 
 	return (r);
 }

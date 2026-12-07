@@ -351,6 +351,47 @@ Changes from 0.11 to 0.12
   o The Go bindings (go/quark) learned Proc.EntityID, mirroring
     quark_process.proc_entity_id, which is now documented in
     quark_queue_get_event(3). It is the ECS process.entity_id.
+  o quark_queue_attr{} got a file_events member, a mask of QQ_FE_*
+    that selects which modify events QQ_FILE collects: QQ_FE_WRITE,
+    QQ_FE_TRUNCATE, QQ_FE_CHMOD and QQ_FE_CHOWN. Zero, what
+    quark_queue_default_attr(3) sets, means QQ_FE_DEFAULT, all four, as
+    before. A class that is not selected does not load its probes, so
+    leaving out QQ_FE_WRITE removes the per write events. A mask
+    without QQ_FE_CHMOD fails with EINVAL if a rule has
+    file.exec_change, which matches the chmod that makes a file
+    executable. The Go QueueAttr got FileEvents, and quark-mon(8) got
+    -f.
+  o New file event class QQ_FE_OPEN_WRITE, not in QQ_FE_DEFAULT: an
+    open of an existing regular file for write, also by
+    open_by_handle_at(2), gives a MODIFY event with the new change
+    QUARK_FILE_CH_OPEN_WRITE. It covers changes that no write(2) makes,
+    like a shared mmap(2), splice(2), copy_file_range(2), fallocate(2)
+    and io_uring. The open that creates a file gives the CREATE only.
+    In bypass mode it is the raw event EBPF_EVENT_FILE_OPEN_WRITE.
+    The event dump shows the change mask, ECS has the action open, and
+    quark-mon(8) -f takes open_write.
+  o BREAKING: ECS event.action is now an array of one value per
+    operation, also when there is only one. Process and file events
+    have new names:
+      process-forked, -executed, -exited  -> fork, exec, end
+      file-created                        -> creation
+      file-written                        -> modification
+      file-renamed                        -> rename
+      file-deleted                        -> deletion
+    An aggregated event lists each operation, so process-forked-executed
+    is now ["fork","exec"] and file-created-written
+    ["creation","modification"].
+    A connection lists connection-established and connection-closed on
+    their own, packet events keep their name.
+  o On 4.18 kernels (RHEL 8) a mkdir(2), link(2), symlink(2) or
+    mknod(2) no longer turns the next open of an existing file by the
+    same thread into a CREATE: an open starts with no create state, and
+    the create seen by fsnotify must be of the inode that the open
+    returns. The open of the new name of a hard link is no longer a
+    CREATE either.
+  o The open probe takes a file as a memfd only when it is anonymous, not
+    for any name that starts with memfd:, so the open for write of a
+    regular file named memfd:something is reported.
   o New QQ_RELATIONS flag, opt-in, quark-mon -p sets it. With it,
     quark_process{} has parent, group_leader, session_leader and
     entry_leader, pointers to the related processes, NULL if unknown or

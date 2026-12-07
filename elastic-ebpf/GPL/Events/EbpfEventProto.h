@@ -48,6 +48,7 @@ enum ebpf_event_type {
     EBPF_EVENT_PROCESS_GETPID               = (1 << 21),
     EBPF_EVENT_PROCESS_MPROTECT             = (1 << 22),
     EBPF_EVENT_PROCESS_BPF                  = (1 << 23),
+    EBPF_EVENT_FILE_OPEN_WRITE              = (1 << 24), // a struct ebpf_file_create_event
 };
 
 struct ebpf_event_header {
