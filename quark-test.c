@@ -6732,7 +6732,7 @@ t_relations_entry_reuse(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue		 qq;
 	const struct quark_event	*qev;
-	struct quark_process		*e, *d, *x;
+	struct quark_process		*e, *c, *d, *x;
 	char				*buf;
 	size_t				 len;
 
@@ -6745,6 +6745,7 @@ t_relations_entry_reuse(const struct test *t, struct quark_queue_attr *qa)
 	assert(e->entry_leader == e);
 	d = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
 	assert(d->entry_leader == e);
+	c = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 102, 100, 100, 100, 0);
 	/* d leaves the session but keeps its entry leader, e exits */
 	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 100, 101, 101,
 	    QUARK_ID_CHANGE_SETSID) == d);
@@ -6752,6 +6753,10 @@ t_relations_entry_reuse(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_queue_get_event(&qq) == NULL);
 	assert(e->retained);
 	assert(d->entry_leader == e);
+	/* A thread of c, kprobe, e has no entry leader of its own anymore */
+	assert(test_raw_event(&qq, test_kprobe_raw(RAW_WAKE_UP_NEW_TASK, 102,
+	    103, 1, 100, 100)) == c);
+	assert(c->entry_leader == e);
 
 	/* d forks x, which gets the pid of e */
 	assert(raw_event_insert(&qq,

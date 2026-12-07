@@ -2271,7 +2271,8 @@ entry_leader_eval(struct quark_queue *qq, struct quark_process *qp)
 
 /*
  * An inherited entry leader is the one of the parent, its pid might belong to
- * another process by now, even to this one.
+ * another process by now, even to this one. A retained parent dropped its own,
+ * then we keep ours if it's the same.
  */
 static int
 entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
@@ -2286,9 +2287,12 @@ entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
 		return (-1);
 	if ((qq->flags & QQ_RELATIONS) == 0)
 		return (0);
-	if (r == 1)
+	if (r == 1) {
 		leader = qp->parent->entry_leader;
-	else if (qp->proc_entry_leader == qp->pid)
+		if (leader == NULL && qp->entry_leader != NULL &&
+		    qp->entry_leader->pid == qp->proc_entry_leader)
+			leader = qp->entry_leader;
+	} else if (qp->proc_entry_leader == qp->pid)
 		leader = qp;
 	else
 		leader = process_cache_get(qq, qp->proc_entry_leader, 0);
