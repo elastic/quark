@@ -25,6 +25,7 @@ struct quark_queue_stats {
 	u64	lost;
 	u64	garbage_collections;
 	u64	retained_processes;
+	u64	stale_process_events;
 	u64	bpf_state_lost;
 	u64	bpf_metadata_lost;
 	u64	bpf_retprobe_missed;
@@ -75,6 +76,10 @@ in
 .Xr quark_queue_get_event 3 .
 Each process is related to at most four others, so this is at most four times
 the number of other processes in the cache.
+.It Em stale_process_events
+A counter of process events dropped because they are of a process that already
+exited and gave its pid to a newer process quark knows about.
+The two are told apart by their start times.
 .It Em bpf_state_lost
 Discarded or rejected BPF invocation frames: bounded-depth or map exhaustion,
 missed-return recovery, task exit with pending state, or ambiguous metadata.

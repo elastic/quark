@@ -392,6 +392,7 @@ type Stats struct {
 	Lost                  uint64
 	GarbageCollections    uint64
 	RetainedProcesses     uint64 // Exited, kept only for the relations of others.
+	StaleProcessEvents    uint64 // Events dropped, of an older process on a reused pid.
 	BPFStateLost          uint64
 	BPFMetadataLost       uint64
 	BPFRetprobeMissed     uint64
@@ -749,6 +750,7 @@ func (queue *Queue) Stats() Stats {
 	stats.Lost = uint64(cStats.lost)
 	stats.GarbageCollections = uint64(cStats.garbage_collections)
 	stats.RetainedProcesses = uint64(cStats.retained_processes)
+	stats.StaleProcessEvents = uint64(cStats.stale_process_events)
 	stats.BPFStateLost = uint64(cStats.bpf_state_lost)
 	stats.BPFMetadataLost = uint64(cStats.bpf_metadata_lost)
 	stats.BPFRetprobeMissed = uint64(cStats.bpf_retprobe_missed)

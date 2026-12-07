@@ -57,13 +57,38 @@ struct kprobe_arg ka_task_new_sid = {
 	"sid", XS(ARG_0), "u32", "task_struct.group_leader task_struct.signal (signal_struct.pids+(8*pid_type.PIDTYPE_SID)) (pid.numbers+0).upid.nr"
 };
 
+/*
+ * The process start time is task_struct.start_boottime (real_start_time on
+ * older kernels). Before 3.17 it is a struct timespec: 8 bytes of seconds
+ * (tv_sec) followed by 8 bytes of nanoseconds (tv_nsec). The start_boottime
+ * argument in TASK_SAMPLE() reads only the first 8 bytes, the seconds, so this
+ * reads the nanoseconds that come after them. kprobe_kludge_arg() picks this
+ * or ka_task_no_start_tv_nsec by kernel version.
+ */
+struct kprobe_arg ka_task_start_tv_nsec = {
+	"start_tv_nsec", XS(ARG_0), "u64", "task_struct.group_leader (task_struct.start_boottime+8)"
+};
+
+/*
+ * From 3.17 on the start time is a single u64 of nanoseconds, so there is
+ * no tv_nsec to read. But the kprobe's output is read as struct task_sample,
+ * one argument per field in order, so start_tv_nsec still needs an argument
+ * to keep the later fields in place. This is that placeholder: with an empty
+ * path kprobe_make_arg() emits only the register (%di or %x0), the probed
+ * function's first argument, and task_sample_to_raw_task() ignores the value.
+ */
+struct kprobe_arg ka_task_no_start_tv_nsec = {
+	"start_tv_nsec", XS(ARG_0), "u64", ""
+};
+
 #define TASK_SAMPLE(_r)																	   \
 	{ "cap_inheritable",	XS(_r), "u64",		"task_struct.cred cred.cap_inheritable"								}, \
 	{ "cap_permitted",	XS(_r), "u64",		"task_struct.cred cred.cap_permitted",								}, \
 	{ "cap_effective",	XS(_r), "u64",		"task_struct.cred cred.cap_effective"								}, \
 	{ "cap_bset",		XS(_r), "u64",		"task_struct.cred cred.cap_bset"								}, \
 	{ "cap_ambient",	XS(_r), "u64",		"task_struct.cred cred.cap_ambient"								}, \
-	{ "start_boottime",	XS(_r), "u64",		"task_struct.start_boottime"									}, \
+	{ "start_boottime",	XS(_r), "u64",		"task_struct.group_leader task_struct.start_boottime"						}, \
+	{ "start_tv_nsec",	XS(_r), "u64",		"KLUDGE - see kprobe_kludge_arg()"								}, \
 	{ "tty_addr",		XS(_r), "u64",		"task_struct.signal signal_struct.tty"								}, \
 	{ "root_k",		XS(_r), "u64",		"task_struct.fs fs_struct.root.dentry"								}, \
 	{ "mnt_root_k",		XS(_r), "u64",		"task_struct.fs fs_struct.pwd.mnt vfsmount.mnt_root"						}, \
