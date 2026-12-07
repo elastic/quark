@@ -6,6 +6,7 @@
 #include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -35,7 +36,6 @@
 #include <strings.h>
 #include <poll.h>
 #include <pwd.h>
-#include <sched.h>
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
@@ -963,12 +963,6 @@ entity_key_init(struct quark_queue *qq)
 	}
 }
 
-static int
-timens_child(void *unused)
-{
-	return (0);
-}
-
 /*
  * Returns 1 if the start times in /proc/PID/stat include off, the boottime
  * offset of our time namespace, see timens_boottime(). Linux adds it since
@@ -977,12 +971,13 @@ timens_child(void *unused)
  * includes the offset, start a child, and read the clock again. If /proc
  * includes the offset, the child's start time is close to the two reads, if
  * not it is off by the offset. The child exits right away, and we read its
- * start time while it is a zombie, before waitpid(2) removes it from /proc.
- * Like with vfork(2), the child shares our memory and we wait until it exits,
- * which is safe even if the caller has other threads. Signals are blocked, so
- * no handler of the caller runs in it. It exits with no signal, so the kernel
- * doesn't reap it if the caller ignores SIGCHLD, and only a wait with __WALL,
- * ours, can.
+ * start time before waitpid(2) removes it from /proc.
+ * The child is a copy of us, as with fork(2). It is made with the clone(2)
+ * system call, not the libc wrapper: before glibc 2.25 the wrapper resets the
+ * pid cache in the child's TLS, which is ours if memory is shared. It exits
+ * with no signal, so the kernel doesn't reap it if the caller ignores SIGCHLD,
+ * and only a wait with __WALL, ours, can. Signals are blocked, so no handler
+ * of the caller runs in it.
  */
 static int
 timens_proc_shifted(s64 off)
@@ -990,7 +985,7 @@ timens_proc_shifted(s64 off)
 	struct quark_process	qp;
 	struct timespec		ts;
 	sigset_t		set, oset;
-	char			path[64], stack[4096];
+	char			path[64];
 	s64			before, after, start, near, far, lo, hi, tick;
 	unsigned int		hz;
 	pid_t			pid;
@@ -1001,8 +996,8 @@ timens_proc_shifted(s64 off)
 	before = (s64)TS_TO_NS(ts);
 	sigfillset(&set);
 	sigprocmask(SIG_BLOCK, &set, &oset);
-	pid = clone(timens_child, stack + sizeof(stack), CLONE_VM | CLONE_VFORK,
-	    NULL);
+	if ((pid = syscall(SYS_clone, 0, 0, 0, 0, 0)) == 0)
+		_exit(0);
 	sigprocmask(SIG_SETMASK, &oset, NULL);
 	if (pid == -1) {
 		qwarn("clone");
