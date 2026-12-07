@@ -406,3 +406,7 @@ Changes from 0.11 to 0.12
     dropped, and counted in the new
     quark_queue_stats.stale_process_events (Go:
     Stats.StaleProcessEvents), which should stay near zero.
+  o The KPROBE backend now applies the process info of an exec to the
+    process, as EBPF does: credentials, capabilities, cwd, comm, tty and
+    namespaces. They used to stay as they were at fork until the
+    process exited.
