@@ -48,6 +48,7 @@ enum ebpf_event_type {
     EBPF_EVENT_PROCESS_GETPID               = (1 << 21),
     EBPF_EVENT_PROCESS_MPROTECT             = (1 << 22),
     EBPF_EVENT_PROCESS_BPF                  = (1 << 23),
+    EBPF_EVENT_FILE_OPEN_WRITE              = (1 << 24), // a struct ebpf_file_create_event
 };
 
 struct ebpf_event_header {
@@ -219,7 +220,6 @@ enum ebpf_file_change_type {
     EBPF_FILE_CHANGE_TYPE_PERMISSIONS = 2,
     EBPF_FILE_CHANGE_TYPE_OWNER       = 3,
     EBPF_FILE_CHANGE_TYPE_XATTRS      = 4,
-    EBPF_FILE_CHANGE_TYPE_OPEN_WRITE  = 5, // regular file opened for write
 };
 
 struct ebpf_file_modify_event {

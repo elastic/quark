@@ -354,20 +354,8 @@ out:
     return r;
 }
 
-// offset of a member of a create event from its mntns
-#define TAIL_OFF(member)                                                                           \
-    (offsetof(struct ebpf_file_create_event, member) -                                             \
-     offsetof(struct ebpf_file_create_event, mntns))
-
 // prepare a file event and send it to ringbuf.
 // if devshm_only the event is only sent if the file path starts with /dev/shm
-//
-// EBPF_EVENT_FILE_MODIFY is sent as a struct ebpf_file_modify_event with
-// `change_type`, the other types as a struct ebpf_file_create_event. The
-// layouts only differ by change_type before mntns, so the fields from mntns on
-// are written `shift` bytes further for a modify event. `shift` is computed
-// without a branch: with a branch the verifier walks the path resolvers once
-// per layout.
 //
 // Global function, see ebpf_ptr_to_scalar(): do_filp_open__exit() reaches
 // this from four places (create, open for write, memfd, shmem) and the
@@ -378,33 +366,10 @@ out:
 // the per-cpu event buffer and resolver scratch: the caller must not, as a
 // global function may not be called with preemption disabled on 6.10-6.14
 // verifiers.
-__noinline int prepare_and_send_file_event(u64 file,
-                                           enum ebpf_event_type type,
-                                           enum ebpf_file_change_type change_type,
-                                           bool devshm_only)
+__noinline int prepare_and_send_file_event(u64 file, enum ebpf_event_type type, bool devshm_only)
 {
     struct file *f = (struct file *)file;
-    struct ebpf_file_modify_event *event;
-    struct ebpf_varlen_fields_start *vl_fields;
-    u32 shift;
-    char *tail;
-
-#define CREATE_OFF(m) offsetof(struct ebpf_file_create_event, m)
-#define MODIFY_OFF(m) offsetof(struct ebpf_file_modify_event, m)
-    _Static_assert(EBPF_EVENT_FILE_MODIFY == (1 << 10), "shift needs a new bit");
-    _Static_assert(MODIFY_OFF(pids) == CREATE_OFF(pids) && MODIFY_OFF(creds) == CREATE_OFF(creds) &&
-                       MODIFY_OFF(finfo) == CREATE_OFF(finfo),
-                   "the layouts differ before change_type");
-    _Static_assert(MODIFY_OFF(change_type) == CREATE_OFF(mntns) &&
-                       MODIFY_OFF(mntns) == CREATE_OFF(mntns) + 4 &&
-                       MODIFY_OFF(comm) == CREATE_OFF(comm) + 4 &&
-                       MODIFY_OFF(vl_fields) == CREATE_OFF(vl_fields) + 4 &&
-                       sizeof(struct ebpf_file_modify_event) ==
-                           sizeof(struct ebpf_file_create_event) + 4,
-                   "the layouts differ by more than the 4 bytes of change_type");
-#undef CREATE_OFF
-#undef MODIFY_OFF
-    shift = (type & EBPF_EVENT_FILE_MODIFY) >> 8; // 4 for a modify event, else 0
+    struct ebpf_file_create_event *event;
 
     preempt_disable();
     event = get_event_buffer();
@@ -418,48 +383,37 @@ __noinline int prepare_and_send_file_event(u64 file,
     struct path p            = BPF_CORE_READ(f, f_path);
     ebpf_pid_info__fill(&event->pids, task);
     ebpf_cred_info__fill(&event->creds, task);
-    ebpf_file_info__fill(&event->finfo, p.dentry);
-    // a create event has mntns here, overwritten below
-    event->change_type = change_type;
-
-    // where a create event has mntns, comm and the variable length fields
-    tail = (char *)&event->change_type + shift;
     struct ebpf_namespace_info ns;
     ebpf_ns__fill(&ns, task);
-    // mntns is at offset 138 or 142 of the packed layouts, 2-byte aligned:
-    // copy it as bytes, a u32 store there is undefined
-    __builtin_memcpy(tail, &ns.mnt_inonum, sizeof(u32));
-    bpf_get_current_comm(tail + TAIL_OFF(comm), TASK_COMM_LEN);
-    vl_fields = (struct ebpf_varlen_fields_start *)(tail + TAIL_OFF(vl_fields));
+    event->mntns = ns.mnt_inonum;
+    bpf_get_current_comm(event->comm, TASK_COMM_LEN);
+    ebpf_file_info__fill(&event->finfo, p.dentry);
 
     // Variable length fields
-    ebpf_vl_fields__init(vl_fields);
+    ebpf_vl_fields__init(&event->vl_fields);
     struct ebpf_varlen_field *field;
     long size;
 
     // symlink_target_path
-    field      = ebpf_vl_field__add(vl_fields, EBPF_VL_FIELD_SYMLINK_TARGET_PATH);
+    field      = ebpf_vl_field__add(&event->vl_fields, EBPF_VL_FIELD_SYMLINK_TARGET_PATH);
     char *link = BPF_CORE_READ(p.dentry, d_inode, i_link);
     size       = read_kernel_str_or_empty_str(field->data, PATH_MAX, link);
-    ebpf_vl_field__set_size(vl_fields, field, size);
+    ebpf_vl_field__set_size(&event->vl_fields, field, size);
 
     // pids ss cgroup path
-    field = ebpf_vl_field__add(vl_fields, EBPF_VL_FIELD_PIDS_SS_CGROUP_PATH);
+    field = ebpf_vl_field__add(&event->vl_fields, EBPF_VL_FIELD_PIDS_SS_CGROUP_PATH);
     size  = ebpf_resolve_pids_ss_cgroup_path_to_string(field->data, task);
-    ebpf_vl_field__set_size(vl_fields, field, size);
+    ebpf_vl_field__set_size(&event->vl_fields, field, size);
 
     // path
-    field = ebpf_vl_field__add(vl_fields, EBPF_VL_FIELD_PATH);
+    field = ebpf_vl_field__add(&event->vl_fields, EBPF_VL_FIELD_PATH);
     size  = ebpf_resolve_path_to_string(field->data, &p, task);
-    ebpf_vl_field__set_size(vl_fields, field, size);
+    ebpf_vl_field__set_size(&event->vl_fields, field, size);
 
     // skip event if only /dev/shm files are wanted and the path does not start with it
     if (!devshm_only || (size >= (long)sizeof(DEVSHM_STRING) - 1 &&
                          is_equal_prefix(field->data, DEVSHM_STRING, sizeof(DEVSHM_STRING) - 1)))
-        ebpf_ringbuf_write(&ringbuf, event,
-                           (sizeof(struct ebpf_file_create_event) + shift + vl_fields->size) &
-                               (EVENT_BUFFER_SIZE - 1),
-                           0);
+        ebpf_ringbuf_write(&ringbuf, event, EVENT_SIZE(event), 0);
 
 out:
     preempt_enable();
@@ -495,18 +449,13 @@ static int do_filp_open__exit(struct file *f, bool open_write_only)
     struct inode *inode = BPF_CORE_READ(de, d_inode);
     // 4.18.x: the state is from a create during this open call (open__enter()
     // clears it), the copy-up of overlayfs too: only the create of this file
-    // counts, by its inode and name.
+    // counts, by its inode.
     struct ebpf_events_state *fs_create = ebpf_events_state__get(EBPF_EVENTS_STATE_FS_CREATE);
-    bool created                        = false;
-    if (fs_create != NULL && fs_create->fs_create.inode == inode) {
-        const void *name = fs_create->fs_create.name;
-        created          = name == (void *)&de->d_name || name == BPF_CORE_READ(de, d_name.name);
-    }
+    bool created                        = fs_create != NULL && fs_create->fs_create.inode == inode;
     if ((fmode & (fmode_t)0x100000 /* FMODE_CREATED */) || created) {
         // generate a file creation event
         if (!open_write_only)
-            prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_CREATE,
-                                        EBPF_FILE_CHANGE_TYPE_UNKNOWN, false);
+            prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_CREATE, false);
     } else {
         // check if memfd file is being opened, on the dentry read above
         // only the name pointer, not the whole qstr: 4.18 has no stack to spare
@@ -526,7 +475,7 @@ static int do_filp_open__exit(struct file *f, bool open_write_only)
             // generate a memfd file open event
             if (!open_write_only)
                 prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_MEMFD_OPEN,
-                                            EBPF_FILE_CHANGE_TYPE_UNKNOWN, false);
+                                            false);
             goto out;
         }
 
@@ -538,8 +487,7 @@ static int do_filp_open__exit(struct file *f, bool open_write_only)
         if (file_open_write && (fmode & (fmode_t)0x2) && // FMODE_WRITE
             S_ISREG(BPF_CORE_READ(inode, i_mode)) &&
             !(BPF_CORE_READ(f, f_flags) & 020000000)) // __O_TMPFILE
-            prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_MODIFY,
-                                        EBPF_FILE_CHANGE_TYPE_OPEN_WRITE, false);
+            prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_OPEN_WRITE, false);
         if (open_write_only)
             goto out;
 
@@ -557,8 +505,7 @@ static int do_filp_open__exit(struct file *f, bool open_write_only)
         int is_tmpfs = is_equal_prefix(buf_fsname, TMPFS_STRING, sizeof(TMPFS_STRING) - 1);
         if (is_tmpfs) {
             // now filter for /dev/shm prefix, if there is match - send an SHMEM file open event
-            prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_SHMEM_OPEN,
-                                        EBPF_FILE_CHANGE_TYPE_UNKNOWN, true);
+            prepare_and_send_file_event(ebpf_ptr_to_scalar(f), EBPF_EVENT_FILE_SHMEM_OPEN, true);
         }
     }
 
@@ -570,17 +517,16 @@ out:
 
 // 4.18.x: fsnotify(to_tell, mask, data, data_is, file_name, cookie).
 // fsnotify_create() and fsnotify_link() pass the inode as data with
-// FSNOTIFY_EVENT_INODE, and the name of the new dentry as file_name: its
-// d_name.name, or &d_name where file_name is a struct qstr * (RHEL 8.10). The
-// open exit takes the state as a create only for the dentry it opened and its
-// inode, the last FS_CREATE of the thread wins. On overlayfs a create notifies
-// the upper dentry first and the overlay dentry last (lookup_open() after
-// ->create()), and the opened file has the overlay dentry.
+// FSNOTIFY_EVENT_INODE. The open exit takes the state as a create only for the
+// inode of the dentry it opened, the last FS_CREATE of the thread wins. On
+// overlayfs a create notifies the upper inode first and the overlay inode last
+// (lookup_open() after ->create()), and the opened file has the overlay
+// dentry.
 //
 // fsnotify() runs for every access, modify and open, so the callers test
 // FS_CREATE before anything else.
 #define FSNOTIFY_FS_CREATE 0x100
-static int fsnotify__enter(const void *data, int data_is, const void *file_name)
+static int fsnotify__enter(const void *data, int data_is)
 {
     struct ebpf_events_state state = {};
 
@@ -588,7 +534,6 @@ static int fsnotify__enter(const void *data, int data_is, const void *file_name)
         state.fs_create.inode = (struct inode *)data;
     else if (data_is == 1) // FSNOTIFY_EVENT_PATH
         state.fs_create.inode = BPF_CORE_READ((struct path *)data, dentry, d_inode);
-    state.fs_create.name = file_name;
     ebpf_events_state__set(EBPF_EVENTS_STATE_FS_CREATE, &state);
 
     return 0;
@@ -600,7 +545,7 @@ int BPF_KPROBE(kprobe__fsnotify,
                u32 mask,
                const void *data,
                int data_is,
-               const void *file_name,
+               const unsigned char *file_name,
                u32 cookie)
 {
     int r;
@@ -609,18 +554,18 @@ int BPF_KPROBE(kprobe__fsnotify,
         return 0;
 
     preempt_disable();
-    r = fsnotify__enter(data, data_is, file_name);
+    r = fsnotify__enter(data, data_is);
     preempt_enable();
 
     return r;
 }
 
-// data and file_name are read through the context: the 4.18 verifier refuses a
-// context load of the void * (and of an argument whose type changed).
+// data and data_is are read through the context: the 4.18 verifier refuses a
+// context load of the void *.
 SEC("fentry/fsnotify")
 int BPF_PROG(fentry__fsnotify, struct inode *to_tell, u32 mask)
 {
-    const void *data = NULL, *file_name = NULL;
+    const void *data = NULL;
     u64 data_is      = 0;
     int r;
 
@@ -629,11 +574,10 @@ int BPF_PROG(fentry__fsnotify, struct inode *to_tell, u32 mask)
 
     bpf_probe_read_kernel(&data, sizeof(data), ctx + 2);
     bpf_probe_read_kernel(&data_is, sizeof(data_is), ctx + 3);
-    bpf_probe_read_kernel(&file_name, sizeof(file_name), ctx + 4);
 
     preempt_disable();
     // data_is is an int, the upper half of its slot is undefined
-    r = fsnotify__enter(data, (int)data_is, file_name);
+    r = fsnotify__enter(data, (int)data_is);
     preempt_enable();
 
     return r;
@@ -641,8 +585,8 @@ int BPF_PROG(fentry__fsnotify, struct inode *to_tell, u32 mask)
 
 // 4.18.x: an open starts with no create state, so the state the open exit
 // reads is from an FS_CREATE of this open call. Without it, link(old, new)
-// then an open of new in the same thread matches both the inode and the name,
-// and the open was taken as a create. Loaded with the fsnotify probes.
+// then an open of new or old in the same thread matches the inode, and the
+// open was taken as a create. Loaded with the fsnotify probes.
 static int open__enter(void)
 {
     // a lookup takes no lock, a delete does: most opens have no state

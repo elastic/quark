@@ -88,7 +88,6 @@ struct ebpf_events_memfd_create_state {
 
 struct ebpf_events_fs_create_state {
     struct inode *inode;
-    const void *name;
 };
 
 struct ebpf_events_state {

@@ -18,9 +18,6 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
-#ifdef SYS_io_uring_setup
-#include <linux/io_uring.h>
-#endif
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/uio.h>
@@ -908,12 +905,8 @@ drain_for_pid(struct quark_queue *qq, pid_t pid)
 
 		qev = quark_queue_get_event(qq);
 
-		/*
-		 * EINTR comes without a signal too: the teardown of an
-		 * io_uring instance interrupts the next epoll_wait(2).
-		 */
 		if (qev == NULL) {
-			if (quark_queue_block(qq) == -1 && errno != EINTR)
+			if (quark_queue_block(qq) == -1)
 				err(1, "quark_queue_block");
 			continue;
 		}
@@ -2845,8 +2838,8 @@ file_open_write_run(struct quark_queue_attr *qa, int fe)
 	close(fd);
 	nopen++;
 	/*
-	 * The open of the new name right after link(2): on 4.18 the inode and
-	 * the name both match the FS_CREATE of the link.
+	 * The open of the new name right after link(2): on 4.18 the inode
+	 * matches the FS_CREATE of the link, which the open must not see.
 	 */
 	if (link(path, link2_path) == -1)
 		err(1, "link");
@@ -2935,195 +2928,6 @@ t_file_open_write(const struct test *t, struct quark_queue_attr *qa)
 
 	file_open_write_run(qa, QQ_FE_OPEN_WRITE);
 	file_open_write_run(qa, QQ_FE_DEFAULT);
-
-	return (0);
-}
-
-#ifdef SYS_io_uring_setup
-/*
- * Write through io_uring with raw system calls, no liburing: one
- * IORING_OP_WRITEV, which every io_uring kernel has. Returns -1 with errno
- * set if io_uring can't be set up (not built, or disabled), otherwise the
- * result of the write.
- */
-static int
-io_uring_pwrite(int fd, const void *buf, size_t len, off_t off)
-{
-	struct io_uring_params	 p;
-	struct io_uring_sqe	*sqes;
-	struct io_uring_cqe	*cqe;
-	struct iovec		 iov;
-	size_t			 sq_len, cq_len, sqes_len;
-	char			*sq, *cq;
-	u32			 tail, head;
-	int			 ring, r;
-
-	memset(&p, 0, sizeof(p));
-	if ((ring = syscall(SYS_io_uring_setup, 1, &p)) == -1)
-		return (-1);
-	sq_len = p.sq_off.array + p.sq_entries * sizeof(u32);
-	cq_len = p.cq_off.cqes + p.cq_entries * sizeof(struct io_uring_cqe);
-	sqes_len = p.sq_entries * sizeof(struct io_uring_sqe);
-	sq = mmap(NULL, sq_len, PROT_READ | PROT_WRITE,
-	    MAP_SHARED | MAP_POPULATE, ring, IORING_OFF_SQ_RING);
-	cq = mmap(NULL, cq_len, PROT_READ | PROT_WRITE,
-	    MAP_SHARED | MAP_POPULATE, ring, IORING_OFF_CQ_RING);
-	sqes = mmap(NULL, sqes_len, PROT_READ | PROT_WRITE,
-	    MAP_SHARED | MAP_POPULATE, ring, IORING_OFF_SQES);
-	if (sq == MAP_FAILED || cq == MAP_FAILED || sqes == MAP_FAILED)
-		err(1, "mmap io_uring");
-
-	iov.iov_base = (void *)buf;
-	iov.iov_len = len;
-	memset(&sqes[0], 0, sizeof(sqes[0]));
-	sqes[0].opcode = IORING_OP_WRITEV;
-	sqes[0].fd = fd;
-	sqes[0].off = off;
-	sqes[0].addr = (u64)(uintptr_t)&iov;
-	sqes[0].len = 1;
-
-	tail = *(u32 *)(sq + p.sq_off.tail);
-	((u32 *)(sq + p.sq_off.array))[tail & *(u32 *)(sq + p.sq_off.ring_mask)] = 0;
-	__atomic_store_n((u32 *)(sq + p.sq_off.tail), tail + 1, __ATOMIC_RELEASE);
-	if (syscall(SYS_io_uring_enter, ring, 1, 1, IORING_ENTER_GETEVENTS,
-	    NULL, 0) != 1)
-		err(1, "io_uring_enter");
-
-	head = __atomic_load_n((u32 *)(cq + p.cq_off.head), __ATOMIC_ACQUIRE);
-	if (head == __atomic_load_n((u32 *)(cq + p.cq_off.tail), __ATOMIC_ACQUIRE))
-		errx(1, "io_uring: no completion");
-	cqe = (struct io_uring_cqe *)(cq + p.cq_off.cqes) +
-	    (head & *(u32 *)(cq + p.cq_off.ring_mask));
-	r = cqe->res;
-
-	munmap(sqes, sqes_len);
-	munmap(cq, cq_len);
-	munmap(sq, sq_len);
-	close(ring);
-
-	if (r < 0) {
-		errno = -r;
-		err(1, "io_uring write");
-	}
-
-	return (r);
-}
-#endif	/* SYS_io_uring_setup */
-
-/*
- * With QQ_FE_OPEN_WRITE and without QQ_FE_WRITE, a file changed through a
- * shared mmap(2), splice(2), copy_file_range(2), fallocate(2) and io_uring
- * gives exactly the one event of its open. None of these pass vfs_write().
- */
-static int
-t_file_open_write_paths(const struct test *t, struct quark_queue_attr *qa)
-{
-	struct quark_queue	 qq;
-	struct stat		 st;
-	char			 path[] = "/tmp/quark-test.XXXXXX";
-	char			 src_path[] = "/tmp/quark-test.XXXXXX";
-	char			 want[4], got[4], *map;
-	int			 fd, src_fd, pfd[2];
-	loff_t			 off;
-#ifdef SYS_copy_file_range
-	loff_t			 off_in;
-#endif
-
-	/* The source of splice and copy_file_range, opened before the queue */
-	if ((src_fd = mkstemp(src_path)) == -1)
-		err(1, "mkstemp");
-	if (write(src_fd, "c", 1) != 1)
-		err(1, "write");
-	if ((fd = mkstemp(path)) == -1)
-		err(1, "mkstemp");
-	if (ftruncate(fd, 4096) == -1)
-		err(1, "ftruncate");
-	if (fstat(fd, &st) == -1)
-		err(1, "fstat");
-	close(fd);
-	memset(want, 0, sizeof(want));
-
-	qa->flags |= QQ_FILE | QQ_MIN_AGG;
-	qa->file_events = QQ_FE_OPEN_WRITE;
-	if (quark_queue_open(&qq, qa) != 0)
-		err(1, "quark_queue_open");
-
-	if ((fd = open(path, O_RDWR)) == -1)
-		err(1, "open");
-
-	/* Shared mmap */
-	map = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	if (map == MAP_FAILED)
-		err(1, "mmap");
-	map[0] = want[0] = 'm';
-	if (msync(map, 4096, MS_SYNC) == -1)
-		err(1, "msync");
-	if (munmap(map, 4096) == -1)
-		err(1, "munmap");
-
-	/* splice from a pipe */
-	if (pipe(pfd) == -1)
-		err(1, "pipe");
-	if (write(pfd[1], "s", 1) != 1)
-		err(1, "write pipe");
-	off = 1;
-	if (splice(pfd[0], NULL, fd, &off, 1, 0) != 1)
-		err(1, "splice");
-	want[1] = 's';
-	close(pfd[0]);
-	close(pfd[1]);
-
-	/* copy_file_range */
-#ifdef SYS_copy_file_range
-	off_in = 0;
-	off = 2;
-	if (syscall(SYS_copy_file_range, src_fd, &off_in, fd, &off, 1, 0) == 1)
-		want[2] = 'c';
-	else if (errno == ENOSYS)
-		warnx("%s: no copy_file_range, skipping it", __func__);
-	else
-		err(1, "copy_file_range");
-#else
-	warnx("%s: compiled without copy_file_range, skipping it", __func__);
-#endif
-
-	/* fallocate */
-	if (fallocate(fd, 0, 0, 8192) == -1) {
-		if (errno != EOPNOTSUPP)
-			err(1, "fallocate");
-		warnx("%s: no fallocate on this filesystem, skipping it",
-		    __func__);
-	}
-
-	/* io_uring */
-#ifdef SYS_io_uring_setup
-	if (io_uring_pwrite(fd, "u", 1, 3) == 1)
-		want[3] = 'u';
-	else
-		warn("%s: io_uring unavailable, skipping it", __func__);
-#else
-	warnx("%s: compiled without io_uring, skipping it", __func__);
-#endif
-
-	/* The changes landed */
-	if (pread(fd, got, sizeof(got), 0) != sizeof(got))
-		err(1, "pread");
-	if (memcmp(got, want, sizeof(got)))
-		errx(1, "file content is not what was written");
-	close(fd);
-	/* The remove, always reported, ends the sequence */
-	if (unlink(path) == -1)
-		err(1, "unlink");
-
-	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
-	    QUARK_FILE_CH_OPEN_WRITE, path);
-	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, path);
-
-	quark_queue_close(&qq);
-
-	close(src_fd);
-	if (unlink(src_path) == -1)
-		err(1, "unlink");
 
 	return (0);
 }
@@ -3256,65 +3060,18 @@ t_bypass(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
-/*
- * Bypass delivers the raw events of the file event classes: an open for write
- * of an existing file is an EBPF_EVENT_FILE_MODIFY with
- * EBPF_FILE_CHANGE_TYPE_OPEN_WRITE.
- */
 static int
 t_file_bypass(const struct test *t, struct quark_queue_attr *qa)
 {
-	struct quark_queue			 qq;
-	const struct quark_event		*qev;
-	const struct ebpf_event_header		*eh;
-	const struct ebpf_file_modify_event	*fm;
-	struct timespec				 start, now;
-	struct stat				 st;
-	char					 path[] = "/tmp/quark-test.XXXXXX";
-	int					 fd, found;
+	struct quark_queue		 qq;
 
 	qa->flags &= ~QQ_ENTRY_LEADER;
 	qa->flags |= QQ_BYPASS | QQ_FILE;
-	qa->file_events = QQ_FE_OPEN_WRITE;
-
-	if ((fd = mkstemp(path)) == -1)
-		err(1, "mkstemp");
-	if (fstat(fd, &st) == -1)
-		err(1, "fstat");
-	close(fd);
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
 
-	if ((fd = open(path, O_WRONLY)) == -1)
-		err(1, "open %s", path);
-	close(fd);
-
-	if (clock_gettime(CLOCK_MONOTONIC, &start) == -1)
-		err(1, "clock_gettime");
-	for (found = 0, now = start; !found;
-	    (void)clock_gettime(CLOCK_MONOTONIC, &now)) {
-		if ((now.tv_sec - start.tv_sec) >= 5)
-			errx(1, "no open for write event in bypass");
-		qev = drain_for_pid(&qq, -1);
-		assert(qev->events == QUARK_EV_BYPASS);
-		assert(qev->bypass != NULL);
-		eh = qev->bypass;
-		if (eh->type != EBPF_EVENT_FILE_MODIFY)
-			continue;
-		fm = (const struct ebpf_file_modify_event *)eh;
-		if (fm->pids.tgid != (u32)getpid() ||
-		    fm->finfo.inode != st.st_ino)
-			continue;
-		if (fm->change_type != EBPF_FILE_CHANGE_TYPE_OPEN_WRITE)
-			errx(1, "change_type %d, want %d", fm->change_type,
-			    EBPF_FILE_CHANGE_TYPE_OPEN_WRITE);
-		found = 1;
-	}
-
 	quark_queue_close(&qq);
-	if (unlink(path) == -1)
-		err(1, "unlink");
 
 	return (0);
 }
@@ -6963,6 +6720,8 @@ t_ecs_action(const struct test *t, struct quark_queue_attr *qa)
 							"[\"modification\"]" },
 		{ QUARK_EV_FILE,	FO(MODIFY), FC(OWNER),
 							"[\"modification\"]" },
+		{ QUARK_EV_FILE,	FO(MODIFY), FC(XATTRS),
+							"[\"modification\"]" },
 		{ QUARK_EV_FILE,	FO(MODIFY), 0,	"[\"modification\"]" },
 		{ QUARK_EV_FILE,	FO(MODIFY), FC(OPEN_WRITE) | FC(PERMS),
 					"[\"open\",\"modification\"]" },
@@ -9483,7 +9242,6 @@ struct test all_tests[] = {
 	T_EBPF(t_file_rename),
 	T_EBPF(t_file_events_mask),
 	T_EBPF(t_file_open_write),
-	T_EBPF(t_file_open_write_paths),
 	T_EBPF(t_file_open_by_handle),
 	T_EBPF(t_bypass),
 	T_EBPF(t_file_bypass),

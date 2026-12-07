@@ -513,6 +513,7 @@ ebpf_events_to_raw(struct quark_queue *qq, struct ebpf_event_header *ev)
 	case EBPF_EVENT_FILE_CREATE: /* FALLTHROUGH */
 	case EBPF_EVENT_FILE_DELETE: /* FALLTHROUGH */
 	case EBPF_EVENT_FILE_MODIFY: /* FALLTHROUGH */
+	case EBPF_EVENT_FILE_OPEN_WRITE: /* FALLTHROUGH */
 	case EBPF_EVENT_FILE_RENAME: {
 		struct ebpf_file_info		*info;
 		const char			*path, *old_path, *sym_target;
@@ -544,6 +545,17 @@ ebpf_events_to_raw(struct quark_queue *qq, struct ebpf_event_header *ev)
 			op_mask = QUARK_FILE_OP_CREATE;
 			break;
 		}
+		case EBPF_EVENT_FILE_OPEN_WRITE: {
+			/* Sent in the create layout */
+			struct ebpf_file_create_event *open_write =
+			    (struct ebpf_file_create_event *)ev;
+			info = &open_write->finfo;
+			vl = &open_write->vl_fields;
+			raw->pid = open_write->pids.tgid;
+			op_mask = QUARK_FILE_OP_MODIFY;
+			change_mask = QUARK_FILE_CH_OPEN_WRITE;
+			break;
+		}
 		case EBPF_EVENT_FILE_DELETE: {
 			struct ebpf_file_delete_event *delete =
 			    (struct ebpf_file_delete_event *)ev;
@@ -572,9 +584,6 @@ ebpf_events_to_raw(struct quark_queue *qq, struct ebpf_event_header *ev)
 				break;
 			case EBPF_FILE_CHANGE_TYPE_XATTRS:
 				change_mask = QUARK_FILE_CH_XATTRS;
-				break;
-			case EBPF_FILE_CHANGE_TYPE_OPEN_WRITE:
-				change_mask = QUARK_FILE_CH_OPEN_WRITE;
 				break;
 			default:
 				break;
