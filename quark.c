@@ -2187,7 +2187,7 @@ file_op_mask_str(u32 op_mask, char *buf, size_t len)
 	*buf = 0;
 	first = 1;
 	while ((op = ffs(op_mask)) != 0) {
-		op = (1 << (op - 1));
+		op = (1U << (op - 1));
 		switch (op) {
 		case QUARK_FILE_OP_CREATE:
 			s = "CREATE";
