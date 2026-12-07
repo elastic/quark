@@ -295,8 +295,9 @@ and
 .Em proc_sid
 are updated on every fork, exec, exit and id change of the process, as
 setpgid has no event.
-A relation that is unknown is resolved on a later event of the process, once
-the related process is known.
+An unknown parent, group leader or session leader is resolved on a later event
+of the process, once the related process is known, an unknown entry leader on
+exec.
 A related process that exited is kept for as long as one of them points to it,
 regardless of
 .Em cache_grace_time
@@ -305,6 +306,10 @@ in
 its own relations and
 .Em env
 are then NULL.
+Past
+.Em cache_grace_time
+nothing finds it by pid, a process that only relates to it later, as one that
+joins the group it led, has it unknown.
 .El
 .Sh MEMORY PROTOCOL
 The returned
