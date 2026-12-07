@@ -2222,7 +2222,7 @@ file_change_mask_str(u32 change_mask, char *buf, size_t len)
 	*buf = 0;
 	first = 1;
 	while ((ch = ffs(change_mask)) != 0) {
-		ch = (1 << (ch - 1));
+		ch = (1U << (ch - 1));
 		switch (ch) {
 		case QUARK_FILE_CH_CONTENT:
 			s = "CONTENT";
