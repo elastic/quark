@@ -1197,8 +1197,11 @@ int BPF_KPROBE(kprobe__filename_linkat)
 
 /*
  * Same as do_renameat2__exit(), see comment there. link(2) also raises
- * fsnotify(FS_CREATE), and on 4.18 that state is only reaped by the open
- * probe, so the next open of this thread would be reported as a create.
+ * fsnotify(FS_CREATE), and on 4.18 fsnotify__enter() keeps a state for it.
+ * open__enter() deletes that state at the start of the next open, so it can't
+ * turn that open into a create, but until then it stays in the map. Delete it
+ * here so that a link leaves no state behind; this runs with QQ_FE_LINK only,
+ * without it the state stays until the next open of this thread.
  *
  * Known gaps, shared with unlink and rename: a missed kretprobe here (kprobe
  * fallback, maxactive) leaves the LINK state behind, and a later vfs_link of

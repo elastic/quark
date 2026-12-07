@@ -242,12 +242,23 @@ The event has the operation
 is the new name and
 .Em old_path
 the file that was linked.
+For a file opened with
+.Dv O_TMPFILE ,
+.Em old_path
+is
+.Ar dir Ns /# Ns Ar inode ,
+the name the kernel gave the file, which never showed in
+.Ar dir .
 It never aggregates with other file events.
 .El
 .Pp
-Every class reports operations on regular files only, a
+Every class but
+.Dv QQ_FE_LINK
+reports operations on regular files only, a
 .Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
 of a directory gives no event.
+A link is reported for a file of any type,
+such as a symlink, a FIFO or a device.
 An event means that the operation succeeded, not that it changed the file: a
 .Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
 to the mode the file already has gives an event too.

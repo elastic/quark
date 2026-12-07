@@ -217,15 +217,19 @@
           also of a file opened with <code class="Dv">O_TMPFILE</code>. The
           event has the operation <code class="Dv">QUARK_FILE_OP_LINK</code>,
           <a class="permalink" href="#path"><i class="Em" id="path">path</i></a>
-          is the new name and
-          <a class="permalink" href="#old_path"><i class="Em" id="old_path">old_path</i></a>
-          the file that was linked. It never aggregates with other file
-        events.</dd>
+          is the new name and <i class="Em">old_path</i> the file that was
+          linked. For a file opened with <code class="Dv">O_TMPFILE</code>,
+          <i class="Em">old_path</i> is
+          <var class="Ar">dir</var>/#<var class="Ar">inode</var>, the name the
+          kernel gave the file, which never showed in <var class="Ar">dir</var>.
+          It never aggregates with other file events.</dd>
     </dl>
-    <p class="Pp">Every class reports operations on regular files only, a
+    <p class="Pp">Every class but <code class="Dv">QQ_FE_LINK</code> reports
+        operations on regular files only, a
         <a class="Lk" href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>
-        of a directory gives no event. An event means that the operation
-        succeeded, not that it changed the file: a
+        of a directory gives no event. A link is reported for a file of any
+        type, such as a symlink, a FIFO or a device. An event means that the
+        operation succeeded, not that it changed the file: a
         <a class="Lk" href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>
         to the mode the file already has gives an event too.</p>
     <p class="Pp">These are the operations that give an event, not one event per
@@ -302,7 +306,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 4, 2026</td>
+    <td class="foot-date">December 7, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
