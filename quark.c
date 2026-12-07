@@ -5009,6 +5009,17 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	}
 
 	/*
+	 * Read host info into quark_sysinfo, used for ECS and entity_id.
+	 * This comes before scraping /proc below, as scraping computes entity_ids,
+	 * which need the boot id and the time namespace offset, and before
+	 * opening the rings, so the child timens_boottime() may start isn't seen.
+	 */
+	if (quark_sysinfo_init(&qq->sysinfo) == -1)
+		qwarn("Can't init quark_sysinfo, not fatal");
+	entity_key_init(qq);
+	qq->timens_boottime = timens_boottime();
+
+	/*
 	 * Open the ring of the selected backend, there is no fallback:
 	 * users that want one must retry with another backend themselves.
 	 */
@@ -5028,16 +5039,6 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 			goto fail;
 		}
 	}
-
-	/*
-	 * Read host info into quark_sysinfo, used for ECS and entity_id.
-	 * This comes before scraping /proc below, as scraping computes entity_ids,
-	 * which need the boot id and the time namespace offset.
-	 */
-	if (quark_sysinfo_init(&qq->sysinfo) == -1)
-		qwarn("Can't init quark_sysinfo, not fatal");
-	entity_key_init(qq);
-	qq->timens_boottime = timens_boottime();
 
 	if ((qq->flags & QQ_BYPASS) == 0) {
 		/*
