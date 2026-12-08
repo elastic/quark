@@ -306,6 +306,15 @@ const (
 	QQ_MPROTECT      = int(C.QQ_MPROTECT)
 	QQ_MNTNS_PATHS   = int(C.QQ_MNTNS_PATHS)
 
+	// QueueAttr.FileEvents
+	QQ_FE_WRITE      = int(C.QQ_FE_WRITE)
+	QQ_FE_TRUNCATE   = int(C.QQ_FE_TRUNCATE)
+	QQ_FE_CHMOD      = int(C.QQ_FE_CHMOD)
+	QQ_FE_CHOWN      = int(C.QQ_FE_CHOWN)
+	QQ_FE_OPEN_WRITE = int(C.QQ_FE_OPEN_WRITE)
+	QQ_FE_ALL        = int(C.QQ_FE_ALL)
+	QQ_FE_DEFAULT    = int(C.QQ_FE_DEFAULT)
+
 	// Event.events
 	QUARK_EV_FORK                  = uint64(C.QUARK_EV_FORK)
 	QUARK_EV_EXEC                  = uint64(C.QUARK_EV_EXEC)
@@ -339,10 +348,11 @@ const (
 	QUARK_FILE_OP_MOVE   = uint32(C.QUARK_FILE_OP_MOVE)
 
 	// File.ChangeMask
-	QUARK_FILE_CH_CONTENT = uint32(C.QUARK_FILE_CH_CONTENT)
-	QUARK_FILE_CH_PERMS   = uint32(C.QUARK_FILE_CH_PERMS)
-	QUARK_FILE_CH_OWNER   = uint32(C.QUARK_FILE_CH_OWNER)
-	QUARK_FILE_CH_XATTRS  = uint32(C.QUARK_FILE_CH_XATTRS)
+	QUARK_FILE_CH_CONTENT    = uint32(C.QUARK_FILE_CH_CONTENT)
+	QUARK_FILE_CH_PERMS      = uint32(C.QUARK_FILE_CH_PERMS)
+	QUARK_FILE_CH_OWNER      = uint32(C.QUARK_FILE_CH_OWNER)
+	QUARK_FILE_CH_XATTRS     = uint32(C.QUARK_FILE_CH_XATTRS)
+	QUARK_FILE_CH_OPEN_WRITE = uint32(C.QUARK_FILE_CH_OPEN_WRITE)
 
 	// MemFd.Kind
 	QUARK_SHM_MEMFD_CREATE = int(C.QUARK_SHM_MEMFD_CREATE)
@@ -365,6 +375,9 @@ type QueueAttr struct {
 	CacheGraceTime int
 	HoldTime       int
 	RuleText       string
+	// FileEvents is a mask of QQ_FE_*, the modify events that QQ_FILE
+	// collects. Zero means QQ_FE_DEFAULT.
+	FileEvents int
 }
 
 // Documented in https://elastic.github.io/quark/quark_queue_get_stats.3.html.
@@ -410,6 +423,7 @@ func DefaultQueueAttr() QueueAttr {
 		MaxLength:      int(attr.max_length),
 		CacheGraceTime: int(attr.cache_grace_time),
 		HoldTime:       int(attr.hold_time),
+		FileEvents:     int(attr.file_events),
 	}
 }
 
@@ -473,6 +487,11 @@ func OpenQueue(attr QueueAttr) (*Queue, error) {
 	var queue Queue
 	var cattr C.struct_quark_queue_attr
 
+	// C.int would drop the bits above 31, check them before
+	if attr.FileEvents&^QQ_FE_ALL != 0 {
+		return nil, syscall.EINVAL
+	}
+
 	C.quark_queue_default_attr(&cattr)
 
 	if attr.RuleText != "" {
@@ -498,6 +517,7 @@ func OpenQueue(attr QueueAttr) (*Queue, error) {
 	cattr.max_length = C.int(attr.MaxLength)
 	cattr.cache_grace_time = C.int(attr.CacheGraceTime)
 	cattr.hold_time = C.int(attr.HoldTime)
+	cattr.file_events = C.int(attr.FileEvents)
 	ok, err := C.quark_queue_open(queue.quarkQueue, &cattr)
 	if ok == -1 {
 		C.free(unsafe.Pointer(queue.quarkQueue))
