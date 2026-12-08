@@ -6357,13 +6357,15 @@ t_relations(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * A process that gave its pid away to a new one stays for the relations that
- * point to it, new relations by that pid find the new one.
+ * point to it, new relations by that pid find the new one, but not as the
+ * parent of an older process.
  */
 static int
 t_relations_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue	 qq;
-	struct quark_process	*p, *c, *n, *nc;
+	struct raw_event	*raw;
+	struct quark_process	*p, *c, *n, *nc, *o;
 
 	quark_queue_init_bare(&qq);
 	qq.flags |= QQ_RELATIONS;
@@ -6392,6 +6394,17 @@ t_relations_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_queue_get_event(&qq) == NULL);
 	assert(quark_process_lookup(&qq, 101) == NULL);
 	assert(quark_process_lookup(&qq, 100) == n);
+
+	/* o's parent is unknown, a process started after o took its pid */
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 103, 200, 103, 103, 0);
+	raw->task.start_boottime = 2;
+	o = test_raw_event(&qq, raw);
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 200, 1, 200, 200, 0);
+	raw->task.start_boottime = 3;
+	assert(test_raw_event(&qq, raw) != NULL);
+	assert(test_ids_event(&qq, RAW_ID_CHANGE, 103, 1, 103, 103,
+	    QUARK_ID_CHANGE_SETUID) == o);
+	assert(o->parent == NULL);
 
 	quark_queue_close(&qq);
 
@@ -6650,17 +6663,22 @@ static int
 t_relations_ids(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue	 qq;
+	struct raw_event	*raw;
 	struct quark_process	*p, *c;
 
 	quark_queue_init_bare(&qq);
 	qq.flags |= QQ_RELATIONS;
 	qq.cache_grace_time = 0;
 
-	/* The fork of c is seen before the fork of p */
-	c = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
+	/* The fork of c is seen before the fork of p, which started first */
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
+	raw->task.start_boottime = 2;
+	c = test_raw_event(&qq, raw);
 	assert(c->parent == NULL);
 	assert(c->session_leader == NULL);
-	p = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
+	raw->task.start_boottime = 1;
+	p = test_raw_event(&qq, raw);
 	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 100, 100, 100,
 	    QUARK_ID_CHANGE_SETUID) == c);
 	assert(c->parent == p);

@@ -755,9 +755,14 @@ process_set_ids(struct quark_queue *qq, struct quark_process *qp,
 		qp->proc_sid = sid;
 		return;
 	}
-	if (qp->parent == NULL || qp->proc_ppid != ppid)
-		process_relate(qq, qp, &qp->parent,
-		    process_cache_get(qq, ppid, 0));
+	if (qp->parent == NULL || qp->proc_ppid != ppid) {
+		parent = process_cache_get(qq, ppid, 0);
+		/* A parent started first, a younger one took its pid */
+		if (parent != NULL && qp->proc_time_boot != 0 &&
+		    parent->proc_time_boot > qp->proc_time_boot)
+			parent = NULL;
+		process_relate(qq, qp, &qp->parent, parent);
+	}
 	parent = qp->parent;
 	if (qp->group_leader == NULL || qp->proc_pgid != pgid)
 		process_relate(qq, qp, &qp->group_leader,
