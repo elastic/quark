@@ -500,7 +500,7 @@ func TestRuleText(t *testing.T) {
 	require.ErrorContains(t, err, "only log and alert are supported")
 }
 
-// GetEvent fills the relations of a tagged event, which can have no process.
+// relationsFromC leaves the relations unset when it has no process.
 func TestRelationsWithoutProcess(t *testing.T) {
 	var process Process
 

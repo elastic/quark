@@ -5420,8 +5420,7 @@ t_relations_orphan(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * With no grace time, a parent that exits right after it forks is still the
- * parent in the events of its child, which come after the exit of the parent,
- * in ECS too.
+ * parent in the events of its child, which come after the exit of the parent.
  */
 static int
 t_relations_grace0(const struct test *t, struct quark_queue_attr *qa)

@@ -172,8 +172,8 @@ such a process is only visible through those relations:
 .Xr quark_process_lookup 3 ,
 .Xr quark_process_iter 3
 and events other than process events don't return it.
-It keeps nothing else in memory, and there are at most four of them per other
-process in the cache, see
+It keeps no other process in memory and its env is freed, so there are at most
+four of them per other process in the cache, see
 .Em retained_processes
 in
 .Xr quark_queue_get_stats 3 .

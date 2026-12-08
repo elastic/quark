@@ -456,9 +456,7 @@ Changes from 0.11 to 0.12
   o With QQ_RELATIONS, proc_ppid and parent only change on fork and
     exec: a process whose parent exited keeps reporting that parent
     until it execs, and its exit reports the parent that started it, not
-    the process that adopted it. A parent or leader unknown in one event
-    of a process can be known in a later one, an entry leader after the
-    next exec.
+    the process that adopted it.
   o With QQ_RELATIONS, an exited process stays in memory while it is the
     parent or a leader of another process, at most four per process in
     the cache. After cache_grace_time it is only visible through those
@@ -483,6 +481,3 @@ Changes from 0.11 to 0.12
     parent either. If the main thread exits first and another thread
     lives on for more than cache_grace_time, the process stays in the
     cache until its pid is reused.
-  o Go: QQ_RELATIONS, and Process got Parent, GroupLeader, SessionLeader
-    and EntryLeader, copies of the related processes filled by GetEvent,
-    Lookup and Snapshot when the queue has the flag.

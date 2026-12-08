@@ -160,9 +160,9 @@
         through those relations:
         <a class="Xr" href="quark_process_lookup.3.html">quark_process_lookup(3)</a>,
         <a class="Xr" href="quark_process_iter.3.html">quark_process_iter(3)</a>
-        and events other than process events don't return it. It keeps nothing
-        else in memory, and there are at most four of them per other process in
-        the cache, see
+        and events other than process events don't return it. It keeps no other
+        process in memory and its env is freed, so there are at most four of
+        them per other process in the cache, see
         <a class="permalink" href="#retained_processes"><i class="Em">retained_processes</i></a>
         in
         <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>.</p>
