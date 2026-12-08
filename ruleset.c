@@ -65,8 +65,6 @@ quark_ruleset_parse(struct quark_ruleset *ruleset, FILE *in,
 	struct quark_parser_ctx	 ctx;
 	size_t			 i;
 	int			 quark_parse(struct quark_parser_ctx *);
-	void			 quark_error(struct quark_parser_ctx *,
-				     const char *, ...);
 
 	quark_ruleset_init(ruleset);
 	bzero(&ctx, sizeof(ctx));
@@ -74,9 +72,6 @@ quark_ruleset_parse(struct quark_ruleset *ruleset, FILE *in,
 	ctx.ruleset = ruleset;
 
 	quark_parse(&ctx);
-	/* The grammar closes every block, this guards the parser */
-	if (!ctx.error && ruleset->block_open)
-		quark_error(&ctx, "unterminated tag block");
 
 	/* Free up parser arena */
 	for (i = 0; i < ctx.n_allocs; i++)
@@ -141,9 +136,6 @@ event_scope(struct quark_event *qev)
 		return (QUARK_RULE_SCOPE_UNKNOWN);
 	if (process_container_id(qp) != NULL)
 		return (QUARK_RULE_SCOPE_CONTAINER);
-	/* Retry the container ID lookup next time if allocation failed. */
-	if (!qp->container_id_parsed)
-		return (QUARK_RULE_SCOPE_UNKNOWN);
 	if (qp->host_scope == QUARK_RULE_SCOPE_INVALID)
 		qp->host_scope = cgroup_is_host(qp->cgroup) ?
 		    QUARK_RULE_SCOPE_HOST : QUARK_RULE_SCOPE_UNKNOWN;
@@ -206,7 +198,8 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		    qp->container->image != NULL)
 			return (path_match(field, qp->container->image));
 		break;
-	/* QUARK_RF_EVENT_SCOPE is matched in cond_match(), once per list */
+	case QUARK_RF_EVENT_SCOPE:
+		return ((int)field->id == event_scope(qev));
 	case QUARK_RF_POISON:
 		if (qp != NULL)
 			return (qp->poison_tag == field->poison_tag);
@@ -226,20 +219,6 @@ cond_match(struct quark_rule *rule, struct quark_rule_cond *cond,
     struct quark_event *qev)
 {
 	size_t	i;
-	int	scope;
-
-	/*
-	 * The scope walks the cgroup, compute it once for the whole list, as
-	 * in "drop on event.scope { host unknown }" which sees every event.
-	 */
-	if (cond->code == QUARK_RF_EVENT_SCOPE) {
-		scope = event_scope(qev);
-		for (i = 0; i < cond->n_values; i++) {
-			if ((int)cond->values[i].id == scope)
-				return (1);
-		}
-		return (0);
-	}
 
 	for (i = 0; i < cond->n_values; i++) {
 		if (quark_rule_field_match(rule, cond->values + i, qev))
