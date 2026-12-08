@@ -81,6 +81,7 @@ struct quark_queue_attr {
 	int	 cache_grace_time;	/* in milliseconds */
 	int	 hold_time;		/* in milliseconds */
 	...
+	int	 file_events;
 };
 .Ed
 .Bl -tag -width "max_length"
@@ -160,6 +161,140 @@ decreases the more loaded it is.
 .Pp
 Details are described in
 .Xr quark 7 .
+.It Em file_events
+Which modify events the file events of
+.Dv QQ_FILE
+collect, a bitmask of:
+.Bl -tag -width QQ_FE_TRUNCATE
+.It Dv QQ_FE_WRITE
+Each
+.Lk https://man7.org/linux/man-pages/man2/write.2.html write(2) ,
+.Lk https://man7.org/linux/man-pages/man2/pwrite.2.html pwrite(2) ,
+.Lk https://man7.org/linux/man-pages/man2/writev.2.html writev(2) ,
+.Lk https://man7.org/linux/man-pages/man2/pwritev.2.html pwritev(2)
+and
+.Lk https://man7.org/linux/man-pages/man2/pwritev2.2.html pwritev2(2)
+that writes at least one byte.
+This is the most frequent file event.
+.It Dv QQ_FE_TRUNCATE
+Each truncate by
+.Lk https://man7.org/linux/man-pages/man2/ftruncate.2.html ftruncate(2)
+or by an open with
+.Dv O_TRUNC .
+.It Dv QQ_FE_CHMOD
+Each successful
+.Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2) ,
+.Lk https://man7.org/linux/man-pages/man2/fchmod.2.html fchmod(2)
+or
+.Lk https://man7.org/linux/man-pages/man2/fchmodat.2.html fchmodat(2) .
+.It Dv QQ_FE_CHOWN
+Each successful
+.Lk https://man7.org/linux/man-pages/man2/chown.2.html chown(2) ,
+.Lk https://man7.org/linux/man-pages/man2/fchown.2.html fchown(2) ,
+.Lk https://man7.org/linux/man-pages/man2/lchown.2.html lchown(2)
+or
+.Lk https://man7.org/linux/man-pages/man2/fchownat.2.html fchownat(2) .
+.It Dv QQ_FE_OPEN_WRITE
+Each successful open of an existing regular file for write, with
+.Dv O_WRONLY
+or
+.Dv O_RDWR ,
+also by
+.Lk https://man7.org/linux/man-pages/man2/open_by_handle_at.2.html open_by_handle_at(2) .
+The event has
+.Dv QUARK_FILE_CH_OPEN_WRITE
+in
+.Em change_mask .
+It says that the content may change, not that it did, and it also covers
+changes that no
+.Lk https://man7.org/linux/man-pages/man2/write.2.html write(2)
+makes, like a shared
+.Lk https://man7.org/linux/man-pages/man2/mmap.2.html mmap(2) ,
+.Lk https://man7.org/linux/man-pages/man2/splice.2.html splice(2) ,
+.Lk https://man7.org/linux/man-pages/man2/copy_file_range.2.html copy_file_range(2) ,
+.Lk https://man7.org/linux/man-pages/man2/fallocate.2.html fallocate(2)
+or io_uring.
+It does not cover every truncation.
+An open with
+.Dv O_RDONLY
+and
+.Dv O_TRUNC
+empties the file without opening it for write;
+.Dv QQ_FE_TRUNCATE
+reports that one.
+.Lk https://man7.org/linux/man-pages/man2/truncate.2.html truncate(2)
+opens no file and is reported by no class.
+The open that creates the file gives the create event only.
+An open with
+.Dv O_TMPFILE ,
+which makes a file without a name, gives neither a create nor an open
+for write event.
+.El
+.Pp
+Every class reports operations on regular files only, a
+.Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
+of a directory gives no event.
+An event means that the operation succeeded, not that it changed the file: a
+.Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
+to the mode the file already has gives an event too.
+.Pp
+These are the operations that give an event, not one event per operation:
+file events on the same file close in time are aggregated into one
+.Dv QUARK_EV_FILE
+whose
+.Em change_mask
+joins them, unless
+.Dv QQ_MIN_AGG
+is set.
+.Pp
+.Xr quark_queue_default_attr 3
+sets it to zero, which means
+.Dv QQ_FE_DEFAULT :
+.Dv QQ_FE_WRITE ,
+.Dv QQ_FE_TRUNCATE ,
+.Dv QQ_FE_CHMOD
+and
+.Dv QQ_FE_CHOWN .
+There is no way to select no class at all.
+.Dv QQ_FE_ALL
+is all the classes there are.
+Create, remove and move events are always collected.
+A class that is not selected does not load its probes, except
+.Dv QQ_FE_OPEN_WRITE ,
+which shares a probe with the create events and is turned off in it.
+.Nm
+fails with
+.Er EINVAL
+if
+.Em file_events
+has an unknown bit, or if it is not zero and
+.Dv QQ_FILE
+or
+.Dv QQ_EBPF
+is not set: the other backends have no file events.
+A caller that retries with
+.Dv QQ_KPROBE
+after
+.Dv QQ_EBPF
+failed must set
+.Em file_events
+to zero.
+It also fails with
+.Er EINVAL
+if
+.Em file_events
+leaves out
+.Dv QQ_FE_CHMOD
+and a rule of
+.Em ruleset
+has
+.Em file.exec_change ,
+which matches the chmod that makes a file executable.
+Only the rules that
+.Em ruleset
+has when
+.Nm
+is called are checked.
 .El
 .Sh RETURN VALUES
 Zero on success, -1 otherwise and

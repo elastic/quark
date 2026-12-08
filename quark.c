@@ -474,7 +474,6 @@ event_storage_clear(struct quark_queue *qq)
 	qq->event_storage.events = 0;
 	qq->event_storage.time = 0;
 	qq->event_storage.tags = 0;
-	qq->event_storage.ruleset = NULL;
 	qq->event_storage.process = NULL;
 	qq->event_storage.socket = NULL;
 	free(qq->event_storage.packet);
@@ -2270,7 +2269,7 @@ file_op_mask_str(u32 op_mask, char *buf, size_t len)
 	*buf = 0;
 	first = 1;
 	while ((op = ffs(op_mask)) != 0) {
-		op = (1 << (op - 1));
+		op = (1U << (op - 1));
 		switch (op) {
 		case QUARK_FILE_OP_CREATE:
 			s = "CREATE";
@@ -2293,6 +2292,44 @@ file_op_mask_str(u32 op_mask, char *buf, size_t len)
 		first = 0;
 		(void)strlcat(buf, s, len);
 		op_mask &= ~op;
+	}
+}
+
+static void
+file_change_mask_str(u32 change_mask, char *buf, size_t len)
+{
+	int		 ch, first;
+	const char	*s;
+
+	*buf = 0;
+	first = 1;
+	while ((ch = ffs(change_mask)) != 0) {
+		ch = (1U << (ch - 1));
+		switch (ch) {
+		case QUARK_FILE_CH_CONTENT:
+			s = "CONTENT";
+			break;
+		case QUARK_FILE_CH_PERMS:
+			s = "PERMS";
+			break;
+		case QUARK_FILE_CH_OWNER:
+			s = "OWNER";
+			break;
+		case QUARK_FILE_CH_XATTRS:
+			s = "XATTRS";
+			break;
+		case QUARK_FILE_CH_OPEN_WRITE:
+			s = "OPEN_WRITE";
+			break;
+		default:
+			s = "INVALID";
+			break;
+		}
+		if (!first)
+			(void)strlcat(buf, "|", len);
+		first = 0;
+		(void)strlcat(buf, s, len);
+		change_mask &= ~ch;
 	}
 }
 
@@ -2407,16 +2444,16 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 		P(" (%s)", buf);
 	P("\n");
 
-	if (qev->tags != 0 && qev->ruleset != NULL) {
+	if (qev->tags != 0) {
 		const char	*sep, *name;
-		u_int		 bit;
+		u64		 tag;
 
 		fl = "TAGS";
 		PF(fl, "tags=[ ");
-		for (bit = 0, sep = ""; bit < QUARK_MAX_TAGS; bit++) {
-			if (!(qev->tags & (1ULL << bit)))
+		for (tag = 1, sep = ""; tag != 0; tag <<= 1) {
+			if (!(qev->tags & tag))
 				continue;
-			name = quark_ruleset_tag_name(qev->ruleset, bit);
+			name = quark_tag_name(tag);
 			P("%s%s", sep, name != NULL ? name : "?");
 			sep = ", ";
 		}
@@ -2464,6 +2501,11 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 
 		file_op_mask_str(file->op_mask, buf, sizeof(buf));
 		PF(fl, "op=%s\n", buf);
+		if (file->change_mask != 0) {
+			file_change_mask_str(file->change_mask, buf,
+			    sizeof(buf));
+			PF(fl, "change=%s\n", buf);
+		}
 		if (file->path != NULL)
 			PF(fl, "path=%s\n", file->path);
 		if (file->old_path != NULL)
@@ -4789,6 +4831,28 @@ quark_queue_init_bare(struct quark_queue *qq)
 	qq->queue_ops = &queue_ops_none;
 }
 
+/*
+ * Whether a rule of ruleset matches on the field code, QUARK_RF_*.
+ */
+static int
+ruleset_has_field(const struct quark_ruleset *ruleset, u64 code)
+{
+	const struct quark_rule	*rule;
+	size_t			 i, j;
+
+	if (ruleset == NULL)
+		return (0);
+	for (i = 0; i < ruleset->n_rules; i++) {
+		rule = ruleset->rules + i;
+		for (j = 0; j < rule->n_conds; j++) {
+			if (rule->conds[j].code == code)
+				return (1);
+		}
+	}
+
+	return (0);
+}
+
 int
 quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 {
@@ -4854,6 +4918,23 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	if (qa->ruleset != NULL && qa->ruleset->block_open)
 		return (errno = EINVAL, -1);
 
+	/*
+	 * File event classes only exist in the EBPF backend.
+	 * A file.exec_change rule matches the chmod that makes a file executable,
+	 * it can't without QQ_FE_CHMOD.
+	 */
+	if (qa->file_events != 0) {
+		if ((qa->file_events & ~QQ_FE_ALL) ||
+		    !(qa->flags & QQ_FILE) ||
+		    !(qa->flags & QQ_EBPF))
+			return (errno = EINVAL, -1);
+		if (!(qa->file_events & QQ_FE_CHMOD) &&
+		    ruleset_has_field(qa->ruleset, QUARK_RF_FILE_EXEC_CHANGE)) {
+			qwarnx("file.exec_change rules need QQ_FE_CHMOD");
+			return (errno = EINVAL, -1);
+		}
+	}
+
 	if (quark_init() == -1)
 		return (-1);
 
@@ -4864,6 +4945,7 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	qq->cache_grace_time = MS_TO_NS(qa->cache_grace_time);
 	qq->hold_time = qa->hold_time;
 	qq->max_env = qa->max_env;
+	qq->file_events = qa->file_events != 0 ? qa->file_events : QQ_FE_DEFAULT;
 	qq->ruleset = qa->ruleset;
 	qq->length = 0;
 	qq->epollfd = -1;

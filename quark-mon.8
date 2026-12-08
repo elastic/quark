@@ -8,6 +8,7 @@
 .Nm quark-mon
 .Op Fl BbDEeFGgHhkLMNnRSsTtuv
 .Op Fl C Ar filename
+.Op Fl f Ar classes
 .Op Fl K Ar kubeconfig
 .Op Fl l Ar maxlength
 .Op Fl m Ar maxnodes
@@ -80,6 +81,23 @@ Entry leader is how the process entered the system, it is disabled by default as
 it is Elastic/ECS specific.
 .It Fl F
 Enable file events (experimental).
+.It Fl f Ar classes
+Enable file events, and collect only the modify events of
+.Ar classes ,
+a comma separated list of:
+.Cm write ,
+.Cm truncate ,
+.Cm chmod ,
+.Cm chown ,
+.Cm open_write
+and
+.Cm default ,
+which is the first four.
+Create, remove and move events are always collected.
+See
+.Em file_events
+in
+.Xr quark_queue_open 3 .
 .It Fl G
 Enables a getpid probe, only for benchmarking,
 .Em don't
@@ -188,7 +206,7 @@ or
 may be passed, there is no fallback between backends.
 .Sh RULES
 A rule file has one rule per line.
-A rule is an action, the word
+A rule is an action, followed by the word
 .Cm on ,
 and one or more fields, or the word
 .Cm any
@@ -235,7 +253,7 @@ A value spelled like a field name, including
 .Cm poison ,
 must be quoted, as in
 .Ql drop on pod.name \(dqprocess.exe\(dq ,
-since unquoted it is read as the next field and the rule fails to load.
+if left unquoted it is read as the next field and the rule fails to load.
 So must
 .Ql \(dqany\(dq :
 unquoted after a field,
@@ -416,8 +434,7 @@ and an event without a file is dropped.
 The name is
 .Sy log
 or
-.Sy alert ,
-the actions of a Defend for Containers response.
+.Sy alert .
 The
 .Sq {
 follows the name, and the
@@ -500,6 +517,11 @@ or
 the systemd host layout, with no
 .Pa ..
 component and no component that is a container scope.
+Only the container scopes above are recognized, so a container of
+another runtime under these roots, like
+.Pa nerdctl-<id>.scope ,
+is
+.Cm host .
 .It Cm unknown
 Everything else.
 .El

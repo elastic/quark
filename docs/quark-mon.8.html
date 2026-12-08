@@ -27,6 +27,7 @@
     <td><code class="Nm">quark-mon</code></td>
     <td>[<code class="Fl">-BbDEeFGgHhkLMNnRSsTtuv</code>]
       [<code class="Fl">-C</code> <var class="Ar">filename</var>]
+      [<code class="Fl">-f</code> <var class="Ar">classes</var>]
       [<code class="Fl">-K</code> <var class="Ar">kubeconfig</var>]
       [<code class="Fl">-l</code> <var class="Ar">maxlength</var>]
       [<code class="Fl">-m</code> <var class="Ar">maxnodes</var>]
@@ -123,6 +124,18 @@
       default as it is Elastic/ECS specific.</dd>
   <dt id="F"><a class="permalink" href="#F"><code class="Fl">-F</code></a></dt>
   <dd>Enable file events (experimental).</dd>
+  <dt id="f"><a class="permalink" href="#f"><code class="Fl">-f</code></a>
+    <var class="Ar">classes</var></dt>
+  <dd>Enable file events, and collect only the modify events of
+      <var class="Ar">classes</var>, a comma separated list of:
+      <code class="Cm">write</code>, <code class="Cm">truncate</code>,
+      <code class="Cm">chmod</code>, <code class="Cm">chown</code>,
+      <code class="Cm">open_write</code> and <code class="Cm">default</code>,
+      which is the first four. Create, remove and move events are always
+      collected. See
+      <a class="permalink" href="#file_events"><i class="Em" id="file_events">file_events</i></a>
+      in
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.</dd>
   <dt id="G"><a class="permalink" href="#G"><code class="Fl">-G</code></a></dt>
   <dd>Enables a getpid probe, only for benchmarking,
       <a class="permalink" href="#don't"><i class="Em" id="don't">don't</i></a>
@@ -216,8 +229,8 @@
 </section>
 <section class="Sh">
 <h1 class="Sh" id="RULES"><a class="permalink" href="#RULES">RULES</a></h1>
-<p class="Pp">A rule file has one rule per line. A rule is an action, the word
-    <code class="Cm">on</code>, and one or more fields, or the word
+<p class="Pp">A rule file has one rule per line. A rule is an action, followed
+    by the word <code class="Cm">on</code>, and one or more fields, or the word
     <code class="Cm">any</code> for every event:</p>
 <div class="Bd Pp Bd-indent Li">
 <pre>drop on process.uid 0 process.exe /usr/bin/*
@@ -239,7 +252,7 @@ pass on any</pre>
     quotes, as in &#x2018;<code class="Li">drop on pod.name tag</code>&#x2019;.
     A value spelled like a field name, including <code class="Cm">poison</code>,
     must be quoted, as in &#x2018;<code class="Li">drop on pod.name
-    &quot;process.exe&quot;</code>&#x2019;, since unquoted it is read as the
+    &quot;process.exe&quot;</code>&#x2019;, if left unquoted it is read as the
     next field and the rule fails to load. So must
     &#x2018;<code class="Li">&quot;any&quot;</code>&#x2019;: unquoted after a
     field, <code class="Cm">any</code> is an error, it means every event only
@@ -370,11 +383,10 @@ drop on any</pre>
     executable elsewhere gets <b class="Sy">alert</b> and <b class="Sy">log</b>,
     any other file event gets <b class="Sy">log</b>, and an event without a file
     is dropped.</p>
-<p class="Pp">The name is <b class="Sy">log</b> or <b class="Sy">alert</b>, the
-    actions of a Defend for Containers response. The &#x2018;{&#x2019; follows
-    the name, and the &#x2018;}&#x2019; has a line of its own. Blocks with the
-    same name are alternatives. No rule tests a tag. The default text output
-    prints the tag names, as described in
+<p class="Pp">The name is <b class="Sy">log</b> or <b class="Sy">alert</b>. The
+    &#x2018;{&#x2019; follows the name, and the &#x2018;}&#x2019; has a line of
+    its own. Blocks with the same name are alternatives. No rule tests a tag.
+    The default text output prints the tag names, as described in
     <a class="Xr" href="quark_event_dump.3.html">quark_event_dump(3)</a>. With
     <code class="Fl">-E</code>, tags still affect event delivery, and the ECS
     JSON omits them.</p>
@@ -429,7 +441,10 @@ drop on any</pre>
       <span class="Pa">/init.scope</span>, <span class="Pa">/system.slice</span>
       or <span class="Pa">/user.slice</span>, the systemd host layout, with no
       <span class="Pa">..</span> component and no component that is a container
-      scope.</dd>
+      scope. Only the container scopes above are recognized, so a container of
+      another runtime under these roots, like
+      <span class="Pa">nerdctl-&lt;id&gt;.scope</span>, is
+      <code class="Cm">host</code>.</dd>
   <dt id="unknown"><a class="permalink" href="#unknown"><code class="Cm">unknown</code></a></dt>
   <dd>Everything else.</dd>
 </dl>
@@ -531,7 +546,7 @@ drop on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 2, 2026</td>
+    <td class="foot-date">December 8, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

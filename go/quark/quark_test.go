@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -205,8 +206,6 @@ func TestQuark(t *testing.T) {
 		require.NoError(t, err)
 
 		defer queue.Close()
-
-		require.Equal(t, []string{"alert", "log"}, queue.tagNames)
 
 		// XXX assumes /bin/true exists
 		cmd := exec.Command("/bin/true")
@@ -411,10 +410,10 @@ func TestRuleText(t *testing.T) {
 	ruleset, err := rulesetFromText("drop on any")
 	require.NoError(t, err)
 	require.NotNil(t, ruleset)
-	require.Empty(t, tagNamesFromC(ruleset))
 	freeRuleset(ruleset)
 
-	// Tag names are indexed by bit, a repeated name keeps its bit
+	// The tag bits are fixed, log is bit 0 and alert bit 1, and a
+	// repeated name parses
 	ruleset, err = rulesetFromText(
 		"tag log {\n" +
 			"\ton process.pid { 1 2 }\n" +
@@ -428,11 +427,9 @@ func TestRuleText(t *testing.T) {
 			"}\n" +
 			"drop on any")
 	require.NoError(t, err)
-	require.Equal(t, []string{"log", "alert"}, tagNamesFromC(ruleset))
-	queue := Queue{tagNames: tagNamesFromC(ruleset)}
-	require.Nil(t, queue.tagsFromBits(0))
-	require.Equal(t, []string{"alert"}, queue.tagsFromBits(2))
-	require.Equal(t, []string{"log", "alert"}, queue.tagsFromBits(3))
+	require.Nil(t, tagsFromBits(0))
+	require.Equal(t, []string{"alert"}, tagsFromBits(2))
+	require.Equal(t, []string{"log", "alert"}, tagsFromBits(3))
 	freeRuleset(ruleset)
 
 	attr := DefaultQueueAttr()
@@ -447,6 +444,40 @@ func TestRuleText(t *testing.T) {
 	attr.RuleText = "tag child {\n\ton any\n}\n"
 	_, err = OpenQueue(attr)
 	require.ErrorContains(t, err, "only log and alert are supported")
+}
+
+func TestFileEvents(t *testing.T) {
+	// The EINVAL cases fail before anything is loaded, no root needed.
+	// File event classes need file events on
+	attr := DefaultQueueAttr()
+	require.Zero(t, attr.FileEvents)
+	attr.FileEvents = QQ_FE_WRITE
+	_, err := OpenQueue(attr)
+	require.ErrorIs(t, err, syscall.EINVAL)
+
+	// Unknown class
+	attr.Flags |= QQ_FILE
+	attr.FileEvents = ^QQ_FE_ALL
+	_, err = OpenQueue(attr)
+	require.ErrorIs(t, err, syscall.EINVAL)
+	// Unknown class that a conversion to C.int would drop
+	attr.FileEvents = 1 << 32
+	_, err = OpenQueue(attr)
+	require.ErrorIs(t, err, syscall.EINVAL)
+	// A file.exec_change rule without QQ_FE_CHMOD
+	attr.FileEvents = QQ_FE_WRITE
+	attr.RuleText = "pass on file.exec_change"
+	_, err = OpenQueue(attr)
+	require.ErrorIs(t, err, syscall.EINVAL)
+	attr.RuleText = ""
+
+	if os.Geteuid() != 0 {
+		t.Skip("skipping the open, needs root")
+	}
+	attr.FileEvents = QQ_FE_CHMOD | QQ_FE_CHOWN
+	queue, err := OpenQueue(attr)
+	require.NoError(t, err)
+	queue.Close()
 }
 
 func testStats(t *testing.T, attr QueueAttr) {
