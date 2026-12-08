@@ -374,7 +374,11 @@ type QueueAttr struct {
 	MaxLength      int
 	CacheGraceTime int
 	HoldTime       int
-	RuleText       string
+	// RuleText is a ruleset in the rule DSL, parsed and installed on
+	// the queue by OpenQueue. Empty means no rules. Processes matched
+	// by poison rules carry the tag in Process.PoisonTag, and events
+	// matched by tag blocks carry the tag names in Event.Tags.
+	RuleText string
 	// FileEvents is a mask of QQ_FE_*, the modify events that QQ_FILE
 	// collects. Zero means QQ_FE_DEFAULT.
 	FileEvents int
@@ -610,7 +614,6 @@ func (queue *Queue) GetEvent() (Event, bool) {
 // there, and the name and namespace of a pod created through CreatePod are
 // not emitted. Use GetEvent to read Process.Container and its Pod instead.
 //
-// The tags of tag blocks in QueueAttr.RuleText still affect event delivery,
 // A tag block in QueueAttr.RuleText still keeps its events from being dropped,
 // but the ECS JSON does not show the tags. Use GetEvent to read Event.Tags.
 func (queue *Queue) GetEventAsECS() ([]byte, bool, error) {

@@ -229,8 +229,8 @@
 </section>
 <section class="Sh">
 <h1 class="Sh" id="RULES"><a class="permalink" href="#RULES">RULES</a></h1>
-<p class="Pp">A rule file has one rule per line. A rule is an action, the word
-    <code class="Cm">on</code>, and one or more fields, or the word
+<p class="Pp">A rule file has one rule per line. A rule is an action, followed
+    by the word <code class="Cm">on</code>, and one or more fields, or the word
     <code class="Cm">any</code> for every event:</p>
 <div class="Bd Pp Bd-indent Li">
 <pre>drop on process.uid 0 process.exe /usr/bin/*
@@ -245,8 +245,8 @@ pass on any</pre>
     <code class="Cm">on</code>, <code class="Cm">any</code>,
     <code class="Cm">tag</code>, <code class="Cm">except</code> and the field
     names. A value spelled like one of them must be quoted too, as in
-    &#x2018;<code class="Li">drop on pod.name &quot;tag&quot;</code>&#x2019;,
-    since unquoted it is read as the word and the rule fails to load. Only the
+    &#x2018;<code class="Li">drop on pod.name &quot;tag&quot;</code>&#x2019;, if
+    left unquoted it is read as the word and the rule fails to load. Only the
     whole value counts, so &#x2018;<code class="Li">/usr/bin/tag</code>&#x2019;
     needs no quotes. A &#x2018;\&#x2019; at the end of a line continues the rule
     on the next line.</p>
@@ -354,11 +354,10 @@ drop on any</pre>
     executable elsewhere gets <b class="Sy">alert</b> and <b class="Sy">log</b>,
     any other file event gets <b class="Sy">log</b>, and an event without a file
     is dropped.</p>
-<p class="Pp">The name is <b class="Sy">log</b> or <b class="Sy">alert</b>, the
-    actions of a Defend for Containers response. The &#x2018;{&#x2019; follows
-    the name, and the &#x2018;}&#x2019; has a line of its own. Blocks with the
-    same name are alternatives. No rule tests a tag. The default text output
-    prints the tag names, as described in
+<p class="Pp">The name is <b class="Sy">log</b> or <b class="Sy">alert</b>. The
+    &#x2018;{&#x2019; follows the name, and the &#x2018;}&#x2019; has a line of
+    its own. Blocks with the same name are alternatives. No rule tests a tag.
+    The default text output prints the tag names, as described in
     <a class="Xr" href="quark_event_dump.3.html">quark_event_dump(3)</a>. With
     <code class="Fl">-E</code>, tags still affect event delivery, and the ECS
     JSON omits them.</p>

@@ -306,8 +306,8 @@ quark_ruleset_match(struct quark_ruleset *ruleset, struct quark_event *qev)
 			i = rule->skip_to - 1;
 			break;
 		case QUARK_RA_TAG:
+			/* The check above skips the rest of the block */
 			qev->tags |= rule->tags;
-			i = rule->skip_to - 1;
 			break;
 		case QUARK_RA_POISON:
 			/* Poison this process */
@@ -389,8 +389,8 @@ quark_ruleset_append_rule(struct quark_ruleset *ruleset, int action, u64 poison_
 }
 
 /*
- * The tag names of the first version, the actions of a D4C response. The
- * engine takes up to QUARK_MAX_TAGS names, more can be allowed later.
+ * The tag names of the first version. The engine takes up to
+ * QUARK_MAX_TAGS names, more can be allowed later.
  */
 static const char *tags_allowed[] = { "log", "alert" };
 

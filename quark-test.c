@@ -7790,8 +7790,8 @@ tag_test_event(struct quark_event *qev, struct quark_process *qp,
 }
 
 /*
- * Tag blocks: the L2 example of the D4C gap analysis, the exclude applies
- * to one response only.
+ * Tag blocks: an except line applies to its own block only, so an event
+ * excluded from one tag can still get another.
  */
 static int
 t_rule_tag(const struct test *t, struct quark_queue_attr *qa)
