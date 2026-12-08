@@ -219,7 +219,7 @@ struct quark_process {
 	char	*cwd;
 	/* QUARK_F_CGROUP */
 	char	*cgroup;
-	/* Relations, NULL if unknown or without QQ_RELATIONS */
+	/* QQ_RELATIONS, NULL if unknown */
 	struct quark_process	*parent;
 	struct quark_process	*group_leader;
 	struct quark_process	*session_leader;
@@ -280,20 +280,31 @@ is valid.
 .Em session_leader
 and
 .Em entry_leader
-point to the related processes, NULL if unknown, a process can be its own
-leader.
+point to the parent and leaders of the process, NULL if unknown.
+A process can be its own leader.
 They require
 .Dv QQ_RELATIONS ,
 and
 .Em entry_leader
 also
 .Dv QQ_ENTRY_LEADER .
-They follow
+They stay valid after the related process exits, regardless of
+.Em cache_grace_time
+in
+.Xr quark_queue_open 3 .
+Once that time has passed, the
+.Em parent ,
+leaders and
+.Em env
+of the related process itself are NULL.
+.Pp
+With
+.Dv QQ_RELATIONS ,
 .Em proc_ppid
 and
-.Em proc_entry_leader ,
-which then only change on fork and exec: a reparented process keeps its
-original parent until it execs.
+.Em parent
+only change on fork and exec: a process whose parent exited keeps reporting
+that parent until it execs, not the process that adopted it.
 Without
 .Dv QQ_RELATIONS ,
 .Em proc_ppid
@@ -301,23 +312,14 @@ is the current parent as of the last event of the process.
 .Em proc_pgid
 and
 .Em proc_sid
-are updated on every fork, exec, exit and id change of the process, as
-setpgid has no event.
-An unknown parent, group leader or session leader is resolved on a later event
-of the process, once the related process is known, an unknown entry leader on
+are the group and session as of the last fork, exec, exit or id change of the
+process, as setpgid has no event.
+A parent, group leader or session leader that is unknown in one event of the
+process can be known in a later one, an unknown entry leader after the next
 exec.
-A related process that exited is kept for as long as one of them points to it,
-regardless of
+A process that only relates to an exited process after its
 .Em cache_grace_time
-in
-.Xr quark_queue_open 3 ,
-its own relations and
-.Em env
-are then NULL.
-Past
-.Em cache_grace_time
-nothing finds it by pid, a process that only relates to it later, as one that
-joins the group it led, has it unknown.
+has it NULL, as one that joins the group the exited process led.
 .It Em tags
 A bitmask of the tags that the tag blocks of the ruleset set on the event,
 zero if none.

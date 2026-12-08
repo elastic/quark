@@ -147,7 +147,9 @@ Attempt NOVA as the backend.
 Display only events where parent pid is
 .Ar ppid .
 .It Fl p
-Keep process relations, see
+Keep the parent and leaders of processes after they exit, so the output of
+.Fl E
+still has them, see
 .Dv QQ_RELATIONS
 in
 .Xr quark_queue_open 3 .

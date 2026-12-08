@@ -78,17 +78,16 @@
   <dt id="garbage_collections"><a class="permalink" href="#garbage_collections"><i class="Em">garbage_collections</i></a></dt>
   <dd>A counter of cached objects (processes, sockets, pods and containers) that
       were deleted after expiring their grace time. Containers freed together
-      with their pod are counted individually. A retained process, see
-      <i class="Em">retained_processes</i>, is counted when it is freed.</dd>
+      with their pod are counted individually. A process counted in
+      <i class="Em">retained_processes</i> is counted here once it is
+    freed.</dd>
   <dt id="retained_processes"><a class="permalink" href="#retained_processes"><i class="Em">retained_processes</i></a></dt>
-  <dd>The number of processes that exited and are kept past their grace time
-      only because another process is related to them, with
-      <code class="Dv">QQ_RELATIONS</code>, see
-      <a class="permalink" href="#parent"><i class="Em" id="parent">parent</i></a>
-      in
-      <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>.
-      Each process is related to at most four others, so this is at most four
-      times the number of other processes in the cache.</dd>
+  <dd>With <code class="Dv">QQ_RELATIONS</code>, the number of processes that
+      exited and are kept past their grace time only because they are the parent
+      or a leader of another process, see
+      <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>. It
+      is at most four times the number of other processes in the cache, as each
+      has one parent and three leaders.</dd>
   <dt id="bpf_state_lost"><a class="permalink" href="#bpf_state_lost"><i class="Em">bpf_state_lost</i></a></dt>
   <dd>Discarded or rejected BPF invocation frames: bounded-depth or map
       exhaustion, missed-return recovery, task exit with pending state, or

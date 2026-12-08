@@ -62,19 +62,17 @@ reading to know if it increased.
 A counter of cached objects (processes, sockets, pods and containers) that were
 deleted after expiring their grace time.
 Containers freed together with their pod are counted individually.
-A retained process, see
-.Em retained_processes ,
-is counted when it is freed.
+A process counted in
+.Em retained_processes
+is counted here once it is freed.
 .It Em retained_processes
-The number of processes that exited and are kept past their grace time only
-because another process is related to them, with
+With
 .Dv QQ_RELATIONS ,
-see
-.Em parent
-in
-.Xr quark_queue_get_event 3 .
-Each process is related to at most four others, so this is at most four times
-the number of other processes in the cache.
+the number of processes that exited and are kept past their grace time only
+because they are the parent or a leader of another process, see
+.Xr quark_queue_open 3 .
+It is at most four times the number of other processes in the cache, as each
+has one parent and three leaders.
 .It Em bpf_state_lost
 Discarded or rejected BPF invocation frames: bounded-depth or map exhaustion,
 missed-return recovery, task exit with pending state, or ambiguous metadata.

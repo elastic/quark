@@ -444,41 +444,45 @@ Changes from 0.11 to 0.12
   o The open probe takes a file as a memfd only when it is anonymous, not
     for any name that starts with memfd:, so the open for write of a
     regular file named memfd:something is reported.
-  o New QQ_RELATIONS flag, opt-in, quark-mon -p sets it. With it,
-    quark_process{} has parent, group_leader, session_leader and
-    entry_leader, pointers to the related processes, NULL if unknown or
-    without the flag. ECS process.parent and the leaders use them, they
-    used to be looked up by pid and went missing once the related
-    process was collected, for any child that outlived the grace time,
-    and ECS same_as_process compares the processes, not their pids. A
-    process that exited stays in the cache while one of them points to
-    it, or while queued events up to its exit might still relate to it,
-    regardless of cache_grace_time. Once only kept for those relations,
-    nothing finds it by pid: quark_process_lookup(3),
-    quark_process_iter(3) and events other than process events don't
-    see it, and a process that only relates to it later, as one that
-    joins the group it led, has it unknown. It keeps no relations or env
-    of its own, so at most four are kept per other cached process.
-  o With QQ_RELATIONS, proc_ppid only changes on fork and exec, an
-    orphan keeps its original parent until it execs, so the exit of a
-    reparented process reports the parent it was started by, not the
-    reaper. An unknown parent, group or session leader is resolved on a
-    later event of the process, once the related process is known, an
-    unknown entry leader on exec.
-  o A fork for a pid that exited gets a new quark_process{}, the old
-    one gives the pid away and quark_process_lookup(3) returns the new
-    one. So does any event for an exited process that is only kept for
-    its relations.
-  o KPROBE with QQ_THREAD_EVENTS: a new thread no longer copies the
-    executable and command line of the parent process, and the exit of a
-    thread other than the leader no longer drops the process from the
-    cache. With QQ_RELATIONS, a new thread no longer moves the process
-    to its current parent either. If the leader thread exits first, a
-    thread that outlives it by more than cache_grace_time leaves an
-    entry in the cache until the pid is reused.
-  o quark_queue_stats{} got retained_processes, the number of exited
-    processes kept only for the relations of others with QQ_RELATIONS.
-    quark-mon shows it, and so does Go Stats.RetainedProcesses.
+  o New QQ_RELATIONS flag, off by default, quark-mon -p sets it. Events
+    then have the parent, group leader, session leader and entry leader
+    of a process even after those exited: in the new quark_process{}
+    members parent, group_leader, session_leader and entry_leader, NULL
+    if unknown, in ECS process.parent and the process leaders, and in
+    Go. Without the flag these ECS fields go missing once the related
+    process exited more than cache_grace_time ago, as for a child that
+    outlives its parent, or for most processes with a cache_grace_time
+    of zero.
+  o With QQ_RELATIONS, proc_ppid and parent only change on fork and
+    exec: a process whose parent exited keeps reporting that parent
+    until it execs, and its exit reports the parent that started it, not
+    the process that adopted it. A parent or leader unknown in one event
+    of a process can be known in a later one, an entry leader after the
+    next exec.
+  o With QQ_RELATIONS, an exited process stays in memory while it is the
+    parent or a leader of another process, at most four per process in
+    the cache. After cache_grace_time it is only visible through those
+    members: quark_process_lookup(3), quark_process_iter(3) and events
+    other than process events don't return it, its own parent, leaders
+    and env are NULL, and a process that only relates to it later, as
+    one that joins the group it led, has it NULL. The new stat
+    retained_processes counts these processes, quark-mon shows it, and
+    Go has it as Stats.RetainedProcesses.
+  o With QQ_RELATIONS, ECS same_as_process is only true for the process
+    itself, not for another process that has the same pid.
+  o A process that reuses the pid of a process that exited less than
+    cache_grace_time ago no longer shows the exit status, start time and
+    entity_id of the exited one, and is no longer dropped from the cache
+    when that grace time ends. quark_process_lookup(3) returns the new
+    process.
+  o KPROBE: an exec updates proc_ppid, proc_pgid and proc_sid.
+  o KPROBE with QQ_THREAD_EVENTS: a process that starts a thread no
+    longer shows the executable and command line of its parent, and the
+    exit of a thread other than the main one no longer drops the process
+    from the cache. With QQ_RELATIONS a new thread no longer changes the
+    parent either. If the main thread exits first and another thread
+    lives on for more than cache_grace_time, the process stays in the
+    cache until its pid is reused.
   o Go: QQ_RELATIONS, and Process got Parent, GroupLeader, SessionLeader
-    and EntryLeader, filled by GetEvent, Lookup and Snapshot when the
-    queue has it.
+    and EntryLeader, copies of the related processes filled by GetEvent,
+    Lookup and Snapshot when the queue has the flag.
