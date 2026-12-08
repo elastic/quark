@@ -413,7 +413,10 @@ drop on any</pre>
       <span class="Pa">/init.scope</span>, <span class="Pa">/system.slice</span>
       or <span class="Pa">/user.slice</span>, the systemd host layout, with no
       <span class="Pa">..</span> component and no component that is a container
-      scope.</dd>
+      scope. Only the container scopes above are recognized, so a container of
+      another runtime under these roots, like
+      <span class="Pa">nerdctl-&lt;id&gt;.scope</span>, is
+      <code class="Cm">host</code>.</dd>
   <dt id="unknown"><a class="permalink" href="#unknown"><code class="Cm">unknown</code></a></dt>
   <dd>Everything else.</dd>
 </dl>
@@ -515,7 +518,7 @@ drop on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 4, 2026</td>
+    <td class="foot-date">December 8, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

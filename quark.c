@@ -4845,8 +4845,8 @@ ruleset_has_field(const struct quark_ruleset *ruleset, u64 code)
 		return (0);
 	for (i = 0; i < ruleset->n_rules; i++) {
 		rule = ruleset->rules + i;
-		for (j = 0; j < rule->n_fields; j++) {
-			if (rule->fields[j].code == code)
+		for (j = 0; j < rule->n_conds; j++) {
+			if (rule->conds[j].code == code)
 				return (1);
 		}
 	}

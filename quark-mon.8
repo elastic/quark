@@ -467,6 +467,11 @@ or
 the systemd host layout, with no
 .Pa ..
 component and no component that is a container scope.
+Only the container scopes above are recognized, so a container of
+another runtime under these roots, like
+.Pa nerdctl-<id>.scope ,
+is
+.Cm host .
 .It Cm unknown
 Everything else.
 .El
