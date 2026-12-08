@@ -5332,8 +5332,9 @@ t_cache_grace(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * Children that outlive their parent keep it past the grace time, also as group
- * and session leader. Reparented to us, a child only moves when it execs.
+ * A child that outlives its parent by more than the grace time still points to
+ * it as its parent, group leader and session leader. The kernel makes us the
+ * parent of the orphans, a child only takes that parent when it execs.
  */
 static int
 t_relations_orphan(const struct test *t, struct quark_queue_attr *qa)
@@ -5349,7 +5350,7 @@ t_relations_orphan(const struct test *t, struct quark_queue_attr *qa)
 	qa->cache_grace_time = 100;
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
-	/* Orphans are reparented to us */
+	/* Become the parent of orphaned descendants */
 	if (prctl(PR_SET_CHILD_SUBREAPER, 1) == -1)
 		err(1, "prctl");
 	if (pipe(fds) == -1)
@@ -5359,7 +5360,7 @@ t_relations_orphan(const struct test *t, struct quark_queue_attr *qa)
 	if (a == 0) {
 		if (setsid() == -1)
 			err(1, "setsid");
-		/* Both outlive a past the grace time, the second execs */
+		/* Both outlive a past its grace time, the second execs */
 		for (i = 0; i < 2; i++) {
 			if ((kids[i] = fork()) == -1)
 				err(1, "fork");
@@ -5418,8 +5419,9 @@ t_relations_orphan(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * Without a grace time, a parent that exits right after forking is still the
- * parent of its child, whose event is queued behind the exit, in ECS too.
+ * With no grace time, a parent that exits right after it forks is still the
+ * parent in the events of its child, which come after the exit of the parent,
+ * in ECS too.
  */
 static int
 t_relations_grace0(const struct test *t, struct quark_queue_attr *qa)
@@ -6149,8 +6151,9 @@ t_fork_pid_reuse_cgroup(const struct test *t, struct quark_queue_attr *qa)
 	assert(qp->container == container);
 
 	/*
-	 * The owner exits, a new process reuses the PID without a cgroup. It
-	 * gets a new entry, the old one keeps its data but not the link.
+	 * The owner exits and a new process reuses the PID, without a cgroup.
+	 * The new process gets its own entry, the old one keeps its data but
+	 * loses its container link.
 	 */
 	assert(test_raw_task_event(&qq, RAW_EXIT_THREAD, 100, NULL) == qp);
 	assert(qp->flags & QUARK_F_EXIT);
@@ -6194,8 +6197,8 @@ t_fork_pid_reuse_cgroup(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * A raw process event carrying relation ids. It's on a tty, so a session leader
- * is the entry leader of its session.
+ * A raw process event with the given parent, group and session ids. It's on a
+ * tty, so a session leader is the entry leader of its session.
  */
 static struct raw_event *
 test_ids_raw(int type, u32 pid, u32 ppid, u32 pgid, u32 sid, u32 id_change)
@@ -6219,14 +6222,14 @@ test_ids_raw(int type, u32 pid, u32 ppid, u32 pgid, u32 sid, u32 id_change)
 	task->id_change = id_change;
 	task->tty_major = 4;
 	task->tty_minor = 64;
-	/* Like the backends */
+	/* As the backends do, the exit time is the event time */
 	if (type == RAW_EXIT_THREAD)
 		task->exit_time_event = raw->time;
 
 	return (raw);
 }
 
-/* Like test_ids_raw(), as kprobe sends it, from the process and one thread */
+/* Like test_ids_raw(), as kprobe sends it for thread tid of process pid */
 static struct raw_event *
 test_kprobe_raw(int type, u32 pid, u32 tid, u32 ppid, u32 pgid, u32 sid)
 {
@@ -6264,8 +6267,8 @@ test_ids_event(struct quark_queue *qq, int type, u32 pid, u32 ppid, u32 pgid,
 }
 
 /*
- * Relations keep exited processes for as long as they point to them, the
- * parent only changes on fork and exec.
+ * With QQ_RELATIONS, an exited process is kept while another process points to
+ * it. The parent only changes on fork and exec.
  */
 static int
 t_relations(const struct test *t, struct quark_queue_attr *qa)
@@ -6280,7 +6283,7 @@ t_relations(const struct test *t, struct quark_queue_attr *qa)
 	quark_queue_init_bare(&qq);
 	qq.flags |= QQ_RELATIONS;
 	qq.flags |= QQ_ENTRY_LEADER;
-	/* No grace time, only relations keep exited processes */
+	/* No grace time, an exited process is only kept if pointed to */
 	qq.cache_grace_time = 0;
 
 	init = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 1, 0, 1, 1, 0);
@@ -6298,7 +6301,7 @@ t_relations(const struct test *t, struct quark_queue_attr *qa)
 	assert(c->entry_leader == p);
 	assert(p->refcnt == 4);
 
-	/* p exits, c keeps it retained, without relations of its own */
+	/* p exits, it's retained as c points to it, and drops its pointers */
 	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 100, 1, 100, 100, 0) == p);
 	assert(quark_queue_get_event(&qq) == NULL);
 	assert(p->retained);
@@ -6306,7 +6309,7 @@ t_relations(const struct test *t, struct quark_queue_attr *qa)
 	assert(p->parent == NULL);
 	assert(init->refcnt == 0);
 
-	/* Only reachable through relations, not by lookups or other events */
+	/* Only found through c, not by pid in lookups or other events */
 	assert(quark_process_lookup(&qq, 100) == NULL);
 	quark_process_iter_init(&qi, &qq);
 	while ((qp = quark_process_iter_next(&qi)) != NULL)
@@ -6322,7 +6325,7 @@ t_relations(const struct test *t, struct quark_queue_attr *qa)
 	assert(qev->events == QUARK_EV_PACKET);
 	assert(qev->process == NULL);
 
-	/* c is reparented to init, only an exec moves it, a setuid doesn't */
+	/* The kernel moves c to init, c follows on exec, not on setuid */
 	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 1, 100, 100,
 	    QUARK_ID_CHANGE_SETUID) == c);
 	assert(c->parent == p);
@@ -6334,7 +6337,7 @@ t_relations(const struct test *t, struct quark_queue_attr *qa)
 	assert(c->session_leader == p);
 	assert(p->refcnt == 2);
 
-	/* setsid makes c its own leader, nothing points to p anymore */
+	/* setsid makes c its own leader, nothing points to p, it's freed */
 	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 1, 101, 101,
 	    QUARK_ID_CHANGE_SETSID) == c);
 	assert(c->group_leader == c);
@@ -6342,7 +6345,7 @@ t_relations(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_process_lookup(&qq, 100) == NULL);
 	assert(qq.stats.retained_processes == 0);
 
-	/* An exit doesn't move c either, then it goes */
+	/* An exit doesn't change the parent either, then c is freed */
 	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 101, 50, 101, 101, 0) == c);
 	assert(c->proc_ppid == 1);
 	assert(c->parent == init);
@@ -6356,9 +6359,9 @@ t_relations(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * A process that gave its pid away to a new one stays for the relations that
- * point to it, new relations by that pid find the new one, but not as the
- * parent of an older process.
+ * A process whose pid was taken by a new process stays for those that point to
+ * it, and lookups of that pid find the new process. The new process can't be
+ * the parent of a process that started before it.
  */
 static int
 t_relations_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
@@ -6385,17 +6388,17 @@ t_relations_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 	nc = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 102, 100, 100, 100, 0);
 	assert(nc->parent == n);
 	assert(nc->session_leader == n);
-	/* Same session id, c keeps its leader */
+	/* c execs in the same session, it keeps p as its leader */
 	assert(test_ids_event(&qq, RAW_EXEC, 101, 1, 100, 100, 0) == c);
 	assert(c->session_leader == p);
 
-	/* c goes, so does p, n stays */
+	/* c exits and is freed, so is p, n stays */
 	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 101, 1, 100, 100, 0) == c);
 	assert(quark_queue_get_event(&qq) == NULL);
 	assert(quark_process_lookup(&qq, 101) == NULL);
 	assert(quark_process_lookup(&qq, 100) == n);
 
-	/* o's parent is unknown, a process started after o took its pid */
+	/* The parent of o isn't known, a process started after o took its pid */
 	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 103, 200, 103, 103, 0);
 	raw->task.start_boottime = MS_TO_NS(1000);
 	o = test_raw_event(&qq, raw);
@@ -6412,9 +6415,9 @@ t_relations_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * An exit aggregated into its fork is processed before the events of the
- * children forked in between, it must stay for them even without a grace time,
- * without holding up the collection of others.
+ * With aggregation, the fork and exit of p are processed together, before the
+ * fork of its child. With no grace time, p must still be kept for its child,
+ * without delaying the removal of other things, as a container.
  */
 static int
 t_relations_queued(const struct test *t, struct quark_queue_attr *qa)
@@ -6442,7 +6445,7 @@ t_relations_queued(const struct test *t, struct quark_queue_attr *qa)
 	assert(qev != NULL);
 	assert(qev->events == (QUARK_EV_FORK | QUARK_EV_EXIT));
 	p = qev->process;
-	/* Queued for collection after p, which is held for its child */
+	/* Queued after p, freed while p still waits for its child */
 	assert(quark_container_remove(&qq, "docker://abc") == 0);
 	qev = quark_queue_get_event(&qq);
 	assert(qev != NULL);
@@ -6458,9 +6461,9 @@ t_relations_queued(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * An event for a retained process is a new process with that pid, nothing finds
- * the retained one by pid. A retained process has no relations, so freeing it
- * can't free another. Only the exit of the leader thread retires a process.
+ * An event for the pid of a retained process makes a new process, nothing finds
+ * the retained one by pid. A retained process points to nothing, so freeing it
+ * can't free another. Only the exit of the main thread ends a process.
  */
 static int
 t_relations_retained_event(const struct test *t, struct quark_queue_attr *qa)
@@ -6487,24 +6490,24 @@ t_relations_retained_event(const struct test *t, struct quark_queue_attr *qa)
 	assert(!p->retained);
 	assert(quark_process_lookup(&qq, 100) == p);
 
-	/* The leader thread exits, c keeps p, which drops its relations */
+	/* The main thread exits, p is retained for c, and drops its pointers */
 	assert(test_raw_event(&qq,
 	    test_kprobe_raw(RAW_EXIT_THREAD, 100, 100, 1, 101, 100)) == p);
 	assert(quark_queue_get_event(&qq) == NULL);
 	assert(p->retained);
 	assert(p->group_leader == NULL);
-	/* A process with the pid of p, its fork lost, forks, it's not p */
+	/* A process took the pid of p, we missed its fork, it's not p */
 	assert(test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 104, 100, 104, 104,
 	    0)->parent == NULL);
 
-	/* The other thread execs, a new process to p */
+	/* The other thread execs, that's a new process, not p */
 	n = test_raw_event(&qq,
 	    test_kprobe_raw(RAW_EXEC, 100, 100, 1, 101, 100));
 	assert(n != p);
 	assert(n->group_leader == c);
 	assert(quark_process_lookup(&qq, 100) == n);
 
-	/* c is retained by n, and p goes */
+	/* c exits and is retained for n, p is freed */
 	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 101, 100, 101, 100,
 	    0) == c);
 	assert(quark_queue_get_event(&qq) == NULL);
@@ -6513,8 +6516,8 @@ t_relations_retained_event(const struct test *t, struct quark_queue_attr *qa)
 	assert(qq.stats.retained_processes == 1);
 
 	/*
-	 * Another thread of n exits, the exit of its leader is lost and a fork
-	 * reuses the pid, n is collected all the same, and c with it.
+	 * Another thread of n exits and we miss the exit of its main thread. A
+	 * fork that reuses the pid still frees n, and c with it.
 	 */
 	assert(test_raw_event(&qq,
 	    test_kprobe_raw(RAW_EXIT_THREAD, 100, 103, 1, 101, 100)) == n);
@@ -6529,8 +6532,8 @@ t_relations_retained_event(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * A process relates to at most four others, which are kept after they exit,
- * but keep nothing themselves, not even their env.
+ * A process points to at most four others. They are kept after they exit, but
+ * keep nothing themselves, not even their env.
  */
 static int
 t_relations_bound(const struct test *t, struct quark_queue_attr *qa)
@@ -6549,11 +6552,11 @@ t_relations_bound(const struct test *t, struct quark_queue_attr *qa)
 		e = 100 + i * 10;
 		/* e leads a session on a tty, so it's an entry leader */
 		test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, e, 1, e, e, 0);
-		/* s inherits it and calls setsid */
+		/* s inherits e as entry leader and calls setsid */
 		test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, e + 1, e, e, e, 0);
 		test_ids_event(&qq, RAW_ID_CHANGE, e + 1, e, e + 1, e + 1,
 		    QUARK_ID_CHANGE_SETSID);
-		/* g calls setpgid, seen on its next event */
+		/* g calls setpgid, which shows on its next event */
 		test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, e + 2, e + 1, e + 1,
 		    e + 1, 0);
 		test_ids_event(&qq, RAW_ID_CHANGE, e + 2, e + 1, e + 2, e + 1,
@@ -6565,7 +6568,7 @@ t_relations_bound(const struct test *t, struct quark_queue_attr *qa)
 		raw->task.env_len = sizeof("A=1");
 		p = test_raw_event(&qq, raw);
 		assert(p->env != NULL);
-		/* The leaf relates to four distinct processes */
+		/* The leaf points to four different processes */
 		l[i] = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, e + 4, e + 3,
 		    e + 2, e + 1, 0);
 		assert(l[i]->parent == p);
@@ -6590,7 +6593,7 @@ t_relations_bound(const struct test *t, struct quark_queue_attr *qa)
 		assert(l[i]->entry_leader->retained);
 	}
 
-	/* The leaves exit, nothing is left */
+	/* The leaves exit, everything is freed */
 	for (i = 0; i < 3; i++) {
 		e = 100 + i * 10;
 		test_ids_event(&qq, RAW_EXIT_THREAD, e + 4, 1, e + 2, e + 1, 0);
@@ -6606,9 +6609,10 @@ t_relations_bound(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * A setsid aggregated into an earlier event of the same process releases the
- * old session leader ahead of a fork that still relates to it, it's freed at
- * once and the fork has its leaders unknown.
+ * A setsid aggregated into an earlier event of its process drops the old
+ * session leader before a fork from before the setsid is processed. The old
+ * leader is freed at once, and the child of that fork has its group and session
+ * leaders unknown.
  */
 static int
 t_relations_release(const struct test *t, struct quark_queue_attr *qa)
@@ -6631,7 +6635,7 @@ t_relations_release(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_queue_get_event(&qq) == NULL);
 	assert(p->retained);
 	assert(p->refcnt == 2);
-	/* p and 101, the parent of c */
+	/* p and 101, the parent of c, are retained */
 	assert(qq.stats.retained_processes == 2);
 
 	/* c forks d, then calls setsid, aggregated into an earlier setuid */
@@ -6656,9 +6660,11 @@ t_relations_release(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * Group and session follow every event, setpgid has none, an orphan keeps its
- * parent. A relation unknown so far is resolved on a later event. A group
- * joined later is looked up, the one of the parent with that id might be gone.
+ * The group and session are taken from every event, as setpgid has no event of
+ * its own. An orphan keeps its original parent. A parent or leader not found so
+ * far is looked for again on a later event. The leader of a group the process
+ * joins later is looked up by pid, as the group of its parent with that id
+ * might be gone.
  */
 static int
 t_relations_ids(const struct test *t, struct quark_queue_attr *qa)
@@ -6669,12 +6675,13 @@ t_relations_ids(const struct test *t, struct quark_queue_attr *qa)
 
 	quark_queue_init_bare(&qq);
 	qq.flags |= QQ_RELATIONS;
-	/* An exited p keeps its relations in its grace time */
+	/* An exited p keeps its pointers during its grace time */
 	qq.cache_grace_time = MS_TO_NS(60000);
 
 	/*
-	 * The fork of c is seen before the fork of p, which started first, but
-	 * after the time of c from /proc, rounded down to the tick.
+	 * The fork of c is seen before the fork of p. p started first, but its
+	 * start time is later than the one of c, which was read from /proc and
+	 * rounded down to a clock tick.
 	 */
 	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
 	raw->task.start_boottime = MS_TO_NS(1000);
@@ -6690,14 +6697,14 @@ t_relations_ids(const struct test *t, struct quark_queue_attr *qa)
 	assert(c->group_leader == p);
 	assert(c->session_leader == p);
 
-	/* c calls setpgid, seen on its next event */
+	/* c calls setpgid, which shows on its next event */
 	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 100, 101, 100,
 	    QUARK_ID_CHANGE_SETGID) == c);
 	assert(c->group_leader == c);
 	assert(c->session_leader == p);
 	assert(c->proc_pgid == 101);
 
-	/* p exits, c is reparented and calls setsid */
+	/* p exits, the kernel moves c to init, and c calls setsid */
 	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 100, 1, 100, 100, 0) == p);
 	assert(quark_queue_get_event(&qq) == NULL);
 	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 1, 101, 101,
@@ -6721,8 +6728,9 @@ t_relations_ids(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * Without QQ_RELATIONS nothing points to anything and nothing is kept, the
- * parent follows the kernel, a reused pid still gets a new process.
+ * Without QQ_RELATIONS, processes don't point to each other and nothing is kept
+ * after its grace time. The parent follows the kernel on every event, and a
+ * reused pid still gets a new process.
  */
 static int
 t_relations_off(const struct test *t, struct quark_queue_attr *qa)
@@ -6743,13 +6751,13 @@ t_relations_off(const struct test *t, struct quark_queue_attr *qa)
 	assert(c->proc_entry_leader == 100);
 	assert(p->refcnt == 0);
 
-	/* p exits and goes at once */
+	/* p exits and is freed at once */
 	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 100, 1, 100, 100, 0) == p);
 	assert(quark_queue_get_event(&qq) == NULL);
 	assert(quark_process_lookup(&qq, 100) == NULL);
 	assert(qq.stats.retained_processes == 0);
 
-	/* c follows its parent on any event */
+	/* c takes its current parent from any event */
 	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 1, 100, 100,
 	    QUARK_ID_CHANGE_SETUID) == c);
 	assert(c->proc_ppid == 1);
@@ -6769,8 +6777,8 @@ t_relations_off(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * An inherited entry leader is the one of the parent, even if its pid belongs
- * to the process itself by now.
+ * An inherited entry leader is the one of the parent, even after its pid was
+ * taken by another process, or by the process itself.
  */
 static int
 t_relations_entry_reuse(const struct test *t, struct quark_queue_attr *qa)
@@ -6798,7 +6806,11 @@ t_relations_entry_reuse(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_queue_get_event(&qq) == NULL);
 	assert(e->retained);
 	assert(d->entry_leader == e);
-	/* A thread of c, kprobe, e has no entry leader of its own anymore */
+	/*
+	 * kprobe reports a new thread of c as a fork. The parent of c, e, is
+	 * retained and no longer points to its own entry leader, c keeps e all
+	 * the same.
+	 */
 	assert(test_raw_event(&qq, test_kprobe_raw(RAW_WAKE_UP_NEW_TASK, 102,
 	    103, 1, 100, 100)) == c);
 	assert(c->entry_leader == e);

@@ -148,10 +148,10 @@ type Process struct {
 	Cgroup    string
 	PoisonTag uint64         // Set by matching poison rules, zero if none matched
 	Container *ContainerInfo // nil if the process is not in a container
-	// Relations, nil if unknown or without QQ_RELATIONS. They are
-	// one level deep, the relations of a relation are nil, and a process
-	// related more than once is copied once, Snapshot shares the copies
-	// across all processes. A process can be its own leader. EntryLeader
+	// The parent and leaders, with QQ_RELATIONS, nil if unknown. They are
+	// copies one level deep: their own Parent and leaders are nil. A
+	// process related more than once is copied once, in Snapshot once for
+	// all processes. A process can be its own leader. EntryLeader also
 	// needs QQ_ENTRY_LEADER.
 	Parent        *Process
 	GroupLeader   *Process
@@ -294,7 +294,7 @@ type Queue struct {
 	quarkQueue *C.struct_quark_queue   // pointer to the queue structure
 	ruleset    *C.struct_quark_ruleset // active ruleset, nil if none
 	epollFd    int
-	relations  bool // fill Process relations, the queue has QQ_RELATIONS
+	relations  bool // the queue has QQ_RELATIONS, fill Parent and leaders
 }
 
 const (
@@ -314,10 +314,11 @@ const (
 	QQ_MODULE_LOAD   = int(C.QQ_MODULE_LOAD)
 	QQ_MPROTECT      = int(C.QQ_MPROTECT)
 	QQ_MNTNS_PATHS   = int(C.QQ_MNTNS_PATHS)
-	// QQ_RELATIONS keeps the parent and leaders of each process, and fills
+	// QQ_RELATIONS keeps the parent and leaders of each process in the
+	// cache while the process needs them, even after they exit, and fills
 	// Process.Parent, GroupLeader, SessionLeader and EntryLeader in
 	// GetEvent, Lookup and Snapshot. Each related process is copied, about
-	// one Process conversion per relation.
+	// one more Process conversion per relation.
 	QQ_RELATIONS = int(C.QQ_RELATIONS)
 
 	// QueueAttr.FileEvents
@@ -406,7 +407,7 @@ type Stats struct {
 	NonAggregations       uint64
 	Lost                  uint64
 	GarbageCollections    uint64
-	RetainedProcesses     uint64 // Exited, kept only for the relations of others.
+	RetainedProcesses     uint64 // Exited, kept as the parent or leader of others.
 	BPFStateLost          uint64
 	BPFMetadataLost       uint64
 	BPFRetprobeMissed     uint64
@@ -652,9 +653,10 @@ func (queue *Queue) GetEventAsECS() ([]byte, bool, error) {
 }
 
 // Lookup returns the Process associated with PID in quark's internal cache. It
-// refreshes the process link to container metadata before it returns. A
-// process that exited is returned within the queue's CacheGraceTime, past it
-// a process kept for the relations of others is only reachable through them.
+// refreshes the process link to container metadata before it returns. A process
+// that exited is found until its CacheGraceTime ends. After that, a process
+// kept as the parent or leader of others is only found through their Parent and
+// leader fields.
 func (queue *Queue) Lookup(pid int) (Process, bool) {
 	cProcess, _ := C.quark_process_lookup(queue.quarkQueue, C.int(pid))
 
@@ -775,7 +777,8 @@ func (queue *Queue) Block() error {
 
 // Snapshot returns all processes in the cache. It refreshes each process link
 // to container metadata before it copies the process into the snapshot. Like
-// Lookup, it skips processes only kept for the relations of others.
+// Lookup, it skips exited processes kept only as the parent or leader of
+// others.
 func (queue *Queue) Snapshot() []Process {
 	var processes []Process
 	var iter C.struct_quark_process_iter
@@ -954,10 +957,11 @@ func processFromC(cProcess *C.struct_quark_process) Process {
 	return process
 }
 
-// relationsFromC fills the relations of process, one level deep, if the queue
-// has QQ_RELATIONS. copies holds the copy of each related process, nil makes one
-// when needed. Container metadata is linked through the process pointer, as
-// Lookup does through the pid, which might belong to another process by now.
+// relationsFromC fills Parent and the leaders of process with copies of the
+// related processes, one level deep, if the queue has QQ_RELATIONS. copies maps
+// each related process to its copy, so it's copied once, nil makes a new map.
+// The container metadata of a related process is linked through its pointer,
+// not by pid as Lookup does, as the pid might belong to another process by now.
 func (queue *Queue) relationsFromC(process *Process,
 	cProcess *C.struct_quark_process,
 	copies map[*C.struct_quark_process]*Process) {

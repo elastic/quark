@@ -91,7 +91,8 @@ func TestQuark(t *testing.T) {
 		require.NotNil(t, self.Parent)
 		require.Equal(t, uint32(os.Getppid()), self.Parent.Pid)
 
-		// One copy per related process, and no cycles
+		// A process related to several is copied once, and the
+		// snapshot has no cycles, so it marshals to JSON
 		processes := queue.Snapshot()
 		leaders := make(map[uint32]*Process)
 		for _, p := range processes {
@@ -499,7 +500,7 @@ func TestRuleText(t *testing.T) {
 	require.ErrorContains(t, err, "only log and alert are supported")
 }
 
-// A tagged event can have no process, GetEvent fills its relations too.
+// GetEvent fills the relations of a tagged event, which can have no process.
 func TestRelationsWithoutProcess(t *testing.T) {
 	var process Process
 

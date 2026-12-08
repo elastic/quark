@@ -649,8 +649,9 @@ enum ecs_process_kind {
 };
 
 /*
- * A related process, without QQ_RELATIONS by pid, which might belong to another
- * process by now or be gone.
+ * Return a related process: with QQ_RELATIONS its pointer, otherwise a lookup
+ * by pid, which finds nothing if the process is gone, or another process if a
+ * new one took the pid.
  */
 static const struct quark_process *
 ecs_related(struct quark_queue *qq, const struct quark_process *rel, u32 pid)

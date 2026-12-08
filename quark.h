@@ -718,14 +718,17 @@ struct quark_process {
 	char	*env;
 	size_t	 env_len;
 	enum quark_rule_scope host_scope;	/* cached host or unknown scope */
-	/* Relations, NULL if unknown, kept while pointed to */
+	/*
+	 * With QQ_RELATIONS, the parent and leaders, NULL if unknown. An exited
+	 * process is kept while others point to it, so these stay valid.
+	 */
 	struct quark_process	*parent;
 	struct quark_process	*group_leader;
 	struct quark_process	*session_leader;
 	struct quark_process	*entry_leader;
-	u32	 refcnt;	/* relations pointing to us */
-	u32	 retained;	/* grace over, out of the pid tree till refcnt 0 */
-	u64	 gc_until;	/* queued events up to this might need us */
+	u32	 refcnt;	/* pointers to us from other processes */
+	u32	 retained;	/* exited, kept while refcnt > 0 */
+	u64	 gc_until;	/* freed after queued events up to this time */
 };
 
 struct quark_process_iter {
@@ -906,7 +909,7 @@ struct quark_queue_stats {
 	u64	non_aggregations;
 	u64	lost;
 	u64	garbage_collections;
-	u64	retained_processes; /* exited, kept only for relations */
+	u64	retained_processes; /* exited, kept as others point to them */
 	u64	bpf_state_lost; /* discarded/rejected BPF invocation frames */
 	u64	bpf_metadata_lost; /* metadata capture failed for an operation */
 	u64	bpf_retprobe_missed; /* tracefs misses; may overlap state_lost */
