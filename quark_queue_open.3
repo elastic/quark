@@ -162,7 +162,7 @@ decreases the more loaded it is.
 Details are described in
 .Xr quark 7 .
 .It Em file_events
-Which modify events the file events of
+Which modify and link events the file events of
 .Dv QQ_FILE
 collect, a bitmask of:
 .Bl -tag -width QQ_FE_TRUNCATE
@@ -229,11 +229,36 @@ An open with
 .Dv O_TMPFILE ,
 which makes a file without a name, gives neither a create nor an open
 for write event.
+.It Dv QQ_FE_LINK
+A hard link made by
+.Lk https://man7.org/linux/man-pages/man2/link.2.html link(2)
+or
+.Lk https://man7.org/linux/man-pages/man2/linkat.2.html linkat(2) ,
+also of a file opened with
+.Dv O_TMPFILE .
+The event has the operation
+.Dv QUARK_FILE_OP_LINK ,
+.Em path
+is the new name and
+.Em old_path
+the file that was linked.
+For a file opened with
+.Dv O_TMPFILE ,
+.Em old_path
+is
+.Ar dir Ns /# Ns Ar inode ,
+the name the kernel gave the file, which never showed in
+.Ar dir .
+It never aggregates with other file events.
 .El
 .Pp
-Every class reports operations on regular files only, a
+Every class but
+.Dv QQ_FE_LINK
+reports operations on regular files only, a
 .Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
 of a directory gives no event.
+A link is reported for a file of any type,
+such as a symlink, a FIFO or a device.
 An event means that the operation succeeded, not that it changed the file: a
 .Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
 to the mode the file already has gives an event too.
@@ -258,6 +283,17 @@ and
 There is no way to select no class at all.
 .Dv QQ_FE_ALL
 is all the classes there are.
+.Dv QQ_FE_DRIFT
+selects the file events for drift detection:
+.Dv QQ_FE_OPEN_WRITE
+instead of
+.Dv QQ_FE_WRITE ,
+plus
+.Dv QQ_FE_TRUNCATE ,
+.Dv QQ_FE_CHMOD ,
+.Dv QQ_FE_CHOWN
+and
+.Dv QQ_FE_LINK .
 Create, remove and move events are always collected.
 A class that is not selected does not load its probes, except
 .Dv QQ_FE_OPEN_WRITE ,
