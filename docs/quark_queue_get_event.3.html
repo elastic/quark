@@ -46,16 +46,22 @@
       <var class="Vt">quark_event</var>. This involves consulting its internal
       cache and enriching said event. The storage for the returned
       <var class="Vt">quark_event</var> is static and must not be modified.</li>
+  <li>Evaluates the ruleset on the event if a ruleset is active and
+      <code class="Dv">QQ_BYPASS</code> is clear. A matching
+      <code class="Cm">drop</code> rule stops evaluation and drops the event
+      only if it has no tags.</li>
   <li>Garbage collects cached events that are marked for deletion and are old
       enough. When a process exits, its event cache is marked for deletion, but
       a grace time is given before purging it so that the user might still query
       it for some time.</li>
 </ul>
-<p class="Pp">A <var class="Vt">quark_event</var> is defined as:</p>
+<p class="Pp">The following members of <var class="Vt">quark_event</var>
+    describe the event, its process and its tags.</p>
 <div class="Bd Pp Li">
 <pre>struct quark_event {
 	u64				 events;
 	const struct quark_process	*process;
+	u64				 tags;
 };</pre>
 </div>
 <dl class="Bl-tag">
@@ -247,7 +253,37 @@
           is valid.</dd>
     </dl>
   </dd>
+  <dt id="tags"><a class="permalink" href="#tags"><i class="Em">tags</i></a></dt>
+  <dd>A bitmask of the tags that the tag blocks of the ruleset set on the event,
+      zero if none. Each tag name has a fixed bit, the same in every ruleset:
+    <dl class="Bl-tag">
+      <dt id="QUARK_TAG_LOG"><a class="permalink" href="#QUARK_TAG_LOG"><code class="Dv">QUARK_TAG_LOG</code></a></dt>
+      <dd>Set by a
+          <a class="permalink" href="#log"><b class="Sy" id="log">log</b></a>
+          block.</dd>
+      <dt id="QUARK_TAG_ALERT"><a class="permalink" href="#QUARK_TAG_ALERT"><code class="Dv">QUARK_TAG_ALERT</code></a></dt>
+      <dd>Set by an
+          <a class="permalink" href="#alert"><b class="Sy" id="alert">alert</b></a>
+          block.</dd>
+    </dl>
+    <p class="Pp" id="quark_tag_name"><a class="permalink" href="#quark_tag_name"><code class="Fn">quark_tag_name</code></a>(<var class="Fa">tag</var>)
+        returns the name of <var class="Fa">tag</var>, one of these bits, or
+        <code class="Dv">NULL</code> if <var class="Fa">tag</var> is not one.
+        Later versions may add tags with new bits.</p>
+  </dd>
 </dl>
+<p class="Pp">The ruleset is the one given to
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>, the
+    caller owns it and must keep it valid until the queue closes. Rule
+    evaluation updates the ruleset counters. Use a separate ruleset for each
+    concurrently driven queue, or serialize all access to the shared ruleset
+    across queues.</p>
+<p class="Pp">Opening a queue evaluates the ruleset against its initial process
+    cache. This can increment the hit and evaluation counters for
+    <code class="Cm">poison</code> rules. Quark resets the counters for all
+    other rules after the scan. To measure live-event counts, read the counters
+    after opening the queue and use those values as the baseline. Use separate
+    rulesets to keep independent counts for each queue.</p>
 <section class="Sh">
 <h1 class="Sh" id="MEMORY_PROTOCOL"><a class="permalink" href="#MEMORY_PROTOCOL">MEMORY
   PROTOCOL</a></h1>
@@ -257,8 +293,12 @@
     be modified and/or stored. In the case of multithreading, the pointers
     should not be accessed concurrently with another running
     <code class="Nm">quark_queue_get_event</code>.</p>
-<p class="Pp">In other words, read the stuff you want, copy it out, and forget
-    about it.</p>
+<p class="Pp" id="quark_tag_name~2">Copy any event data you need to keep,
+    including the <i class="Em">tags</i> bitmask, before the next call to
+    <code class="Nm">quark_queue_get_event</code> or before closing the queue.
+    The strings returned by
+    <a class="permalink" href="#quark_tag_name~2"><code class="Fn">quark_tag_name</code></a>()
+    are constant and stay valid.</p>
 </section>
 <section class="Sh">
 <h1 class="Sh" id="RETURN_VALUES"><a class="permalink" href="#RETURN_VALUES">RETURN
@@ -286,7 +326,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 1, 2026</td>
+    <td class="foot-date">December 8, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
