@@ -12,11 +12,11 @@
 struct quark_event;
 
 /*
- * Tags are set by tag blocks, one bit per distinct name, so they fit in
- * the u64 quark_event.tags. The names are log and alert for now, see
- * quark_ruleset_tag_begin().
+ * Tags are set by tag blocks, one fixed bit of quark_event.tags per tag
+ * name, the same in every ruleset. quark_tag_name() gives the name.
  */
-#define QUARK_MAX_TAGS		64
+#define QUARK_TAG_LOG		(1ULL << 0)
+#define QUARK_TAG_ALERT		(1ULL << 1)
 
 /*
  * post points into pre
@@ -65,8 +65,6 @@ struct quark_rule {
 struct quark_ruleset {
 	struct quark_rule	*rules;
 	size_t			 n_rules;
-	char			*tag_names[QUARK_MAX_TAGS];	/* by bit */
-	u_int			 n_tags;
 	/* The tag block being built, see quark_ruleset_tag_begin() */
 	int			 block_open;
 	int			 block_has_on;
@@ -105,7 +103,6 @@ struct quark_rule	*quark_ruleset_match(struct quark_ruleset *,
 int			 quark_ruleset_tag_begin(struct quark_ruleset *,
 			     const char *);
 int			 quark_ruleset_tag_end(struct quark_ruleset *);
-const char		*quark_ruleset_tag_name(const struct quark_ruleset *,
-			     u_int);
+const char		*quark_tag_name(u64);
 
 #endif /* _RULESET_H_ */

@@ -474,7 +474,6 @@ event_storage_clear(struct quark_queue *qq)
 	qq->event_storage.events = 0;
 	qq->event_storage.time = 0;
 	qq->event_storage.tags = 0;
-	qq->event_storage.ruleset = NULL;
 	qq->event_storage.process = NULL;
 	qq->event_storage.socket = NULL;
 	free(qq->event_storage.packet);
@@ -2445,16 +2444,16 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 		P(" (%s)", buf);
 	P("\n");
 
-	if (qev->tags != 0 && qev->ruleset != NULL) {
+	if (qev->tags != 0) {
 		const char	*sep, *name;
-		u_int		 bit;
+		u64		 tag;
 
 		fl = "TAGS";
 		PF(fl, "tags=[ ");
-		for (bit = 0, sep = ""; bit < QUARK_MAX_TAGS; bit++) {
-			if (!(qev->tags & (1ULL << bit)))
+		for (tag = 1, sep = ""; tag != 0; tag <<= 1) {
+			if (!(qev->tags & tag))
 				continue;
-			name = quark_ruleset_tag_name(qev->ruleset, bit);
+			name = quark_tag_name(tag);
 			P("%s%s", sep, name != NULL ? name : "?");
 			sep = ", ";
 		}

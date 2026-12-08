@@ -7817,12 +7817,8 @@ t_rule_tag(const struct test *t, struct quark_queue_attr *qa)
 	    "}\n"
 	    "drop on any\n");
 	assert(ruleset.n_rules == 5);
-	assert(ruleset.n_tags == 2);
-	assert(!strcmp(quark_ruleset_tag_name(&ruleset, 0), "alert"));
-	assert(!strcmp(quark_ruleset_tag_name(&ruleset, 1), "log"));
-	assert(quark_ruleset_tag_name(&ruleset, 2) == NULL);
-	alert = 1ULL << 0;
-	log = 1ULL << 1;
+	alert = QUARK_TAG_ALERT;
+	log = QUARK_TAG_LOG;
 	assert(ruleset.rules[0].action == QUARK_RA_EXCEPT);
 	assert(ruleset.rules[1].action == QUARK_RA_TAG);
 	assert(ruleset.rules[2].action == QUARK_RA_TAG);
@@ -7839,7 +7835,6 @@ t_rule_tag(const struct test *t, struct quark_queue_attr *qa)
 	rule = quark_ruleset_match(&ruleset, &qev);
 	assert(rule != NULL && rule->action == QUARK_RA_DROP);
 	assert(qev.tags == log);
-	assert(qev.ruleset == &ruleset);
 	/* The except line left the block, its on lines were not evaluated */
 	assert(ruleset.rules[0].hits == 1);
 	assert(ruleset.rules[1].evals == 0 && ruleset.rules[2].evals == 0);
@@ -7860,7 +7855,7 @@ t_rule_tag(const struct test *t, struct quark_queue_attr *qa)
 	assert(dump_f != NULL);
 	assert(quark_event_dump(&qev, dump_f) == 0);
 	fclose(dump_f);
-	if (strstr(dump_buf, "  TAGS\ttags=[ alert, log ]\n") == NULL)
+	if (strstr(dump_buf, "  TAGS\ttags=[ log, alert ]\n") == NULL)
 		errx(1, "no TAGS line in:\n%s", dump_buf);
 	free(dump_buf);
 
@@ -7896,7 +7891,7 @@ t_rule_tag(const struct test *t, struct quark_queue_attr *qa)
 	rule = quark_ruleset_match(&ruleset, &qev);
 	assert(qev.tags == 0);
 	quark_ruleset_clear(&ruleset);
-	assert(ruleset.n_tags == 0 && ruleset.n_rules == 0);
+	assert(ruleset.n_rules == 0);
 
 	/*
 	 * Two blocks with the same tag are an OR, and the second is skipped
@@ -7914,7 +7909,6 @@ t_rule_tag(const struct test *t, struct quark_queue_attr *qa)
 	    "tag alert {\n"
 	    "\ton any\n"
 	    "}\n");
-	assert(ruleset.n_tags == 2);
 	tag_test_event(&qev, &qp, &file, 1, NULL, 0, 0);
 	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
 	assert(qev.tags == 3);
@@ -7947,8 +7941,7 @@ t_rule_tag(const struct test *t, struct quark_queue_attr *qa)
 	qev.process = NULL;
 	rule = quark_ruleset_match(&ruleset, &qev);
 	assert(rule != NULL && rule->action == QUARK_RA_DROP);
-	assert(qev.tags == 2);
-	assert(!strcmp(quark_ruleset_tag_name(&ruleset, 1), "log"));
+	assert(qev.tags == QUARK_TAG_LOG);
 	quark_ruleset_clear(&ruleset);
 
 	return (0);
@@ -7997,7 +7990,7 @@ t_rule_tag_delivery(const struct test *t, struct quark_queue_attr *qa)
 	/* Tagged, the last drop keeps it */
 	qev = tag_queue_event(&qq, 2);
 	assert(qev != NULL && qev->process->pid == 2);
-	assert(qev->tags == 1 && qev->ruleset == &ruleset);
+	assert(qev->tags == QUARK_TAG_LOG);
 	/* Excepted, no tag, dropped */
 	assert(tag_queue_event(&qq, 3) == NULL);
 	/* Two tags */
@@ -8072,14 +8065,13 @@ t_rule_tag_api(const struct test *t, struct quark_queue_attr *qa)
 		    errno != EINVAL)
 			errx(1, "tag name \"%s\" should fail", bad_names[i]);
 	}
-	assert(ruleset.n_tags == 0 && !ruleset.block_open);
+	assert(!ruleset.block_open);
 	assert(quark_ruleset_tag_begin(&ruleset, "log") == 0);
 	assert(quark_ruleset_tag_end(&ruleset) == -1);	/* no on line */
 	assert(ruleset.block_open);
 	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_TAG, 0);
-	assert(rule != NULL && rule->tags == 1);
+	assert(rule != NULL && rule->tags == QUARK_TAG_LOG);
 	assert(quark_ruleset_tag_end(&ruleset) == 0);
-	assert(ruleset.n_tags == 1);
 
 	/* One block at a time, and pass, drop, poison stay outside */
 	assert(quark_ruleset_tag_begin(&ruleset, "alert") == 0);
@@ -8099,7 +8091,7 @@ t_rule_tag_api(const struct test *t, struct quark_queue_attr *qa)
 
 	/* Except lines first, an except line needs a field */
 	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_EXCEPT, 0);
-	assert(rule != NULL && rule->tags == 2);
+	assert(rule != NULL && rule->tags == QUARK_TAG_ALERT);
 	assert(quark_ruleset_append_rule(&ruleset, QUARK_RA_TAG, 0) != NULL);
 
 	/*
@@ -8123,18 +8115,22 @@ t_rule_tag_api(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0) != NULL);
 	assert(ruleset.rules[3].tags == 0);
 
-	/* A known name reuses its bit, the bits follow the first use */
+	quark_ruleset_clear(&ruleset);
+
+	/* The bits are fixed, they don't follow the first use */
 	assert(quark_ruleset_tag_begin(&ruleset, "alert") == 0);
 	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_TAG, 0);
-	assert(rule != NULL && rule->tags == 2);
+	assert(rule != NULL && rule->tags == QUARK_TAG_ALERT);
 	assert(quark_ruleset_tag_end(&ruleset) == 0);
-	assert(ruleset.n_tags == 2);
-	assert(!strcmp(quark_ruleset_tag_name(&ruleset, 0), "log"));
-	assert(!strcmp(quark_ruleset_tag_name(&ruleset, 1), "alert"));
-	assert(quark_ruleset_tag_name(&ruleset, 2) == NULL);
-	assert(quark_ruleset_tag_name(&ruleset, 63) == NULL);
-	assert(quark_ruleset_tag_name(&ruleset, 64) == NULL);
 	quark_ruleset_clear(&ruleset);
+
+	/* quark_tag_name() takes one QUARK_TAG_* bit */
+	assert(!strcmp(quark_tag_name(QUARK_TAG_LOG), "log"));
+	assert(!strcmp(quark_tag_name(QUARK_TAG_ALERT), "alert"));
+	assert(quark_tag_name(0) == NULL);
+	assert(quark_tag_name(QUARK_TAG_LOG | QUARK_TAG_ALERT) == NULL);
+	assert(quark_tag_name(1ULL << 2) == NULL);
+	assert(quark_tag_name(1ULL << 63) == NULL);
 
 	return (0);
 }

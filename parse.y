@@ -85,16 +85,9 @@ rule:		action {
  * One line each, the except lines first, see quark_ruleset_match().
  */
 block:		TAG STRING '{' {
-			if (quark_ruleset_tag_begin(ctx->ruleset, $2.str) == -1) {
-				if (errno == E2BIG)
-					ABORT("too many tags, max %d",
-					    QUARK_MAX_TAGS);
-				if (errno == EINVAL)
-					ABORT("bad tag name: %s, only log and "
-					    "alert are supported", $2.str);
-				ABORT("can't add tag %s: %s", $2.str,
-				    strerror(errno));
-			}
+			if (quark_ruleset_tag_begin(ctx->ruleset, $2.str) == -1)
+				ABORT("bad tag name: %s, only log and "
+				    "alert are supported", $2.str);
 		} blocklines '}' {
 			if (quark_ruleset_tag_end(ctx->ruleset) == -1)
 				ABORT("tag block without an on line");

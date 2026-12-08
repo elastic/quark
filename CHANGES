@@ -325,13 +325,13 @@ Changes from 0.11 to 0.12
     line only applies to its own block. The tag is log or alert. Change
     in behavior: a drop rule no longer drops an event that has a tag, it
     still ends the evaluation. A ruleset without tag blocks behaves as
-    before. quark_event{} got the members tags, one bit per name, and
-    ruleset, the ruleset that names the bits. New functions
-    quark_ruleset_tag_begin(), quark_ruleset_tag_end() and
-    quark_ruleset_tag_name(), and new rule actions QUARK_RA_TAG and
-    QUARK_RA_EXCEPT. quark_queue_open() fails with EINVAL on a ruleset
-    with an open block. The nova backend rejects tag blocks with
-    ENOTSUP.
+    before. quark_event{} got the member tags, a mask of the fixed bits
+    QUARK_TAG_LOG and QUARK_TAG_ALERT, the same in every ruleset, and
+    quark_tag_name() gives the name of a bit. New functions
+    quark_ruleset_tag_begin() and quark_ruleset_tag_end(), and new rule
+    actions QUARK_RA_TAG and QUARK_RA_EXCEPT. quark_queue_open() fails
+    with EINVAL on a ruleset with an open block. The nova backend
+    rejects tag blocks with ENOTSUP.
   o BREAKING: A rule with an unquoted { or } in a value, or an
     unquoted value tag or except, now fails to load. { and } are the
     tokens of value lists, and tag and except are reserved words, like

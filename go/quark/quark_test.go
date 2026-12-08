@@ -207,8 +207,6 @@ func TestQuark(t *testing.T) {
 
 		defer queue.Close()
 
-		require.Equal(t, []string{"alert", "log"}, queue.tagNames)
-
 		// XXX assumes /bin/true exists
 		cmd := exec.Command("/bin/true")
 		err = cmd.Run()
@@ -412,10 +410,10 @@ func TestRuleText(t *testing.T) {
 	ruleset, err := rulesetFromText("drop on any")
 	require.NoError(t, err)
 	require.NotNil(t, ruleset)
-	require.Empty(t, tagNamesFromC(ruleset))
 	freeRuleset(ruleset)
 
-	// Tag names are indexed by bit, a repeated name keeps its bit
+	// The tag bits are fixed, log is bit 0 and alert bit 1, and a
+	// repeated name parses
 	ruleset, err = rulesetFromText(
 		"tag log {\n" +
 			"\ton process.pid { 1 2 }\n" +
@@ -429,11 +427,9 @@ func TestRuleText(t *testing.T) {
 			"}\n" +
 			"drop on any")
 	require.NoError(t, err)
-	require.Equal(t, []string{"log", "alert"}, tagNamesFromC(ruleset))
-	queue := Queue{tagNames: tagNamesFromC(ruleset)}
-	require.Nil(t, queue.tagsFromBits(0))
-	require.Equal(t, []string{"alert"}, queue.tagsFromBits(2))
-	require.Equal(t, []string{"log", "alert"}, queue.tagsFromBits(3))
+	require.Nil(t, tagsFromBits(0))
+	require.Equal(t, []string{"alert"}, tagsFromBits(2))
+	require.Equal(t, []string{"log", "alert"}, tagsFromBits(3))
 	freeRuleset(ruleset)
 
 	attr := DefaultQueueAttr()
