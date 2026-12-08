@@ -6657,18 +6657,20 @@ t_relations_release(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * Group and session follow every event, setpgid has none, an orphan keeps its
- * parent. A relation unknown so far is resolved on a later event.
+ * parent. A relation unknown so far is resolved on a later event. A group
+ * joined later is looked up, the one of the parent with that id might be gone.
  */
 static int
 t_relations_ids(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue	 qq;
 	struct raw_event	*raw;
-	struct quark_process	*p, *c;
+	struct quark_process	*p, *c, *n;
 
 	quark_queue_init_bare(&qq);
 	qq.flags |= QQ_RELATIONS;
-	qq.cache_grace_time = 0;
+	/* An exited p keeps its relations in its grace time */
+	qq.cache_grace_time = MS_TO_NS(60000);
 
 	/* The fork of c is seen before the fork of p, which started first */
 	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
@@ -6703,6 +6705,12 @@ t_relations_ids(const struct test *t, struct quark_queue_attr *qa)
 	assert(c->session_leader == c);
 	assert(c->proc_pgid == 101);
 	assert(c->proc_sid == 101);
+
+	/* A child of c takes the free pid 100 and leads a new group c joins */
+	n = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 101, 100, 101, 0);
+	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 1, 100, 101,
+	    QUARK_ID_CHANGE_SETUID) == c);
+	assert(c->group_leader == n);
 
 	quark_queue_close(&qq);
 

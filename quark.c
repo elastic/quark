@@ -724,16 +724,19 @@ process_unrelate(struct quark_queue *qq, struct quark_process *qp)
 }
 
 /*
- * A process is its own leader, otherwise prefer the leader of the parent if it
- * has the same id, the pid of a dead leader might belong to another process.
+ * A process is its own leader. A new one, or one that kept the id, prefers the
+ * leader of the parent with the same id, the pid of a dead leader might belong
+ * to another process. One that moved looks it up, the id might be of a new
+ * group by now.
  */
 static struct quark_process *
 process_leader(struct quark_queue *qq, struct quark_process *qp, u32 id,
-    u32 parent_id, struct quark_process *parent_leader)
+    u32 cur_id, u32 parent_id, struct quark_process *parent_leader)
 {
 	if (id == qp->pid)
 		return (qp);
-	if (id == parent_id && parent_leader != NULL)
+	if (id == parent_id && parent_leader != NULL &&
+	    (cur_id == 0 || cur_id == id))
 		return (parent_leader);
 
 	return (process_cache_get(qq, id, 0));
@@ -766,12 +769,12 @@ process_set_ids(struct quark_queue *qq, struct quark_process *qp,
 	parent = qp->parent;
 	if (qp->group_leader == NULL || qp->proc_pgid != pgid)
 		process_relate(qq, qp, &qp->group_leader,
-		    process_leader(qq, qp, pgid,
+		    process_leader(qq, qp, pgid, qp->proc_pgid,
 		    parent != NULL ? parent->proc_pgid : 0,
 		    parent != NULL ? parent->group_leader : NULL));
 	if (qp->session_leader == NULL || qp->proc_sid != sid)
 		process_relate(qq, qp, &qp->session_leader,
-		    process_leader(qq, qp, sid,
+		    process_leader(qq, qp, sid, qp->proc_sid,
 		    parent != NULL ? parent->proc_sid : 0,
 		    parent != NULL ? parent->session_leader : NULL));
 	qp->proc_ppid = ppid;
