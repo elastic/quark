@@ -6397,10 +6397,10 @@ t_relations_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
 
 	/* o's parent is unknown, a process started after o took its pid */
 	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 103, 200, 103, 103, 0);
-	raw->task.start_boottime = 2;
+	raw->task.start_boottime = MS_TO_NS(1000);
 	o = test_raw_event(&qq, raw);
 	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 200, 1, 200, 200, 0);
-	raw->task.start_boottime = 3;
+	raw->task.start_boottime = MS_TO_NS(2000);
 	assert(test_raw_event(&qq, raw) != NULL);
 	assert(test_ids_event(&qq, RAW_ID_CHANGE, 103, 1, 103, 103,
 	    QUARK_ID_CHANGE_SETUID) == o);
@@ -6672,14 +6672,17 @@ t_relations_ids(const struct test *t, struct quark_queue_attr *qa)
 	/* An exited p keeps its relations in its grace time */
 	qq.cache_grace_time = MS_TO_NS(60000);
 
-	/* The fork of c is seen before the fork of p, which started first */
+	/*
+	 * The fork of c is seen before the fork of p, which started first, but
+	 * after the time of c from /proc, rounded down to the tick.
+	 */
 	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
-	raw->task.start_boottime = 2;
+	raw->task.start_boottime = MS_TO_NS(1000);
 	c = test_raw_event(&qq, raw);
 	assert(c->parent == NULL);
 	assert(c->session_leader == NULL);
 	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
-	raw->task.start_boottime = 1;
+	raw->task.start_boottime = MS_TO_NS(1005);
 	p = test_raw_event(&qq, raw);
 	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 100, 100, 100,
 	    QUARK_ID_CHANGE_SETUID) == c);
