@@ -53,8 +53,8 @@
     <a class="permalink" href="#quark_ruleset_parse"><code class="Fn" id="quark_ruleset_parse">quark_ruleset_parse</code></a>()
     and passes it to
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.</p>
-<p class="Pp">A ruleset has one rule per line. A rule is an action, the word
-    <code class="Cm">on</code>, and one or more fields, or the word
+<p class="Pp">A ruleset has one rule per line. A rule is an action, followed by
+    the word <code class="Cm">on</code>, and one or more fields, or the word
     <code class="Cm">any</code> for every event:</p>
 <div class="Bd Pp Bd-indent Li">
 <pre>drop on process.uid 0 process.exe /usr/bin/*
@@ -348,7 +348,10 @@ drop on any</pre>
       <span class="Pa">/init.scope</span>, <span class="Pa">/system.slice</span>
       or <span class="Pa">/user.slice</span>, the systemd host layout, with no
       <span class="Pa">..</span> component and no component that is a container
-      scope.</dd>
+      scope. Only the container scopes above are recognized, so a container of
+      another runtime under these roots, like
+      <span class="Pa">nerdctl-&lt;id&gt;.scope</span>, is
+      <code class="Cm">host</code>.</dd>
   <dt id="unknown"><a class="permalink" href="#unknown"><code class="Cm">unknown</code></a></dt>
   <dd>Everything else.</dd>
 </dl>
@@ -436,7 +439,7 @@ drop on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 4, 2026</td>
+    <td class="foot-date">December 8, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

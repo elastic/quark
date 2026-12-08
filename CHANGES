@@ -292,16 +292,15 @@ Changes from 0.11 to 0.12
     process until the new owner makes one of the calls above.
   o The rule engine moved from quark.c to ruleset.c, and its structures
     and functions from quark.h to ruleset.h, which quark.h includes.
-    quark_rule{} holds conditions, quark_rule_cond{}, in place of fields:
-    fields and n_fields are now conds and n_conds. A condition is one
-    field code with one or more values, each a quark_rule_field{} as
-    before. quark_rule_match_field() adds a condition with one value.
+  o BREAKING: quark_rule{} holds conditions, quark_rule_cond{}, in place
+    of fields: fields and n_fields are now conds and n_conds. A condition
+    is one field code with one or more values, each a quark_rule_field{}
+    as before. quark_rule_match_field() adds a condition with one value.
   o The rule DSL learned value lists. A field takes a list of values in
     braces, which are alternatives, as in "drop on process.exe { /bin/*
     /usr/bin/curl } process.uid { 0 1000 }". A list may span lines. The
-    new quark_rule_match_field_list() adds a condition with a list. An
-    unquoted { or } is now a token, so a value with a brace must be
-    quoted. The nova backend rejects a list with more than one value.
+    new quark_rule_match_field_list() adds a condition with a list. The
+    nova backend rejects a list with more than one value.
   o The event.scope rule field learned the host and unknown values.
     Every event has exactly one of container, host and unknown. host is
     an absolute cgroup under /init.scope, /system.slice or /user.slice
@@ -312,27 +311,31 @@ Changes from 0.11 to 0.12
     cgroups. Events with no process, or no or an empty cgroup, are
     unknown too.
     "drop on event.scope { host unknown }" keeps only container events.
-  o A container cgroup needs the .scope suffix and a container ID in
-    lowercase hex, as in docker-<id>.scope. Host units that share a
-    runtime prefix, like crio-conmon-<id>.scope, libpod-conmon-<id>.scope
-    or crio-wipe.service, were parsed as containers before, and are not
+  o BREAKING: A container cgroup needs the .scope suffix and a
+    container ID in lowercase hex, as in docker-<id>.scope, or the
+    process loses its container link. Host units that share a runtime
+    prefix, like crio-conmon-<id>.scope, libpod-conmon-<id>.scope or
+    crio-wipe.service, were parsed as containers before, and are not
     containers now. This applies to event.scope and to the container
     link of a process.
   o The rule DSL learned tag blocks. "tag <name> {", then "except on"
     lines, then "on" lines, one per line, then "}". A block sets its tag
     on the event when no except line and one on line match. Blocks don't
     end the evaluation, every matching block sets its tag, and an except
-    line only applies to its own block. The tag is log or alert, the
-    actions of a D4C response. Change in behavior: a drop rule no
-    longer drops an event that has a tag, it still ends the evaluation.
-    A ruleset without tag blocks behaves as before. quark_event{} got
-    the members tags, one bit per name, and ruleset, the ruleset that
-    names the bits. New functions quark_ruleset_tag_begin(),
-    quark_ruleset_tag_end() and quark_ruleset_tag_name(), and new rule
+    line only applies to its own block. The tag is log or alert. Change
+    in behavior: a drop rule no longer drops an event that has a tag, it
+    still ends the evaluation. A ruleset without tag blocks behaves as
+    before. quark_event{} got the member tags, a mask of the fixed bits
+    QUARK_TAG_LOG and QUARK_TAG_ALERT, the same in every ruleset, and
+    quark_tag_name() gives the name of a bit. New functions
+    quark_ruleset_tag_begin() and quark_ruleset_tag_end(), and new rule
     actions QUARK_RA_TAG and QUARK_RA_EXCEPT. quark_queue_open() fails
-    with EINVAL on a ruleset with an open block. The nova backend rejects
-    tag blocks with ENOTSUP. tag and except are new words of the rule
-    language.
+    with EINVAL on a ruleset with an open block. The nova backend
+    rejects tag blocks with ENOTSUP. tag and except are new words of the
+    rule language.
+  o BREAKING: A rule with an unquoted { or } in a value now fails to
+    load, { and } are the tokens of value lists. Quote such a value, as
+    in drop on pod.name "a{b}", or escape the brace with \.
   o A rule value spelled like pass, drop, on, tag or except needs no
     quotes, as in drop on pod.name tag. A value spelled like a field
     name, including poison, or like any must still be quoted. A word
@@ -408,3 +411,44 @@ Changes from 0.11 to 0.12
   o The Go bindings (go/quark) learned Proc.EntityID, mirroring
     quark_process.proc_entity_id, which is now documented in
     quark_queue_get_event(3). It is the ECS process.entity_id.
+  o quark_queue_attr{} got a file_events member, a mask of QQ_FE_*
+    that selects which modify events QQ_FILE collects: QQ_FE_WRITE,
+    QQ_FE_TRUNCATE, QQ_FE_CHMOD and QQ_FE_CHOWN. Zero, what
+    quark_queue_default_attr(3) sets, means QQ_FE_DEFAULT, all four, as
+    before. A class that is not selected does not load its probes, so
+    leaving out QQ_FE_WRITE removes the per write events. A mask
+    without QQ_FE_CHMOD fails with EINVAL if a rule has
+    file.exec_change, which matches the chmod that makes a file
+    executable. The Go QueueAttr got FileEvents, and quark-mon(8) got
+    -f.
+  o New file event class QQ_FE_OPEN_WRITE, not in QQ_FE_DEFAULT: an
+    open of an existing regular file for write, also by
+    open_by_handle_at(2), gives a MODIFY event with the new change
+    QUARK_FILE_CH_OPEN_WRITE. It covers changes that no write(2) makes,
+    like a shared mmap(2), splice(2), copy_file_range(2), fallocate(2)
+    and io_uring. The open that creates a file gives the CREATE only.
+    In bypass mode it is the raw event EBPF_EVENT_FILE_OPEN_WRITE.
+    The event dump shows the change mask, ECS has the action open, and
+    quark-mon(8) -f takes open_write.
+  o BREAKING: ECS event.action is now an array of one value per
+    operation, also when there is only one. Process and file events
+    have new names:
+      process-forked, -executed, -exited  -> fork, exec, end
+      file-created                        -> creation
+      file-written                        -> modification
+      file-renamed                        -> rename
+      file-deleted                        -> deletion
+    An aggregated event lists each operation, so process-forked-executed
+    is now ["fork","exec"] and file-created-written
+    ["creation","modification"].
+    A connection lists connection-established and connection-closed on
+    their own, packet events keep their name.
+  o On 4.18 kernels (RHEL 8) a mkdir(2), link(2), symlink(2) or
+    mknod(2) no longer turns the next open of an existing file by the
+    same thread into a CREATE: an open starts with no create state, and
+    the create seen by fsnotify must be of the inode that the open
+    returns. The open of the new name of a hard link is no longer a
+    CREATE either.
+  o The open probe takes a file as a memfd only when it is anonymous, not
+    for any name that starts with memfd:, so the open for write of a
+    regular file named memfd:something is reported.

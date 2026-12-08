@@ -284,7 +284,6 @@ type Event struct {
 type Queue struct {
 	quarkQueue *C.struct_quark_queue   // pointer to the queue structure
 	ruleset    *C.struct_quark_ruleset // active ruleset, nil if none
-	tagNames   []string                // names of the ruleset tag bits
 	epollFd    int
 }
 
@@ -305,6 +304,15 @@ const (
 	QQ_MODULE_LOAD   = int(C.QQ_MODULE_LOAD)
 	QQ_MPROTECT      = int(C.QQ_MPROTECT)
 	QQ_MNTNS_PATHS   = int(C.QQ_MNTNS_PATHS)
+
+	// QueueAttr.FileEvents
+	QQ_FE_WRITE      = int(C.QQ_FE_WRITE)
+	QQ_FE_TRUNCATE   = int(C.QQ_FE_TRUNCATE)
+	QQ_FE_CHMOD      = int(C.QQ_FE_CHMOD)
+	QQ_FE_CHOWN      = int(C.QQ_FE_CHOWN)
+	QQ_FE_OPEN_WRITE = int(C.QQ_FE_OPEN_WRITE)
+	QQ_FE_ALL        = int(C.QQ_FE_ALL)
+	QQ_FE_DEFAULT    = int(C.QQ_FE_DEFAULT)
 
 	// Event.events
 	QUARK_EV_FORK                  = uint64(C.QUARK_EV_FORK)
@@ -339,10 +347,11 @@ const (
 	QUARK_FILE_OP_MOVE   = uint32(C.QUARK_FILE_OP_MOVE)
 
 	// File.ChangeMask
-	QUARK_FILE_CH_CONTENT = uint32(C.QUARK_FILE_CH_CONTENT)
-	QUARK_FILE_CH_PERMS   = uint32(C.QUARK_FILE_CH_PERMS)
-	QUARK_FILE_CH_OWNER   = uint32(C.QUARK_FILE_CH_OWNER)
-	QUARK_FILE_CH_XATTRS  = uint32(C.QUARK_FILE_CH_XATTRS)
+	QUARK_FILE_CH_CONTENT    = uint32(C.QUARK_FILE_CH_CONTENT)
+	QUARK_FILE_CH_PERMS      = uint32(C.QUARK_FILE_CH_PERMS)
+	QUARK_FILE_CH_OWNER      = uint32(C.QUARK_FILE_CH_OWNER)
+	QUARK_FILE_CH_XATTRS     = uint32(C.QUARK_FILE_CH_XATTRS)
+	QUARK_FILE_CH_OPEN_WRITE = uint32(C.QUARK_FILE_CH_OPEN_WRITE)
 
 	// MemFd.Kind
 	QUARK_SHM_MEMFD_CREATE = int(C.QUARK_SHM_MEMFD_CREATE)
@@ -364,7 +373,14 @@ type QueueAttr struct {
 	MaxLength      int
 	CacheGraceTime int
 	HoldTime       int
-	RuleText       string
+	// RuleText is a ruleset in the rule DSL, parsed and installed on
+	// the queue by OpenQueue. Empty means no rules. Processes matched
+	// by poison rules carry the tag in Process.PoisonTag, and events
+	// matched by tag blocks carry the tag names in Event.Tags.
+	RuleText string
+	// FileEvents is a mask of QQ_FE_*, the modify events that QQ_FILE
+	// collects. Zero means QQ_FE_DEFAULT.
+	FileEvents int
 }
 
 // Documented in https://elastic.github.io/quark/quark_queue_get_stats.3.html.
@@ -410,6 +426,7 @@ func DefaultQueueAttr() QueueAttr {
 		MaxLength:      int(attr.max_length),
 		CacheGraceTime: int(attr.cache_grace_time),
 		HoldTime:       int(attr.hold_time),
+		FileEvents:     int(attr.file_events),
 	}
 }
 
@@ -439,22 +456,24 @@ func rulesetFromText(text string) (*C.struct_quark_ruleset, error) {
 	return ruleset, nil
 }
 
-// tagNamesFromC returns the tag names of a ruleset, indexed by tag bit.
-func tagNamesFromC(ruleset *C.struct_quark_ruleset) []string {
-	names := make([]string, int(ruleset.n_tags))
-	for i := range names {
-		names[i] = C.GoString(C.quark_ruleset_tag_name(ruleset, C.u_int(i)))
+// tagNames holds the names of the QUARK_TAG_* bits, by bit, from
+// quark_tag_name(). A bit without a name has "".
+var tagNames = func() (names [64]string) {
+	for bit := range names {
+		if name := C.quark_tag_name(C.u64(1) << bit); name != nil {
+			names[bit] = C.GoString(name)
+		}
 	}
 
 	return names
-}
+}()
 
 // tagsFromBits returns the names of the tag bits set in bits, nil if none.
-func (queue *Queue) tagsFromBits(bits uint64) []string {
+func tagsFromBits(bits uint64) []string {
 	var tags []string
 
-	for i, name := range queue.tagNames {
-		if bits&(uint64(1)<<uint(i)) != 0 {
+	for bit, name := range tagNames {
+		if bits&(uint64(1)<<bit) != 0 && name != "" {
 			tags = append(tags, name)
 		}
 	}
@@ -473,6 +492,11 @@ func OpenQueue(attr QueueAttr) (*Queue, error) {
 	var queue Queue
 	var cattr C.struct_quark_queue_attr
 
+	// C.int would drop the bits above 31, check them before
+	if attr.FileEvents&^QQ_FE_ALL != 0 {
+		return nil, syscall.EINVAL
+	}
+
 	C.quark_queue_default_attr(&cattr)
 
 	if attr.RuleText != "" {
@@ -481,7 +505,6 @@ func OpenQueue(attr QueueAttr) (*Queue, error) {
 			return nil, err
 		}
 		queue.ruleset = ruleset
-		queue.tagNames = tagNamesFromC(ruleset)
 		cattr.ruleset = ruleset
 	}
 
@@ -498,6 +521,7 @@ func OpenQueue(attr QueueAttr) (*Queue, error) {
 	cattr.max_length = C.int(attr.MaxLength)
 	cattr.cache_grace_time = C.int(attr.CacheGraceTime)
 	cattr.hold_time = C.int(attr.HoldTime)
+	cattr.file_events = C.int(attr.FileEvents)
 	ok, err := C.quark_queue_open(queue.quarkQueue, &cattr)
 	if ok == -1 {
 		C.free(unsafe.Pointer(queue.quarkQueue))
@@ -526,7 +550,6 @@ func (queue *Queue) Close() {
 		freeRuleset(queue.ruleset)
 		queue.ruleset = nil
 	}
-	queue.tagNames = nil
 }
 
 // GetEvent returns the next event. The boolean is false if no event is
@@ -542,7 +565,7 @@ func (queue *Queue) GetEvent() (Event, bool) {
 
 	event.Events = uint64(cev.events)
 	if cev.tags != 0 {
-		event.Tags = queue.tagsFromBits(uint64(cev.tags))
+		event.Tags = tagsFromBits(uint64(cev.tags))
 	}
 	event.Process = processFromC(cev.process)
 	if cev.socket != nil {
@@ -590,8 +613,8 @@ func (queue *Queue) GetEvent() (Event, bool) {
 // there, and the name and namespace of a pod created through CreatePod are
 // not emitted. Use GetEvent to read Process.Container and its Pod instead.
 //
-// The tags of tag blocks in QueueAttr.RuleText still affect event delivery,
-// but the ECS JSON omits them. Use GetEvent to read Event.Tags.
+// A tag block in QueueAttr.RuleText still keeps its events from being dropped,
+// but the ECS JSON does not show the tags. Use GetEvent to read Event.Tags.
 func (queue *Queue) GetEventAsECS() ([]byte, bool, error) {
 	var ecsBuf *C.char
 	var ecsLen C.size_t

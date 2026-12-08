@@ -14,7 +14,7 @@ and passes it to
 .Xr quark_queue_open 3 .
 .Pp
 A ruleset has one rule per line.
-A rule is an action, the word
+A rule is an action, followed by the word
 .Cm on ,
 and one or more fields, or the word
 .Cm any
@@ -396,6 +396,11 @@ or
 the systemd host layout, with no
 .Pa ..
 component and no component that is a container scope.
+Only the container scopes above are recognized, so a container of
+another runtime under these roots, like
+.Pa nerdctl-<id>.scope ,
+is
+.Cm host .
 .It Cm unknown
 Everything else.
 .El

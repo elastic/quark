@@ -55,8 +55,6 @@ quark_ruleset_clear(struct quark_ruleset *ruleset)
 	}
 
 	free(ruleset->rules);
-	for (i = 0; i < ruleset->n_tags; i++)
-		free(ruleset->tag_names[i]);
 	quark_ruleset_init(ruleset);
 }
 
@@ -67,8 +65,6 @@ quark_ruleset_parse(struct quark_ruleset *ruleset, FILE *in,
 	struct quark_parser_ctx	 ctx;
 	size_t			 i;
 	int			 quark_parse(struct quark_parser_ctx *);
-	void			 quark_error(struct quark_parser_ctx *,
-				     const char *, ...);
 
 	quark_ruleset_init(ruleset);
 	bzero(&ctx, sizeof(ctx));
@@ -76,9 +72,6 @@ quark_ruleset_parse(struct quark_ruleset *ruleset, FILE *in,
 	ctx.ruleset = ruleset;
 
 	quark_parse(&ctx);
-	/* The grammar closes every block, this guards the parser */
-	if (!ctx.error && ruleset->block_open)
-		quark_error(&ctx, "unterminated tag block");
 
 	/* Free up parser arena */
 	for (i = 0; i < ctx.n_allocs; i++)
@@ -143,9 +136,6 @@ event_scope(struct quark_event *qev)
 		return (QUARK_RULE_SCOPE_UNKNOWN);
 	if (process_container_id(qp) != NULL)
 		return (QUARK_RULE_SCOPE_CONTAINER);
-	/* Retry the container ID lookup next time if allocation failed. */
-	if (!qp->container_id_parsed)
-		return (QUARK_RULE_SCOPE_UNKNOWN);
 	if (qp->host_scope == QUARK_RULE_SCOPE_INVALID)
 		qp->host_scope = cgroup_is_host(qp->cgroup) ?
 		    QUARK_RULE_SCOPE_HOST : QUARK_RULE_SCOPE_UNKNOWN;
@@ -208,7 +198,8 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		    qp->container->image != NULL)
 			return (path_match(field, qp->container->image));
 		break;
-	/* QUARK_RF_EVENT_SCOPE is matched in cond_match(), once per list */
+	case QUARK_RF_EVENT_SCOPE:
+		return ((int)field->id == event_scope(qev));
 	case QUARK_RF_POISON:
 		if (qp != NULL)
 			return (qp->poison_tag == field->poison_tag);
@@ -228,20 +219,6 @@ cond_match(struct quark_rule *rule, struct quark_rule_cond *cond,
     struct quark_event *qev)
 {
 	size_t	i;
-	int	scope;
-
-	/*
-	 * The scope walks the cgroup, compute it once for the whole list, as
-	 * in "drop on event.scope { host unknown }" which sees every event.
-	 */
-	if (cond->code == QUARK_RF_EVENT_SCOPE) {
-		scope = event_scope(qev);
-		for (i = 0; i < cond->n_values; i++) {
-			if ((int)cond->values[i].id == scope)
-				return (1);
-		}
-		return (0);
-	}
 
 	for (i = 0; i < cond->n_values; i++) {
 		if (quark_rule_field_match(rule, cond->values + i, qev))
@@ -287,7 +264,6 @@ quark_ruleset_match(struct quark_ruleset *ruleset, struct quark_event *qev)
 	struct quark_process	*qp;
 
 	qev->tags = 0;
-	qev->ruleset = ruleset;
 
 	for (i = 0; i < ruleset->n_rules; i++) {
 		rule = ruleset->rules + i;
@@ -306,8 +282,8 @@ quark_ruleset_match(struct quark_ruleset *ruleset, struct quark_event *qev)
 			i = rule->skip_to - 1;
 			break;
 		case QUARK_RA_TAG:
+			/* The check above skips the rest of the block */
 			qev->tags |= rule->tags;
-			i = rule->skip_to - 1;
 			break;
 		case QUARK_RA_POISON:
 			/* Poison this process */
@@ -389,55 +365,56 @@ quark_ruleset_append_rule(struct quark_ruleset *ruleset, int action, u64 poison_
 }
 
 /*
- * The tag names of the first version, the actions of a D4C response. The
- * engine takes up to QUARK_MAX_TAGS names, more can be allowed later.
+ * The tag names by QUARK_TAG_* bit. Adding a name is a compatible change,
+ * removing one or moving its bit is not.
  */
-static const char *tags_allowed[] = { "log", "alert" };
+static const struct {
+	u64		 tag;
+	const char	*name;
+} tag_table[] = {
+	{ QUARK_TAG_LOG,	"log" },
+	{ QUARK_TAG_ALERT,	"alert" },
+};
 
-static int
-tag_name_valid(const char *name)
+/*
+ * The name of tag, one QUARK_TAG_* bit, or NULL if tag is not one.
+ */
+const char *
+quark_tag_name(u64 tag)
 {
 	size_t	i;
 
-	if (name == NULL)
-		return (0);
-	for (i = 0; i < nitems(tags_allowed); i++) {
-		if (!strcmp(name, tags_allowed[i]))
-			return (1);
+	for (i = 0; i < nitems(tag_table); i++) {
+		if (tag_table[i].tag == tag)
+			return (tag_table[i].name);
 	}
 
-	return (0);
+	return (NULL);
 }
 
 /*
  * Open a tag block, the rules appended until quark_ruleset_tag_end() are
- * its lines. Blocks with the same name share one bit, the bits follow the
- * order of first use. The name is log or alert. Returns -1 with errno set:
- * EINVAL for another name or a block already open, E2BIG past
- * QUARK_MAX_TAGS names.
+ * its lines. The name is log or alert, the block sets QUARK_TAG_LOG or
+ * QUARK_TAG_ALERT. Returns -1 with errno set to EINVAL for another name or
+ * a block already open.
  */
 int
 quark_ruleset_tag_begin(struct quark_ruleset *ruleset, const char *name)
 {
-	u_int	bit;
+	size_t	i;
 
-	if (ruleset->block_open || !tag_name_valid(name))
+	if (ruleset->block_open || name == NULL)
 		return (errno = EINVAL, -1);
-	for (bit = 0; bit < ruleset->n_tags; bit++) {
-		if (!strcmp(ruleset->tag_names[bit], name))
+	for (i = 0; i < nitems(tag_table); i++) {
+		if (!strcmp(tag_table[i].name, name))
 			break;
 	}
-	if (bit == ruleset->n_tags) {
-		if (ruleset->n_tags == QUARK_MAX_TAGS)
-			return (errno = E2BIG, -1);
-		if ((ruleset->tag_names[bit] = strdup(name)) == NULL)
-			return (-1);
-		ruleset->n_tags++;
-	}
+	if (i == nitems(tag_table))
+		return (errno = EINVAL, -1);
 	ruleset->block_open = 1;
 	ruleset->block_has_on = 0;
 	ruleset->block_start = ruleset->n_rules;
-	ruleset->block_tag = 1ULL << bit;
+	ruleset->block_tag = tag_table[i].tag;
 
 	return (0);
 }
@@ -466,16 +443,6 @@ quark_ruleset_tag_end(struct quark_ruleset *ruleset)
 	ruleset->block_tag = 0;
 
 	return (0);
-}
-
-/* The name of a tag bit, or NULL */
-const char *
-quark_ruleset_tag_name(const struct quark_ruleset *ruleset, u_int bit)
-{
-	if (bit >= ruleset->n_tags)
-		return (NULL);
-
-	return (ruleset->tag_names[bit]);
 }
 
 /*
