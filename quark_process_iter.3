@@ -22,6 +22,11 @@ in the queue.
 This includes container metadata that was added after
 .Xr quark_queue_open 3
 returned.
+.Pp
+Like
+.Xr quark_process_lookup 3 ,
+it skips a process that exited and is only kept past its grace time as the
+parent or a leader of other processes.
 .Sh EXAMPLES
 .Bd -literal
 

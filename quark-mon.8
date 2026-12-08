@@ -6,7 +6,7 @@
 .Nd monitor and print quark events
 .Sh SYNOPSIS
 .Nm quark-mon
-.Op Fl BbDEeFGgHhkLMNnRSsTtuv
+.Op Fl BbDEeFGgHhkLMNnpRSsTtuv
 .Op Fl C Ar filename
 .Op Fl f Ar classes
 .Op Fl K Ar kubeconfig
@@ -146,6 +146,13 @@ Attempt NOVA as the backend.
 .It Fl P Ar ppid
 Display only events where parent pid is
 .Ar ppid .
+.It Fl p
+Keep the parent and leaders of processes after they exit, so the output of
+.Fl E
+still has them, see
+.Dv QQ_RELATIONS
+in
+.Xr quark_queue_open 3 .
 .It Fl R
 Build paths from the root of the mount namespace, see
 .Dv QQ_MNTNS_PATHS

@@ -133,6 +133,15 @@ under
 so with this flag it is not reported for a process in a
 .Xr chroot 2 .
 EBPF backend only.
+.It Dv QQ_RELATIONS
+Report the parent, group leader, session leader and entry leader of each
+process, also after they exit, see
+.Em parent
+in
+.Xr quark_queue_get_event 3 .
+An exited process is kept in the cache for as long as another process needs it,
+see
+.Em cache_grace_time .
 .El
 .It Em max_length
 The maximum size of the internal buffering queue in number of events.
@@ -149,6 +158,25 @@ When a process exits, it is removed from the cache, but only after
 this gives the user a small window where it can still query a terminated process
 via
 .Xr quark_process_lookup 3 .
+.Pp
+With
+.Dv QQ_RELATIONS ,
+a process that exited is kept for longer while it is the parent, group leader,
+session leader or entry leader of another process, so these relations don't
+depend on
+.Em cache_grace_time ,
+which can be zero.
+After
+.Em cache_grace_time
+such a process is only visible through those relations:
+.Xr quark_process_lookup 3 ,
+.Xr quark_process_iter 3
+and events other than process events don't return it.
+It keeps no other process in memory and its env is freed, so there are at most
+four of them per other process in the cache, see
+.Em retained_processes
+in
+.Xr quark_queue_get_stats 3 .
 .It Em hold_time
 How long to buffer (hold) an event before delivering it to the user via
 .Xr quark_queue_get_event 3 .

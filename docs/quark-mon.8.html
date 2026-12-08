@@ -25,7 +25,7 @@
 <table class="Nm">
   <tr>
     <td><code class="Nm">quark-mon</code></td>
-    <td>[<code class="Fl">-BbDEeFGgHhkLMNnRSsTtuv</code>]
+    <td>[<code class="Fl">-BbDEeFGgHhkLMNnpRSsTtuv</code>]
       [<code class="Fl">-C</code> <var class="Ar">filename</var>]
       [<code class="Fl">-f</code> <var class="Ar">classes</var>]
       [<code class="Fl">-K</code> <var class="Ar">kubeconfig</var>]
@@ -180,6 +180,11 @@
   <dt id="P"><a class="permalink" href="#P"><code class="Fl">-P</code></a>
     <var class="Ar">ppid</var></dt>
   <dd>Display only events where parent pid is <var class="Ar">ppid</var>.</dd>
+  <dt id="p"><a class="permalink" href="#p"><code class="Fl">-p</code></a></dt>
+  <dd>Keep the parent and leaders of processes after they exit, so the output of
+      <code class="Fl">-E</code> still has them, see
+      <code class="Dv">QQ_RELATIONS</code> in
+      <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.</dd>
   <dt id="R"><a class="permalink" href="#R"><code class="Fl">-R</code></a></dt>
   <dd>Build paths from the root of the mount namespace, see
       <code class="Dv">QQ_MNTNS_PATHS</code> in
