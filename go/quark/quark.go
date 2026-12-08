@@ -270,6 +270,7 @@ type Tty struct {
 // event, Process is the context of the Event.
 type Event struct {
 	Events     uint64
+	Tags       []string // Tags set by tag blocks of the ruleset, nil if none
 	Process    Process
 	Socket     *Socket
 	Packet     *Packet
@@ -389,7 +390,8 @@ type QueueAttr struct {
 	HoldTime       int
 	// RuleText is a ruleset in the rule DSL, parsed and installed on
 	// the queue by OpenQueue. Empty means no rules. Processes matched
-	// by poison rules carry the tag in Process.PoisonTag.
+	// by poison rules carry the tag in Process.PoisonTag, and events
+	// matched by tag blocks carry the tag names in Event.Tags.
 	RuleText string
 	// FileEvents is a mask of QQ_FE_*, the modify events that QQ_FILE
 	// collects. Zero means QQ_FE_DEFAULT.
@@ -470,6 +472,31 @@ func rulesetFromText(text string) (*C.struct_quark_ruleset, error) {
 	return ruleset, nil
 }
 
+// tagNames holds the names of the QUARK_TAG_* bits, by bit, from
+// quark_tag_name(). A bit without a name has "".
+var tagNames = func() (names [64]string) {
+	for bit := range names {
+		if name := C.quark_tag_name(C.u64(1) << bit); name != nil {
+			names[bit] = C.GoString(name)
+		}
+	}
+
+	return names
+}()
+
+// tagsFromBits returns the names of the tag bits set in bits, nil if none.
+func tagsFromBits(bits uint64) []string {
+	var tags []string
+
+	for bit, name := range tagNames {
+		if bits&(uint64(1)<<bit) != 0 && name != "" {
+			tags = append(tags, name)
+		}
+	}
+
+	return tags
+}
+
 // freeRuleset releases a ruleset allocated by rulesetFromText.
 func freeRuleset(ruleset *C.struct_quark_ruleset) {
 	C.quark_ruleset_clear(ruleset)
@@ -542,15 +569,21 @@ func (queue *Queue) Close() {
 	}
 }
 
+// GetEvent returns the next event. The boolean is false if no event is
+// available. An event without a process is skipped, unless it has a tag,
+// then its Process is the zero value.
 func (queue *Queue) GetEvent() (Event, bool) {
 	var event Event
 
 	cev := C.quark_queue_get_event(queue.quarkQueue)
-	if cev == nil || cev.process == nil {
+	if cev == nil || (cev.process == nil && cev.tags == 0) {
 		return event, false
 	}
 
 	event.Events = uint64(cev.events)
+	if cev.tags != 0 {
+		event.Tags = tagsFromBits(uint64(cev.tags))
+	}
 	event.Process = processFromC(cev.process)
 	queue.relationsFromC(&event.Process, cev.process, nil)
 	if cev.socket != nil {
@@ -597,6 +630,9 @@ func (queue *Queue) GetEvent() (Event, bool) {
 // created through CreateContainer gets only container.* from the fields given
 // there, and the name and namespace of a pod created through CreatePod are
 // not emitted. Use GetEvent to read Process.Container and its Pod instead.
+//
+// A tag block in QueueAttr.RuleText still keeps its events from being dropped,
+// but the ECS JSON does not show the tags. Use GetEvent to read Event.Tags.
 func (queue *Queue) GetEventAsECS() ([]byte, bool, error) {
 	var ecsBuf *C.char
 	var ecsLen C.size_t
@@ -925,7 +961,7 @@ func processFromC(cProcess *C.struct_quark_process) Process {
 func (queue *Queue) relationsFromC(process *Process,
 	cProcess *C.struct_quark_process,
 	copies map[*C.struct_quark_process]*Process) {
-	if !queue.relations {
+	if !queue.relations || cProcess == nil {
 		return
 	}
 	relation := func(c *C.struct_quark_process) *Process {
