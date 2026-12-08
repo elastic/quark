@@ -6286,7 +6286,9 @@ t_relations(const struct test *t, struct quark_queue_attr *qa)
 	/* No grace time, an exited process is only kept if pointed to */
 	qq.cache_grace_time = 0;
 
-	init = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 1, 0, 1, 1, 0);
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 1, 0, 1, 1, 0);
+	raw->task.start_boottime = MS_TO_NS(1000);
+	init = test_raw_event(&qq, raw);
 	assert(init->parent == NULL);
 	assert(init->entry_leader == init);
 	p = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
@@ -6294,7 +6296,10 @@ t_relations(const struct test *t, struct quark_queue_attr *qa)
 	assert(p->group_leader == p);
 	assert(p->session_leader == p);
 	assert(p->entry_leader == p);
-	c = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
+	/* In seconds, as kprobe start times on older kernels, init's in ns */
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
+	raw->task.start_boottime = 2;
+	c = test_raw_event(&qq, raw);
 	assert(c->parent == p);
 	assert(c->group_leader == p);
 	assert(c->session_leader == p);

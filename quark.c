@@ -768,13 +768,18 @@ process_set_ids(struct quark_queue *qq, struct quark_process *qp,
 	if (qp->parent == NULL || qp->proc_ppid != ppid) {
 		parent = process_cache_get(qq, ppid, 0);
 		/*
-		 * A parent always started before its child. A process that
-		 * started after the child got the pid after the parent exited,
-		 * it's not the parent. Allow 10 ms for start times read from
-		 * /proc, which are rounded down to a clock tick of at most
-		 * that.
+		 * A parent not found before, looked up again by the same ppid,
+		 * might have exited and its pid been reused since. A parent
+		 * always started before its child, so a process that started
+		 * after the child isn't the parent. Allow 10 ms for start times
+		 * read from /proc, which are rounded down to a clock tick of at
+		 * most that. A new ppid isn't checked, the kernel reports the
+		 * parent as of this event, and on older kernels, as 3.10, the
+		 * kprobe start times are in seconds and don't compare with the
+		 * ones from /proc.
 		 */
-		if (parent != NULL && qp->proc_time_boot != 0 &&
+		if (parent != NULL && ppid == qp->proc_ppid &&
+		    qp->proc_time_boot != 0 &&
 		    parent->proc_time_boot > qp->proc_time_boot + MS_TO_NS(10))
 			parent = NULL;
 		process_relate(qq, qp, &qp->parent, parent);
