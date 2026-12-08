@@ -611,7 +611,8 @@ func (queue *Queue) GetEvent() (Event, bool) {
 // not emitted. Use GetEvent to read Process.Container and its Pod instead.
 //
 // The tags of tag blocks in QueueAttr.RuleText still affect event delivery,
-// but the ECS JSON omits them. Use GetEvent to read Event.Tags.
+// A tag block in QueueAttr.RuleText still keeps its events from being dropped,
+// but the ECS JSON does not show the tags. Use GetEvent to read Event.Tags.
 func (queue *Queue) GetEventAsECS() ([]byte, bool, error) {
 	var ecsBuf *C.char
 	var ecsLen C.size_t
