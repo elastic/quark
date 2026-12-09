@@ -119,6 +119,8 @@ struct sample {
 };
 
 static char	**command;
+static char	  tmpdir[PATH_MAX], sshd[PATH_MAX + sizeof("/sshd")];
+static pid_t	  generator_pid;
 
 static void
 report_pid(void)
@@ -206,9 +208,13 @@ spawn_jobs(const char *self, int n)
 static void
 wait1(pid_t pid)
 {
-	while (waitpid(pid, NULL, 0) == -1)
+	int	status;
+
+	while (waitpid(pid, &status, 0) == -1)
 		if (errno != EINTR)
 			err(1, "waitpid");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "pid %d failed", pid);
 }
 
 static void
@@ -216,6 +222,30 @@ wait_all(void)
 {
 	while (wait(NULL) != -1 || errno == EINTR)
 		;
+}
+
+/*
+ * Kills and reaps our children until none is left, as a subreaper also what
+ * the command left behind. Without the list of children, only reaps.
+ */
+static void
+kill_all(void)
+{
+	FILE	*f;
+	pid_t	 pid;
+	int	 i, n;
+
+	do {
+		if ((f = fopen("/proc/thread-self/children", "r")) == NULL)
+			break;
+		for (n = 0; fscanf(f, "%d", &pid) == 1; n++)
+			kill(pid, SIGKILL);
+		fclose(f);
+		for (i = 0; i < n; i++)
+			while (wait(NULL) == -1 && errno == EINTR)
+				;
+	} while (n > 0);
+	wait_all();
 }
 
 static void
@@ -333,7 +363,7 @@ reap(void)
  * a pipe of the unit, so one that doesn't gives EOF, not a hang.
  */
 static void
-unit(const char *name, const char *self, const char *sshd, int n, pid_t *live)
+unit(const char *name, const char *self, int n, pid_t *live)
 {
 	pid_t	pid;
 	int	p[2], i;
@@ -376,6 +406,16 @@ unit(const char *name, const char *self, const char *sshd, int n, pid_t *live)
 
 static u64	now_ms(void);
 
+/* At any exit of the generator, not of a child that didn't exec yet */
+static void
+remove_tmpdir(void)
+{
+	if (getpid() != generator_pid)
+		return;
+	unlink(sshd);
+	rmdir(tmpdir);
+}
+
 /*
  * A steady mix until the consumer says stop, one round a second, the oldest
  * long-lived processes are killed to keep their number.
@@ -395,21 +435,21 @@ mix(const char *self, int percent, int ctl)
 	for (round = 0; poll(&pfd, 1, 0) == 0; round++) {
 		start = now_ms();
 		for (i = 0; i < 20 * percent / 100; i++)
-			unit("churn", self, NULL, 0, NULL);
+			unit("churn", self, 0, NULL);
 		for (i = 0; i < 5 * percent / 100; i++)
-			unit("pipeline", self, NULL, 0, NULL);
+			unit("pipeline", self, 0, NULL);
 		for (i = 0; i < 2 * percent / 100; i++)
-			unit("files", self, NULL, 0, NULL);
+			unit("files", self, 0, NULL);
 		nd = round % MIX_DAEMONS;
 		if (daemons[nd] != 0)
 			kill(daemons[nd], SIGKILL);
-		unit("daemon", self, NULL, 1, &daemons[nd]);
+		unit("daemon", self, 1, &daemons[nd]);
 		nl = round % MIX_LOGINS;
 		if (logins[nl][0] != 0) {
 			kill(logins[nl][0], SIGKILL);
 			kill(logins[nl][1], SIGKILL);
 		}
-		unit("login", self, NULL, 2, logins[nl]);
+		unit("login", self, 2, logins[nl]);
 		reap();
 		if ((now = now_ms()) < start + 1000)
 			usleep((start + 1000 - now) * 1000);
@@ -432,7 +472,6 @@ static void
 generator(const struct scenario *sc, int units, int ctl, int st)
 {
 	const char	*self, *tmp;
-	char		 tmpdir[PATH_MAX], sshd[PATH_MAX + sizeof("/sshd")];
 	pid_t		*live;
 	int		 life[2], i, nlive;
 	char		 c;
@@ -453,9 +492,11 @@ generator(const struct scenario *sc, int units, int ctl, int st)
 	snprintf(tmpdir, sizeof(tmpdir), "%s/cache-bench.XXXXXX", tmp);
 	if (mkdtemp(tmpdir) == NULL)
 		err(1, "mkdtemp");
+	snprintf(sshd, sizeof(sshd), "%s/sshd", tmpdir);
+	generator_pid = getpid();
+	atexit(remove_tmpdir);
 	if (setenv(ENV_DIR, tmpdir, 1) == -1)
 		err(1, "setenv");
-	snprintf(sshd, sizeof(sshd), "%s/sshd", tmpdir);
 	if (!strcmp(sc->name, "worst"))
 		copy_file(self, sshd);
 	nlive = 0;
@@ -466,7 +507,7 @@ generator(const struct scenario *sc, int units, int ctl, int st)
 		mix(self, units, ctl);
 	else {
 		for (i = 0; i < units; i++) {
-			unit(sc->name, self, sshd, sc->live, &live[nlive]);
+			unit(sc->name, self, sc->live, &live[nlive]);
 			nlive += sc->live;
 		}
 		if (write(st, "r", 1) != 1 || read(ctl, &c, 1) != 1)
@@ -475,9 +516,7 @@ generator(const struct scenario *sc, int units, int ctl, int st)
 done:
 	for (i = 0; i < nlive; i++)
 		kill(live[i], SIGKILL);
-	wait_all();
-	unlink(sshd);
-	rmdir(tmpdir);
+	kill_all();
 	exit(0);
 }
 
@@ -625,8 +664,10 @@ drain(struct quark_queue *qq, struct counts *d, int fd, u64 deadline)
 	struct pollfd			 pfd;
 	char				*buf, c;
 	size_t				 len;
+	u64				 n;
 	int				 pev;
 
+	n = 0;
 	for (;;) {
 		if ((qev = quark_queue_get_event(qq)) != NULL) {
 			qp = qev->process;
@@ -647,7 +688,9 @@ drain(struct quark_queue *qq, struct counts *d, int fd, u64 deadline)
 			if (d->ecs && quark_event_to_ecs(qq, qev, &buf,
 			    &len) == 0)
 				free(buf);
-			continue;
+			/* Events may never run out, so also look in between */
+			if (++n % 1000 != 0)
+				continue;
 		}
 		if (fd != -1) {
 			pfd.fd = fd;
@@ -656,7 +699,8 @@ drain(struct quark_queue *qq, struct counts *d, int fd, u64 deadline)
 				return (read(fd, &c, 1) == 1 ? c : 0);
 		} else if (now_ms() >= deadline)
 			return (0);
-		if (quark_queue_block(qq) == -1 && errno != EINTR)
+		if (qev == NULL && quark_queue_block(qq) == -1 &&
+		    errno != EINTR)
 			err(1, "quark_queue_block");
 	}
 }
