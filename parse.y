@@ -559,6 +559,16 @@ quark_lex(YYSTYPE *lvalp, struct quark_parser_ctx *ctx)
 	if (ctx->sentnl)
 		goto eof;
 
+	/*
+	 * A '\n' ends its line only now, so an error raised on it is at the
+	 * end of the line it ends, not at the start of the next one.
+	 */
+	if (ctx->nlpending) {
+		ctx->nlpending = 0;
+		ctx->colno = 0;
+		ctx->lineno++;
+	}
+
 	p = buf;
 	ebuf = buf + sizeof(buf);
 
@@ -570,8 +580,7 @@ repeat:
 	/* check for special one-character constructions */
 	switch (c) {
 		case '\n':
-			ctx->colno = 0;
-			ctx->lineno++;
+			ctx->nlpending = 1;
 			return c;
 		case '{':			/* FALLTHROUGH */
 		case '}':
@@ -582,8 +591,7 @@ repeat:
 			while ((c = getc(ctx->in)) != '\n')
 				if (c == EOF)
 					goto eof;
-			ctx->colno = 0;
-			ctx->lineno++;
+			ctx->nlpending = 1;
 			return c;
 		case EOF:
 			goto eof;
