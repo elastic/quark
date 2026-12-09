@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <link rel="stylesheet" href="mandoc.css" type="text/css" media="all"/>
+  <title>QUARK-RULESET(5)</title>
+</head>
+<body>
+<table class="head">
+  <tr>
+    <td class="head-ltitle">QUARK-RULESET(5)</td>
+    <td class="head-vol">File Formats Manual</td>
+    <td class="head-rtitle">QUARK-RULESET(5)</td>
+  </tr>
+</table>
+<div class="manual-text">
+<section class="Sh">
+<h1 class="Sh" id="NAME"><a class="permalink" href="#NAME">NAME</a></h1>
+<p class="Pp"><code class="Nm">quark-ruleset</code> &#x2014;
+    <span class="Nd">quark rule language</span></p>
+</section>
+<h1 class="Sh">TABLE OF CONTENTS</h1>
+<ul class="Bl-compact">
+  <li><a href="#DESCRIPTION">DESCRIPTION</a>
+    <ul class="Bl-compact">
+      <li><a href="#Fields">Fields</a></li>
+      <li><a href="#Quoting">Quoting</a></li>
+      <li><a href="#Line_continuation">Line continuation</a></li>
+    </ul>
+  </li>
+  <li><a href="#VALUE_LISTS">VALUE LISTS</a></li>
+  <li><a href="#TAG_BLOCKS">TAG BLOCKS</a></li>
+  <li><a href="#EVALUATION">EVALUATION</a>
+    <ul class="Bl-compact">
+      <li><a href="#Order">Order</a></li>
+      <li><a href="#Inside_a_tag_block">Inside a tag block</a></li>
+      <li><a href="#Delivery">Delivery</a></li>
+      <li><a href="#Placing_the_rules">Placing the rules</a></li>
+      <li><a href="#The_existing_processes">The existing processes</a></li>
+    </ul>
+  </li>
+  <li><a href="#CONTAINER_SCOPE">CONTAINER SCOPE</a></li>
+  <li><a href="#BACKENDS">BACKENDS</a></li>
+  <li><a href="#EXAMPLES">EXAMPLES</a></li>
+  <li><a href="#SEE_ALSO">SEE ALSO</a></li>
+</ul>
+<section class="Sh">
+<h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
+<p class="Pp">A ruleset decides which
+    <a class="Xr" href="quark.7.html">quark(7)</a> events are delivered, and
+    sets tags on them. A program parses one with
+    <a class="permalink" href="#quark_ruleset_parse"><code class="Fn" id="quark_ruleset_parse">quark_ruleset_parse</code></a>()
+    and passes it to
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.</p>
+<p class="Pp">A ruleset has one rule per line. A rule is an action, followed by
+    the word <code class="Cm">on</code>, and one or more fields, or the word
+    <code class="Cm">any</code> for every event:</p>
+<div class="Bd Pp Bd-indent Li">
+<pre>drop on process.uid 0 process.exe /usr/bin/*
+pass on any</pre>
+</div>
+<p class="Pp">The actions are <code class="Cm">pass</code>,
+    <code class="Cm">drop</code> and <code class="Cm">poison</code>
+    <var class="Ar">N</var>, see <a class="Sx" href="#Order">Order</a>. A
+    &#x2018;#&#x2019; starts a comment that ends at the end of the line. Blank
+    lines are ignored.</p>
+<section class="Ss">
+<h2 class="Ss" id="Fields"><a class="permalink" href="#Fields">Fields</a></h2>
+<p class="Pp">All fields of a rule must match. A field without data for the
+    event, like <code class="Cm">file.path</code> on a process event, or a
+    container field for a process without container metadata, does not match.
+    The fields are:</p>
+<dl class="Bl-tag">
+  <dt id="process.pid"><a class="permalink" href="#process.pid"><code class="Cm">process.pid</code></a>,
+    <code class="Cm">process.ppid</code>, <code class="Cm">process.uid</code>,
+    <code class="Cm">process.gid</code>, <code class="Cm">process.sid</code>
+    <var class="Ar">number</var></dt>
+  <dd>The process id, the parent process id, the user id, the group id and the
+      session id of the process. <code class="Cm">process.pid 0</code> and
+      <code class="Cm">process.ppid 0</code> are rejected.</dd>
+  <dt id="process.exe"><a class="permalink" href="#process.exe"><code class="Cm">process.exe</code></a>
+    <var class="Ar">path</var></dt>
+  <dd>The executable of the process. For a script, it is the interpreter: a
+      &#x201C;#!/bin/sh&#x201D; script matches &#x201C;process.exe
+      /usr/bin/dash&#x201D; where <span class="Pa">/bin/sh</span> links to dash.
+      The kprobe backend reports the path given to
+      <a class="Xr" href="https://linux.die.net/man/2/execve">execve(2)</a>.</dd>
+  <dt id="file.path"><a class="permalink" href="#file.path"><code class="Cm">file.path</code></a>
+    <var class="Ar">path</var></dt>
+  <dd>The path of the file of a file event.</dd>
+  <dt id="file.exec_change"><a class="permalink" href="#file.exec_change"><code class="Cm">file.exec_change</code></a></dt>
+  <dd>A file event that creates a file or changes its permissions, where the
+      file has an execute bit, for the user, the group or others, afterwards.
+      The field takes no value, it is the whole condition, as in &#x201C;on
+      file.exec_change&#x201D;.</dd>
+  <dt id="event.scope"><a class="permalink" href="#event.scope"><code class="Cm">event.scope</code></a>
+    <var class="Ar">container</var> | <var class="Ar">host</var> |
+    <var class="Ar">unknown</var></dt>
+  <dd>See <a class="Sx" href="#CONTAINER_SCOPE">CONTAINER SCOPE</a>.</dd>
+  <dt id="pod.name"><a class="permalink" href="#pod.name"><code class="Cm">pod.name</code></a>
+    <var class="Ar">name</var></dt>
+  <dd>The name of the Kubernetes pod of the process container, as given to
+      <a class="permalink" href="#quark_pod_create"><code class="Fn" id="quark_pod_create">quark_pod_create</code></a>()
+      or reported by quark-kube-talker.</dd>
+  <dt id="container.image"><a class="permalink" href="#container.image"><code class="Cm">container.image</code></a>
+    <var class="Ar">image</var></dt>
+  <dd>The image of the process container, as given to
+      <a class="permalink" href="#quark_container_create"><code class="Fn" id="quark_container_create">quark_container_create</code></a>()
+      or reported by quark-kube-talker, as in &#x201C;container.image
+      docker.io/library/nginx:1.25&#x201D;.</dd>
+  <dt id="poison"><a class="permalink" href="#poison"><code class="Cm">poison</code></a>
+    <var class="Ar">N</var></dt>
+  <dd>The process has the poison tag <var class="Ar">N</var>.</dd>
+</dl>
+<p class="Pp"><code class="Cm">process.exe</code>,
+    <code class="Cm">file.path</code>, <code class="Cm">pod.name</code> and
+    <code class="Cm">container.image</code> accept one &#x2018;*&#x2019;
+    wildcard at any position, it matches any text, including &#x2018;/&#x2019;.
+    So &#x201C;file.path /etc/*&#x201D; matches every file under
+    <span class="Pa">/etc</span>, &#x201C;file.path /etc/*/config&#x201D;
+    matches <span class="Pa">/etc/a/config</span> and
+    <span class="Pa">/etc/a/b/config</span>, and &#x201C;container.image
+    */nginx:1.25&#x201D; matches that image from any registry.</p>
+</section>
+<section class="Ss">
+<h2 class="Ss" id="Quoting"><a class="permalink" href="#Quoting">Quoting</a></h2>
+<p class="Pp">A value with a blank, a &#x2018;#&#x2019;, a &#x2018;{&#x2019; or
+    a &#x2018;}&#x2019; must be quoted, as in
+    &#x2018;<code class="Li">&quot;/opt/my app/*&quot;</code>&#x2019;.</p>
+<p class="Pp">A &#x2018;\&#x2019; makes the next character part of the value, as
+    in &#x2018;<code class="Li">\&quot;</code>&#x2019; for a quote or
+    &#x2018;<code class="Li">\\</code>&#x2019; for a backslash, inside quotes
+    too. A word with a quote or an escaped character in it is always a value, so
+    &#x2018;<code class="Li">\any</code>&#x2019; is the same as
+    &#x2018;<code class="Li">&quot;any&quot;</code>&#x2019;.</p>
+<p class="Pp">The values <code class="Cm">pass</code>,
+    <code class="Cm">drop</code>, <code class="Cm">on</code>,
+    <code class="Cm">tag</code> and <code class="Cm">except</code> need no
+    quotes, as in &#x2018;<code class="Li">drop on pod.name tag</code>&#x2019;.
+    A field name, including <code class="Cm">poison</code>, and
+    <code class="Cm">any</code> must be quoted as a value, as in
+    &#x2018;<code class="Li">drop on pod.name
+    &quot;process.exe&quot;</code>&#x2019;. A program that writes rules should
+    quote every value.</p>
+</section>
+<section class="Ss">
+<h2 class="Ss" id="Line_continuation"><a class="permalink" href="#Line_continuation">Line
+  continuation</a></h2>
+<p class="Pp">A &#x2018;\&#x2019; at the end of a line joins the next line to
+    it. Two words need a blank before the &#x2018;\&#x2019; or at the start of
+    the next line. A word split by a &#x2018;\&#x2019; is a value, so a word of
+    the language stays on one line. Inside quotes, a &#x2018;\&#x2019; is no
+    continuation.</p>
+<div class="Bd Pp Bd-indent Li">
+<pre>drop on process.uid 0 \
+	process.exe /usr/bin/*</pre>
+</div>
+</section>
+</section>
+<section class="Sh">
+<h1 class="Sh" id="VALUE_LISTS"><a class="permalink" href="#VALUE_LISTS">VALUE
+  LISTS</a></h1>
+<p class="Pp">A field can take a list of values in braces. The field matches
+    when one of the values matches:</p>
+<div class="Bd Pp Bd-indent Li">
+<pre>drop on process.exe { /bin/* /usr/bin/curl } process.uid { 0 1000 }</pre>
+</div>
+<p class="Pp">This rule drops an event from root or uid 1000 that runs a program
+    in <span class="Pa">/bin</span> or curl. A list may span lines, and an empty
+    list is an error.</p>
+</section>
+<section class="Sh">
+<h1 class="Sh" id="TAG_BLOCKS"><a class="permalink" href="#TAG_BLOCKS">TAG
+  BLOCKS</a></h1>
+<p class="Pp">A tag block sets a named tag on the event. It has
+    <code class="Cm">except on</code> lines, then <code class="Cm">on</code>
+    lines, one per line:</p>
+<div class="Bd Pp Bd-indent Li">
+<pre>tag log {
+	except on process.exe /usr/bin/ssh
+	on process.exe /usr/bin/*
+	on process.uid 0
+}</pre>
+</div>
+<p class="Pp">The block sets its tag when no <code class="Cm">except on</code>
+    line matches and one <code class="Cm">on</code> line matches, see
+    <a class="Sx" href="#Inside_a_tag_block">Inside a tag block</a>. Here a
+    program in <span class="Pa">/usr/bin</span> other than ssh, or any program
+    of root other than ssh, gets the tag <b class="Sy">log</b>.</p>
+<p class="Pp">The name is <b class="Sy">log</b> or <b class="Sy">alert</b>. The
+    &#x2018;{&#x2019; ends the first line, and the &#x2018;}&#x2019; has a line
+    of its own. A block needs an <code class="Cm">on</code> line, and
+    <code class="Cm">except on any</code> is an error. A block holds no other
+    rule or block. Blocks with the same name are alternatives. No rule tests a
+    tag.</p>
+</section>
+<section class="Sh">
+<h1 class="Sh" id="EVALUATION"><a class="permalink" href="#EVALUATION">EVALUATION</a></h1>
+<p class="Pp">Quark evaluates the ruleset once for each event, in
+    <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>.
+    A rule sees the aggregated event, where the fork, exec and exit of one
+    process can be one event, see
+    <a class="Xr" href="quark.7.html">quark(7)</a>. A queue opened with
+    <code class="Dv">QQ_BYPASS</code> does not evaluate the ruleset, see
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.</p>
+<section class="Ss">
+<h2 class="Ss" id="Order"><a class="permalink" href="#Order">Order</a></h2>
+<p class="Pp">The rules are evaluated from top to bottom, and a tag block where
+    it stands. What a match does:</p>
+<dl class="Bl-tag">
+  <dt id="pass"><a class="permalink" href="#pass"><code class="Cm">pass</code></a></dt>
+  <dd>The evaluation ends, and the event is delivered.</dd>
+  <dt id="drop"><a class="permalink" href="#drop"><code class="Cm">drop</code></a></dt>
+  <dd>The evaluation ends. The event is dropped if it has no tag, and delivered
+      otherwise.</dd>
+  <dt id="poison~2"><a class="permalink" href="#poison~2"><code class="Cm">poison</code></a>
+    <var class="Ar">N</var></dt>
+  <dd>The process of the event gets the poison tag <var class="Ar">N</var>,
+      which the <code class="Cm">poison</code> field matches. It keeps the tag
+      for its later events, and the processes that it forks later inherit it.
+      The evaluation goes on. An event without a process gets no poison
+    tag.</dd>
+  <dt>a tag block</dt>
+  <dd>The block may set its tag, and the evaluation goes on with the rule after
+      the block.</dd>
+</dl>
+<p class="Pp">When no <code class="Cm">pass</code> or
+    <code class="Cm">drop</code> rule matches, the evaluation ends after the
+    last rule, and the event is delivered.</p>
+</section>
+<section class="Ss">
+<h2 class="Ss" id="Inside_a_tag_block"><a class="permalink" href="#Inside_a_tag_block">Inside
+  a tag block</a></h2>
+<p class="Pp">A block is skipped when the event already has its tag. Otherwise
+    its lines are evaluated in order. A matching <code class="Cm">except
+    on</code> line leaves the block without the tag. The first matching
+    <code class="Cm">on</code> line sets the tag and leaves the block. A block
+    does not change the tags of other blocks.</p>
+</section>
+<section class="Ss">
+<h2 class="Ss" id="Delivery"><a class="permalink" href="#Delivery">Delivery</a></h2>
+<p class="Pp">The event keeps the tags that it has when the evaluation ends.
+    Whether it is delivered depends on how the evaluation ends:</p>
+<table class="Bl-column">
+  <tr id="Ends">
+    <td><a class="permalink" href="#Ends"><b class="Sy">Ends with</b></a></td>
+    <td><a class="permalink" href="#Tags"><b class="Sy" id="Tags">Tags</b></a></td>
+    <td><a class="permalink" href="#Event"><b class="Sy" id="Event">Event</b></a></td>
+  </tr>
+  <tr id="pass~2">
+    <td><a class="permalink" href="#pass~2"><code class="Cm">pass</code></a></td>
+    <td>any</td>
+    <td>delivered</td>
+  </tr>
+  <tr id="drop~2">
+    <td><a class="permalink" href="#drop~2"><code class="Cm">drop</code></a></td>
+    <td>none</td>
+    <td>dropped</td>
+  </tr>
+  <tr id="drop~3">
+    <td><a class="permalink" href="#drop~3"><code class="Cm">drop</code></a></td>
+    <td>one or more</td>
+    <td>delivered</td>
+  </tr>
+  <tr>
+    <td>After the last rule</td>
+    <td>any</td>
+    <td>delivered</td>
+  </tr>
+</table>
+<p class="Pp">A ruleset without tag blocks sets no tags, so a
+    <code class="Cm">drop</code> rule always drops the event.</p>
+</section>
+<section class="Ss">
+<h2 class="Ss" id="Placing_the_rules"><a class="permalink" href="#Placing_the_rules">Placing
+  the rules</a></h2>
+<p class="Pp">Since <code class="Cm">pass</code> and
+    <code class="Cm">drop</code> end the evaluation, and a tag keeps the event,
+    the place of a rule matters:</p>
+<ul class="Bl-bullet">
+  <li>A <code class="Cm">drop</code> rule before the tag blocks drops the events
+      that it matches from all of them. The event has no tag yet, so it is
+      dropped.</li>
+  <li>To keep an event out of one tag only, use an <code class="Cm">except
+      on</code> line in that block. A <code class="Cm">drop</code> rule after
+      the block cannot drop an event that the block tagged.</li>
+  <li>A <code class="Cm">drop</code> rule after a block still ends the
+      evaluation, so the blocks after it add no tags to the events that it
+      matches.</li>
+  <li>A <code class="Cm">pass</code> rule before a block delivers the event
+      without the tag of the block.</li>
+  <li>&#x201C;drop on any&#x201D; as the last rule delivers only the events that
+      have a tag, or that a <code class="Cm">pass</code> rule matched.</li>
+  <li>A <code class="Cm">poison</code> rule must come before the rules that test
+      its tag with the <code class="Cm">poison</code> field, and before a
+      <code class="Cm">pass</code> or <code class="Cm">drop</code> rule that
+      ends the evaluation for the event.</li>
+</ul>
+<p class="Pp">For example:</p>
+<div class="Bd Pp Bd-indent Li">
+<pre>drop on process.uid 0
+tag log {
+	except on process.exe /usr/bin/ssh
+	on process.exe /usr/bin/*
+}
+tag alert {
+	on process.exe /usr/bin/ssh
+}
+drop on any</pre>
+</div>
+<p class="Pp">Every event of root is dropped, ssh included, since the first rule
+    ends the evaluation before the blocks. For other users, ssh gets the tag
+    <b class="Sy">alert</b> and no <b class="Sy">log</b>, any other program in
+    <span class="Pa">/usr/bin</span> gets <b class="Sy">log</b>, and every other
+    event is dropped by the last rule.</p>
+</section>
+<section class="Ss">
+<h2 class="Ss" id="The_existing_processes"><a class="permalink" href="#The_existing_processes">The
+  existing processes</a></h2>
+<p class="Pp">When the queue opens,
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a> runs
+    the ruleset once for each process found in <span class="Pa">/proc</span>, on
+    an event that has only the process, so that <code class="Cm">poison</code>
+    rules mark those processes too. Nothing is delivered or dropped, and tags
+    are discarded. The event has no file, so <code class="Cm">file.path</code>
+    and <code class="Cm">file.exec_change</code> do not match. The order above
+    applies: a <code class="Cm">pass</code> or <code class="Cm">drop</code> rule
+    that matches before a <code class="Cm">poison</code> rule ends the
+    evaluation for the process. The rules do not filter the processes that
+    <a class="Xr" href="quark_process_iter.3.html">quark_process_iter(3)</a>
+    returns.</p>
+</section>
+</section>
+<section class="Sh">
+<h1 class="Sh" id="CONTAINER_SCOPE"><a class="permalink" href="#CONTAINER_SCOPE">CONTAINER
+  SCOPE</a></h1>
+<p class="Pp">The <code class="Cm">event.scope</code> field puts every event in
+    exactly one of three scopes:</p>
+<dl class="Bl-tag">
+  <dt id="container"><a class="permalink" href="#container"><code class="Cm">container</code></a></dt>
+  <dd>The last component of the process cgroup is a container scope of the
+      systemd cgroup driver,
+      <span class="Pa">&lt;runtime&gt;-&lt;id&gt;.scope</span>, where
+      <var class="Ar">id</var> is the container ID in lowercase hex.</dd>
+  <dt id="host"><a class="permalink" href="#host"><code class="Cm">host</code></a></dt>
+  <dd>The process cgroup is an absolute path under
+      <span class="Pa">/init.scope</span>, <span class="Pa">/system.slice</span>
+      or <span class="Pa">/user.slice</span>, the systemd host layout, with no
+      <span class="Pa">..</span> component and no component that is a container
+      scope. Only the container scopes above are recognized, so a container of
+      another runtime under these roots, like
+      <span class="Pa">nerdctl-&lt;id&gt;.scope</span>, is
+      <code class="Cm">host</code>.</dd>
+  <dt id="unknown"><a class="permalink" href="#unknown"><code class="Cm">unknown</code></a></dt>
+  <dd>Everything else.</dd>
+</dl>
+<p class="Pp">To keep only container events, use:</p>
+<div class="Bd Pp Bd-indent Li">
+<pre>drop on event.scope { host unknown }</pre>
+</div>
+<p class="Pp">Kubernetes is not required: a container run by docker or podman
+    with the systemd cgroup driver, in
+    <span class="Pa">docker-&lt;id&gt;.scope</span> or
+    <span class="Pa">libpod-&lt;id&gt;.scope</span>, matches as well. To match
+    only Kubernetes containers, add &#x201C;pod.name&#x201D; to the rule:</p>
+<div class="Bd Pp Bd-indent Li">
+<pre>pass on event.scope container pod.name *
+drop on any</pre>
+</div>
+<p class="Pp">The following are <code class="Cm">unknown</code>, neither a
+    container nor the host, so the rules above drop their events:</p>
+<ul class="Bl-bullet">
+  <li>All containers on a node that uses the cgroupfs driver, like
+      <span class="Pa">/kubepods/burstable/pod&lt;uid&gt;/&lt;id&gt;</span>.</li>
+  <li>A process in a nested cgroup of a container, like
+      <span class="Pa">cri-containerd-&lt;id&gt;.scope/init.scope</span>.</li>
+  <li>The root cgroup <span class="Pa">/</span>, any other path relative to a
+      cgroup namespace, such as
+      <span class="Pa">/../system.slice/foo.service</span>, and any other
+      layout, such as <span class="Pa">/machine.slice</span>.</li>
+  <li>An event without a process, or from a process with an unknown or empty
+      cgroup.</li>
+</ul>
+<p class="Pp">The scope comes from the cgroup that quark last saw for the
+    process, at fork, exec or exit, or when quark started. A process that moves
+    to another cgroup without an exec keeps its old scope until its next exec or
+    its exit.</p>
+<p class="Pp">For a process that exists when quark starts, quark reads the
+    cgroup from <span class="Pa">/proc</span>, relative to its own cgroup
+    namespace. In a cgroup namespace rooted below the hierarchy root, as in a
+    container, such a host process is <code class="Cm">unknown</code> until its
+    next exec or its exit.</p>
+<p class="Pp">The field is only supported by the EBPF backend.</p>
+</section>
+<section class="Sh">
+<h1 class="Sh" id="BACKENDS"><a class="permalink" href="#BACKENDS">BACKENDS</a></h1>
+<p class="Pp">The EBPF backend supports every rule. The kprobe backend does not
+    report the cgroup of new processes, so it rejects
+    <code class="Cm">event.scope</code>, <code class="Cm">pod.name</code> and
+    <code class="Cm">container.image</code>. The NOVA backend rejects these
+    three fields, <code class="Cm">file.exec_change</code>, value lists with
+    more than one value and tag blocks. It also evaluates the rules in the
+    kernel, on each fork, exec and exit before aggregation, and drops there an
+    event that a rule does not pass. There only the exec has
+    <code class="Cm">process.exe</code>. The kprobe backend has no file events,
+    so it accepts <code class="Cm">file.path</code> and
+    <code class="Cm">file.exec_change</code>, but they never match.</p>
+</section>
+<section class="Sh">
+<h1 class="Sh" id="EXAMPLES"><a class="permalink" href="#EXAMPLES">EXAMPLES</a></h1>
+<p class="Pp">Keep only container events, tag new executables outside
+    <span class="Pa">/tmp</span> as <b class="Sy">alert</b>, and every file
+    event as <b class="Sy">log</b>:</p>
+<div class="Bd Pp Bd-indent Li">
+<pre>drop on event.scope { host unknown }
+tag alert {
+	except on file.path /tmp/*
+	on file.exec_change
+}
+tag log {
+	on file.path *
+}
+drop on any</pre>
+</div>
+<p class="Pp">A new executable in <span class="Pa">/tmp</span> gets the tag
+    <b class="Sy">log</b>, a new executable elsewhere gets
+    <b class="Sy">alert</b> and <b class="Sy">log</b>, any other file event gets
+    <b class="Sy">log</b>, and an event without a file is dropped.</p>
+</section>
+<section class="Sh">
+<h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+  ALSO</a></h1>
+<p class="Pp"><a class="Xr" href="quark_process_iter.3.html">quark_process_iter(3)</a>,
+    <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>,
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>,
+    <a class="Xr" href="quark.7.html">quark(7)</a></p>
+</section>
+</div>
+<table class="foot">
+  <tr>
+    <td class="foot-date">December 8, 2026</td>
+    <td class="foot-os">Linux</td>
+  </tr>
+</table>
+</body>
+</html>

@@ -340,12 +340,16 @@ Changes from 0.11 to 0.12
     quotes, as in drop on pod.name tag. A value spelled like a field
     name, including poison, or like any must still be quoted. A word
     with a \-escaped character is a value, so \any is the same as
-    "any". See RULES in quark-mon(8).
+    "any". See quark-ruleset(5).
   o quark_event_dump() prints a TAGS line with the tag names of an event,
     and go/quark has them in Event.Tags. Change in behavior:
     Queue.GetEvent() returns a tagged event that has no process, with a
     zero Process, so Process.Pid is 0. It still skips an untagged event
     without a process.
+  o The rule language moved from RULES in quark-mon(8) to the new
+    quark-ruleset(5), which also describes the evaluation order and how
+    drop and tags work together. quark_queue_open(3) documents the
+    ruleset member of quark_queue_attr{}.
   o The EBPF backend now reports process start times, proc_time_boot
     and bpf.start_time_ns, in CLOCK_BOOTTIME like event times and the
     kprobe backend. They were CLOCK_MONOTONIC, which stops during

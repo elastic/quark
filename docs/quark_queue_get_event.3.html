@@ -49,7 +49,8 @@
   <li>Evaluates the ruleset on the event if a ruleset is active and
       <code class="Dv">QQ_BYPASS</code> is clear. A matching
       <code class="Cm">drop</code> rule stops evaluation and drops the event
-      only if it has no tags.</li>
+      only if it has no tags. The evaluation is described in
+      <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>.</li>
   <li>Garbage collects cached events that are marked for deletion and are old
       enough. When a process exits, its event cache is marked for deletion, but
       a grace time is given before purging it so that the user might still query
@@ -318,6 +319,7 @@
     <a class="Xr" href="quark_queue_get_epollfd.3.html">quark_queue_get_epollfd(3)</a>,
     <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>,
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>,
+    <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>,
     <a class="Xr" href="quark.7.html">quark(7)</a>,
     <a class="Xr" href="quark-btf.8.html">quark-btf(8)</a>,
     <a class="Xr" href="quark-mon.8.html">quark-mon(8)</a>,
