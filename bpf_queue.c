@@ -1634,10 +1634,13 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 			else
 				bpf_program__set_autoload(p->progs.fexit__do_filp_open, 1);
 		} else {
-			if (renamed)
+			if (renamed) {
+				bpf_program__set_autoload(p->progs.kprobe__do_file_open, 1);
 				bpf_program__set_autoload(p->progs.kretprobe__do_file_open, 1);
-			else
+			} else {
+				bpf_program__set_autoload(p->progs.kprobe__do_filp_open, 1);
 				bpf_program__set_autoload(p->progs.kretprobe__do_filp_open, 1);
+			}
 		}
 		p->rodata->file_access_enabled = 1;
 		if (bpf_map__set_max_entries(p->maps.elastic_ebpf_file_access_anchors,
@@ -1767,9 +1770,12 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 			goto fail;
 		}
 	}
-	/* The tcp connect probes only keep state as kprobes */
+	/*
+	 * The tcp connect probes only keep state as kprobes, and so does the
+	 * file access probe, for the open flags.
+	 */
 	if (!(qq->flags & (QQ_FILE | QQ_SHM)) &&
-	    !((qq->flags & QQ_SOCK_CONN) && !use_fentry)) {
+	    !((qq->flags & (QQ_SOCK_CONN | QQ_FILE_ACCESS)) && !use_fentry)) {
 		if (bpf_map__set_autocreate(p->maps.elastic_ebpf_events_state,
 		    0) != 0) {
 			qwarn("bpf_map__set_autocreate state");
