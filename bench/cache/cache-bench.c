@@ -26,7 +26,9 @@
  *	    -o cache-bench-main bench/cache/cache-bench.c \
  *	    ../quark-main/libquark_big.a
  *
- * Run it as root, the output of each run is what to compare.
+ * Run it as root, the output of each run is what to compare. The worst case
+ * runs a copy named sshd from a directory in $TMPDIR, or /tmp, which can't be
+ * noexec.
  */
 
 #include <sys/prctl.h>
@@ -54,6 +56,7 @@
 #define ENV_SELF	"CACHE_BENCH_SELF"
 #define ENV_DIR		"CACHE_BENCH_DIR"
 #define PIDFD		100	/* long-lived processes report their pid here */
+#define LIFEFD		101	/* and read this until the generator is gone */
 #define BIGARG		16384	/* args of the worst case, near ARGV_MAX */
 
 #define SP_SETSID	0x1
@@ -130,9 +133,12 @@ report_pid(void)
 static void
 sleep_forever(void)
 {
+	char	c;
+
 	report_pid();
-	for (;;)
-		pause();
+	if (read(LIFEFD, &c, 1) == -1)
+		err(1, "read");
+	exit(0);
 }
 
 static pid_t
@@ -322,14 +328,21 @@ reap(void)
 		;
 }
 
-/* One unit of a scenario, its long-lived processes go in live */
+/*
+ * One unit of a scenario, its long-lived processes go in live. They report on
+ * a pipe of the unit, so one that doesn't gives EOF, not a hang.
+ */
 static void
-unit(const char *name, const char *self, const char *sshd, int pids, int n,
-    pid_t *live)
+unit(const char *name, const char *self, const char *sshd, int n, pid_t *live)
 {
 	pid_t	pid;
-	int	i;
+	int	p[2], i;
 
+	if (pipe2(p, O_CLOEXEC) == -1)
+		err(1, "pipe2");
+	if (dup2(p[1], PIDFD) == -1)
+		err(1, "dup2");
+	close(p[1]);
 	if (!strcmp(name, "churn"))
 		wait1(spawn(self, "noop", 0));
 	else if (!strcmp(name, "pipeline"))
@@ -347,14 +360,18 @@ unit(const char *name, const char *self, const char *sshd, int pids, int n,
 			err(1, "fork");
 		if (pid == 0) {
 			close(PIDFD);
+			close(LIFEFD);
+			signal(SIGPIPE, SIG_DFL);
 			execvp(command[0], command);
 			err(1, "execvp %s", command[0]);
 		}
 		wait1(pid);
 	}
+	close(PIDFD);
 	for (i = 0; i < n; i++)
-		if (read_pid(pids, &live[i]) == -1)
+		if (read_pid(p[0], &live[i]) == -1)
 			errx(1, "lost a pid");
+	close(p[0]);
 }
 
 static u64	now_ms(void);
@@ -364,7 +381,7 @@ static u64	now_ms(void);
  * long-lived processes are killed to keep their number.
  */
 static void
-mix(const char *self, int percent, int pids, int ctl)
+mix(const char *self, int percent, int ctl)
 {
 	struct pollfd	pfd;
 	pid_t		daemons[MIX_DAEMONS], logins[MIX_LOGINS][2];
@@ -378,21 +395,21 @@ mix(const char *self, int percent, int pids, int ctl)
 	for (round = 0; poll(&pfd, 1, 0) == 0; round++) {
 		start = now_ms();
 		for (i = 0; i < 20 * percent / 100; i++)
-			unit("churn", self, NULL, pids, 0, NULL);
+			unit("churn", self, NULL, 0, NULL);
 		for (i = 0; i < 5 * percent / 100; i++)
-			unit("pipeline", self, NULL, pids, 0, NULL);
+			unit("pipeline", self, NULL, 0, NULL);
 		for (i = 0; i < 2 * percent / 100; i++)
-			unit("files", self, NULL, pids, 0, NULL);
+			unit("files", self, NULL, 0, NULL);
 		nd = round % MIX_DAEMONS;
 		if (daemons[nd] != 0)
 			kill(daemons[nd], SIGKILL);
-		unit("daemon", self, NULL, pids, 1, &daemons[nd]);
+		unit("daemon", self, NULL, 1, &daemons[nd]);
 		nl = round % MIX_LOGINS;
 		if (logins[nl][0] != 0) {
 			kill(logins[nl][0], SIGKILL);
 			kill(logins[nl][1], SIGKILL);
 		}
-		unit("login", self, NULL, pids, 2, logins[nl]);
+		unit("login", self, NULL, 2, logins[nl]);
 		reap();
 		if ((now = now_ms()) < start + 1000)
 			usleep((start + 1000 - now) * 1000);
@@ -414,22 +431,26 @@ mix(const char *self, int percent, int pids, int ctl)
 static void
 generator(const struct scenario *sc, int units, int ctl, int st)
 {
-	const char	*self;
-	char		 tmpdir[] = "/tmp/cache-bench.XXXXXX", sshd[PATH_MAX];
+	const char	*self, *tmp;
+	char		 tmpdir[PATH_MAX], sshd[PATH_MAX + sizeof("/sshd")];
 	pid_t		*live;
-	int		 pids[2], i, nlive;
+	int		 life[2], i, nlive;
 	char		 c;
 
 	if (prctl(PR_SET_CHILD_SUBREAPER, 1) == -1)
 		err(1, "prctl");
 	self = getenv(ENV_SELF);
-	if (pipe2(pids, O_CLOEXEC) == -1)
+	/* Only we hold the write end, it closes however we exit */
+	if (pipe2(life, O_CLOEXEC) == -1)
 		err(1, "pipe2");
-	if (dup2(pids[1], PIDFD) == -1)
+	if (dup2(life[0], LIFEFD) == -1)
 		err(1, "dup2");
-	close(pids[1]);
+	close(life[0]);
 	if ((live = calloc(units * sc->live + 1, sizeof(*live))) == NULL)
 		err(1, "calloc");
+	if ((tmp = getenv("TMPDIR")) == NULL)
+		tmp = "/tmp";
+	snprintf(tmpdir, sizeof(tmpdir), "%s/cache-bench.XXXXXX", tmp);
 	if (mkdtemp(tmpdir) == NULL)
 		err(1, "mkdtemp");
 	if (setenv(ENV_DIR, tmpdir, 1) == -1)
@@ -437,21 +458,21 @@ generator(const struct scenario *sc, int units, int ctl, int st)
 	snprintf(sshd, sizeof(sshd), "%s/sshd", tmpdir);
 	if (!strcmp(sc->name, "worst"))
 		copy_file(self, sshd);
-	if (read(ctl, &c, 1) != 1)
-		exit(1);
-
 	nlive = 0;
+	if (read(ctl, &c, 1) != 1)
+		goto done;
+
 	if (!strcmp(sc->name, "mix"))
-		mix(self, units, pids[0], ctl);
+		mix(self, units, ctl);
 	else {
 		for (i = 0; i < units; i++) {
-			unit(sc->name, self, sshd, pids[0], sc->live,
-			    &live[nlive]);
+			unit(sc->name, self, sshd, sc->live, &live[nlive]);
 			nlive += sc->live;
 		}
 		if (write(st, "r", 1) != 1 || read(ctl, &c, 1) != 1)
-			exit(1);
+			goto done;
 	}
+done:
 	for (i = 0; i < nlive; i++)
 		kill(live[i], SIGKILL);
 	wait_all();
@@ -906,6 +927,8 @@ main(int argc, char *argv[])
 	self[n] = 0;
 	if (setenv(ENV_SELF, self, 1) == -1)
 		err(1, "setenv");
+	/* A dead generator or consumer is an error on write, not a signal */
+	signal(SIGPIPE, SIG_IGN);
 	if (uname(&un) == -1)
 		err(1, "uname");
 	if (qa.flags & QQ_KPROBE)
