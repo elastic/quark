@@ -151,6 +151,21 @@
             indicates capture loss; consult
             <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>.</p>
       </dd>
+      <dt id="QUARK_EV_FILE_ACCESS"><a class="permalink" href="#QUARK_EV_FILE_ACCESS"><code class="Dv">QUARK_EV_FILE_ACCESS</code></a></dt>
+      <dd>The
+          <a class="permalink" href="#file_access"><i class="Em" id="file_access">file_access</i></a>
+          member describes a successful file open. It contains the resolved
+          path, inode, size, mode, file owner IDs, open flags and kernel file
+          mode. The
+          <a class="permalink" href="#sym_target"><i class="Em" id="sym_target">sym_target</i></a>
+          field contains the inline symlink target when available; otherwise it
+          is <code class="Dv">NULL</code>. The <i class="Em">pid</i> field
+          always identifies the opener, including when <i class="Em">process</i>
+          is <code class="Dv">NULL</code> because the process is not in the
+          cache. The payload remains valid until the next event call or queue
+          close. ECS output uses action &#x201C;open&#x201D; and stores the raw
+          flags in &#x201C;file.Ext.open_flags&#x201D; and
+          &#x201C;file.Ext.fmode&#x201D;.</dd>
     </dl>
     <p class="Pp">It's important to note that <i class="Em">events</i> is what
         triggered the event, not what is known about the process.</p>
@@ -223,9 +238,8 @@
           members are valid.
           <a class="permalink" href="#proc_entity_id"><i class="Em" id="proc_entity_id">proc_entity_id</i></a>
           is a NUL terminated string identifying the process within a host boot,
-          derived from
-          <a class="permalink" href="#pid"><i class="Em" id="pid">pid</i></a>
-          and <i class="Em">proc_time_boot</i>; it is the ECS
+          derived from <i class="Em">pid</i> and
+          <i class="Em">proc_time_boot</i>; it is the ECS
           <a class="permalink" href="#process.entity_id"><i class="Em" id="process.entity_id">process.entity_id</i></a>.</dd>
       <dt id="QUARK_F_EXIT"><a class="permalink" href="#QUARK_F_EXIT"><code class="Dv">QUARK_F_EXIT</code></a></dt>
       <dd><a class="permalink" href="#exit_code"><i class="Em" id="exit_code">exit_code</i></a>
@@ -326,7 +340,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 8, 2026</td>
+    <td class="foot-date">December 9, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
