@@ -133,6 +133,10 @@ under
 so with this flag it is not reported for a process in a
 .Xr chroot 2 .
 EBPF backend only.
+.It Dv QQ_FILE_ACCESS
+Enable file access events (EBPF backend only, experimental).
+Nothing is reported until names are registered with
+.Xr quark_queue_file_access_name_add 3 .
 .El
 .It Em max_length
 The maximum size of the internal buffering queue in number of events.
@@ -300,9 +304,13 @@ is called are checked.
 Zero on success, -1 otherwise and
 .Va errno
 is set.
-In the case of an error, the internal state is cleared up and a
+In the case of an error from
+.Fn quark_queue_open ,
+the internal state is cleared up and a
 .Xr quark_queue_close 3
-should NOT be issued.
+should NOT be issued; a failed
+.Fn quark_queue_file_access_name_add
+leaves the queue usable.
 .Sh ENVIRONMENT
 .Bl -tag -width Ds
 .It Ev QUARK_BPF_KPROBE
