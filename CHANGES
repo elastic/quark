@@ -311,8 +311,8 @@ Changes from 0.11 to 0.12
     cgroups. Events with no process, or no or an empty cgroup, are
     unknown too.
     "drop on event.scope { host unknown }" keeps only container events.
-  o BREAKING: A container cgroup needs the .scope suffix and a
-    container ID in lowercase hex, as in docker-<id>.scope, or the
+  o BREAKING, SILENTLY: A container cgroup needs the .scope suffix and
+    a container ID in lowercase hex, as in docker-<id>.scope, or the
     process loses its container link. Host units that share a runtime
     prefix, like crio-conmon-<id>.scope, libpod-conmon-<id>.scope or
     crio-wipe.service, were parsed as containers before, and are not
