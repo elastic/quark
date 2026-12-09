@@ -7667,13 +7667,20 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		char		*rules;
 		const char	*error;
 	} error_cases[] = {
-		{ "drop on pod.name\n", "missing value" },
-		{ "drop on pod.name", "missing value" },
-		{ "drop on pod.name\ndrop on any\n", "missing value" },
-		{ "drop on process.pid 1 process.exe\n", "missing value" },
-		{ "tag log {\n\ton pod.name\n}\n", "missing value" },
+		{ "drop on pod.name\n", "missing value at line 1 column 17" },
+		{ "drop on pod.name", "missing value at line 1 column 17" },
+		{ "drop on pod.name\ndrop on any\n",
+		    "missing value at line 1 column 17" },
+		{ "drop on process.pid 1 process.exe\n",
+		    "missing value at line 1 column 34" },
+		{ "tag log {\n\ton pod.name\n}\n",
+		    "missing value at line 2 column 13" },
 		{ "tag log {\n\texcept on process.uid\n\ton any\n}\n",
-		    "missing value" },
+		    "missing value at line 2 column 23" },
+		/* an error on a '\n' is at the end of its line */
+		{ "drop on pod.name # no value\ndrop on any\n",
+		    "missing value at line 1 column 18" },
+		{ "drop on\npass on any\n", "at line 1 column 8" },
 		{ "drop on pod.name }\n", "missing value" },
 		{ "tag log {\n\ton pod.name }\n", "missing value" },
 		{ "drop on pod.name {}\n", "empty list" },
