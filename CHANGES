@@ -331,12 +331,16 @@ Changes from 0.11 to 0.12
     quark_ruleset_tag_begin() and quark_ruleset_tag_end(), and new rule
     actions QUARK_RA_TAG and QUARK_RA_EXCEPT. quark_queue_open() fails
     with EINVAL on a ruleset with an open block. The nova backend
-    rejects tag blocks with ENOTSUP.
-  o BREAKING: A rule with an unquoted { or } in a value, or an
-    unquoted value tag or except, now fails to load. { and } are the
-    tokens of value lists, and tag and except are reserved words, like
-    pass, drop, poison, on, any and the field names. Quote such values,
-    as in drop on pod.name "tag".
+    rejects tag blocks with ENOTSUP. tag and except are new words of the
+    rule language.
+  o BREAKING: A rule with an unquoted { or } in a value now fails to
+    load, { and } are the tokens of value lists. Quote such a value, as
+    in drop on pod.name "a{b}", or escape the brace with \.
+  o A rule value spelled like pass, drop, on, tag or except needs no
+    quotes, as in drop on pod.name tag. A value spelled like a field
+    name, including poison, or like any must still be quoted. A word
+    with a \-escaped character is a value, so \any is the same as
+    "any". See RULES in quark-mon(8).
   o quark_event_dump() prints a TAGS line with the tag names of an event,
     and go/quark has them in Event.Tags. Change in behavior:
     Queue.GetEvent() returns a tagged event that has no process, with a
