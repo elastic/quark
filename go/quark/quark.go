@@ -64,6 +64,23 @@ ruleset_from_string(struct quark_ruleset *ruleset, const char *s,
 
 	return (r);
 }
+
+// Test fixture, like newTestQueue below; no kernel or process cache is needed.
+static struct quark_bpf *
+test_bpf_event(struct quark_queue *qq, u32 pid)
+{
+	struct raw_event *raw = raw_event_alloc(RAW_BPF);
+
+	if (raw == NULL)
+		return NULL;
+	raw->pid = pid;
+	raw->time = 1;
+	if (raw_event_insert(qq, raw) != 0) {
+		raw_event_free(raw);
+		return NULL;
+	}
+	return &raw->bpf.quark_bpf;
+}
 */
 import "C"
 
@@ -222,6 +239,25 @@ type Mprotect struct {
 	Path string
 }
 
+// BPF describes a program load attempt. Valid is a mask of QUARK_BPF_VALID_*:
+// request metadata and successful object identity are independently valid.
+// The value, including Name, is owned by the caller and survives the next event.
+type BPF struct {
+	StartTimeNS uint64 // Actor process start time in CLOCK_BOOTTIME.
+	TGID        uint32 // Actor process in the host PID namespace.
+	TID         uint32
+	Ret         int64 // File descriptor on success, or negative errno.
+	Cmd         uint32
+	Valid       uint32
+	Kind        uint32
+	ID          uint32
+	Type        uint32
+	AttachType  uint32
+	Flags       uint32
+	InsnCount   uint32
+	Name        string
+}
+
 type ModuleLoad struct {
 	Name       string
 	Version    string
@@ -268,6 +304,7 @@ type Event struct {
 	File       *File
 	Ptrace     *Ptrace
 	Mprotect   *Mprotect
+	BPF        *BPF
 	ModuleLoad *ModuleLoad
 	Shm        *any // ShmGet, MemFd or ShmOpen
 	Tty        *Tty
@@ -304,6 +341,7 @@ const (
 	QQ_MODULE_LOAD   = int(C.QQ_MODULE_LOAD)
 	QQ_MPROTECT      = int(C.QQ_MPROTECT)
 	QQ_MNTNS_PATHS   = int(C.QQ_MNTNS_PATHS)
+	QQ_BPF           = int(C.QQ_BPF)
 
 	// QueueAttr.FileEvents
 	QQ_FE_WRITE      = int(C.QQ_FE_WRITE)
@@ -329,6 +367,14 @@ const (
 	QUARK_EV_SHM                   = uint64(C.QUARK_EV_SHM)
 	QUARK_EV_TTY                   = uint64(C.QUARK_EV_TTY)
 	QUARK_EV_MPROTECT              = uint64(C.QUARK_EV_MPROTECT)
+	QUARK_EV_BPF                   = uint64(C.QUARK_EV_BPF)
+
+	// BPF metadata and named return-probe limit.
+	QUARK_BPF_PROG               = uint32(C.QUARK_BPF_PROG)
+	QUARK_BPF_VALID_ATTR         = uint32(C.QUARK_BPF_VALID_ATTR)
+	QUARK_BPF_VALID_OBJECT       = uint32(C.QUARK_BPF_VALID_OBJECT)
+	QUARK_BPF_NAME_LEN           = int(C.QUARK_BPF_NAME_LEN)
+	QUARK_BPF_RETPROBE_MAXACTIVE = uint32(C.QUARK_BPF_RETPROBE_MAXACTIVE)
 
 	// EntryLeaderType
 	QUARK_ELT_UNKNOWN   = int(C.QUARK_ELT_UNKNOWN)
@@ -553,13 +599,13 @@ func (queue *Queue) Close() {
 }
 
 // GetEvent returns the next event. The boolean is false if no event is
-// available. An event without a process is skipped, unless it has a tag,
-// then its Process is the zero value.
+// available. An event without a process is skipped unless it has a tag or BPF
+// data. In those cases Process is the zero value; BPF carries its own actor ID.
 func (queue *Queue) GetEvent() (Event, bool) {
 	var event Event
 
 	cev := C.quark_queue_get_event(queue.quarkQueue)
-	if cev == nil || (cev.process == nil && cev.tags == 0) {
+	if cev == nil || (cev.process == nil && cev.tags == 0 && cev.events&C.QUARK_EV_BPF == 0) {
 		return event, false
 	}
 
@@ -583,6 +629,10 @@ func (queue *Queue) GetEvent() (Event, bool) {
 	if event.Events&QUARK_EV_MPROTECT != 0 {
 		mprotect := mprotectFromC(&cev.mprotect)
 		event.Mprotect = &mprotect
+	}
+	if event.Events&QUARK_EV_BPF != 0 {
+		bpf := bpfFromC(&cev.bpf)
+		event.BPF = &bpf
 	}
 	if cev.module_load != nil {
 		ml := moduleLoadFromC(cev.module_load)
@@ -1052,6 +1102,28 @@ func mprotectFromC(cMprotect *C.struct_quark_mprotect) Mprotect {
 	return mprotect
 }
 
+func bpfFromC(cBPF *C.struct_quark_bpf) BPF {
+	name := C.GoStringN(&cBPF.name[0], C.QUARK_BPF_NAME_LEN)
+	if end := strings.IndexByte(name, 0); end != -1 {
+		name = name[:end]
+	}
+	return BPF{
+		StartTimeNS: uint64(cBPF.start_time_ns),
+		TGID:        uint32(cBPF.tgid),
+		TID:         uint32(cBPF.tid),
+		Ret:         int64(cBPF.ret),
+		Cmd:         uint32(cBPF.cmd),
+		Valid:       uint32(cBPF.valid),
+		Kind:        uint32(cBPF.kind),
+		ID:          uint32(cBPF.id),
+		Type:        uint32(cBPF._type),
+		AttachType:  uint32(cBPF.attach_type),
+		Flags:       uint32(cBPF.flags),
+		InsnCount:   uint32(cBPF.insn_cnt),
+		Name:        name,
+	}
+}
+
 func moduleLoadFromC(cM *C.struct_quark_module_load) ModuleLoad {
 	var ml ModuleLoad
 
@@ -1250,4 +1322,12 @@ func newTestQueue() *Queue {
 // next GetEvent.
 func expireTestGrace(queue *Queue) {
 	queue.quarkQueue.cache_grace_time = 0
+}
+
+func newTestBPFEvent(queue *Queue, pid uint32) *C.struct_quark_bpf {
+	bpf := C.test_bpf_event(queue.quarkQueue, C.u32(pid))
+	if bpf == nil {
+		panic("cannot allocate test BPF event")
+	}
+	return bpf
 }
