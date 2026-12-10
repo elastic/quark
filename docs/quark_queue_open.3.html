@@ -137,19 +137,23 @@
           events are suppressed. This can affect programs that frequently look
           up or update BPF maps. The operation boundary, copied-attribute and
           referenced-program hooks are required: queue initialization fails if a
-          required symbol, prototype or attachment is unavailable. The initial
-          implementation requires readable kernel symbol names and BTF, and
-          writable, already mounted tracefs with kprobe events and profiles. It
-          uses named return probes with
+          required symbol, prototype or attachment is unavailable. Readable
+          kernel symbol names and BTF are required. The collector tries
+          fentry/fexit first, validating the function's argument layout and
+          attempting kernel load and attachment. Its compatibility fallback
+          requires writable, already mounted tracefs with kprobe events and
+          profiles, using named return probes with
           <code class="Dv">QUARK_BPF_RETPROBE_MAXACTIVE</code> concurrent
-          instances per boundary. The queue retains the tracefs descriptors
+          instances per boundary. The fallback retains the tracefs descriptors
           needed to refresh statistics and remove its probes after the caller
-          drops privileges. Normal close and failed initialization remove the
-          consumer's events; events left by a crash, SIGKILL, or a forked child
-          that still holds inherited perf descriptors remain until a later queue
-          initialization can remove them. The child must close its descriptors
-          or exit before removal can succeed. This does not require enabling BPF
-          LSM. See <code class="Dv">QUARK_EV_BPF</code> in
+          drops privileges. For that fallback, normal close and failed
+          initialization remove the consumer's events; events left by a crash,
+          SIGKILL, or a forked child that still holds inherited perf descriptors
+          remain until a later initialization that uses the fallback can remove
+          them. The child must close its descriptors or exit before removal can
+          succeed. The trampoline adapter needs no named tracefs events or
+          return-instance pool. This does not require enabling BPF LSM. See
+          <code class="Dv">QUARK_EV_BPF</code> in
           <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>.</dd>
     </dl>
   </dd>
@@ -287,6 +291,16 @@
       kprobes if fentry fails. If set, the EBPF backend attaches with kprobes
       and does not try fentry. Use it to test the kprobe fallback on kernels
       where fentry works.</dd>
+  <dt id="QUARK_BPF_ADAPTER"><a class="permalink" href="#QUARK_BPF_ADAPTER"><code class="Ev">QUARK_BPF_ADAPTER</code></a></dt>
+  <dd>Select the BPF telemetry adapter for diagnostics and testing:
+      <code class="Cm">auto</code> (the default),
+      <code class="Cm">trampoline</code>, or <code class="Cm">kprobe</code>. A
+      forced adapter fails initialization when unavailable, without falling back
+      to the other adapter. This setting applies only when
+      <code class="Dv">QQ_BPF</code> is enabled; it does not select adapters for
+      other event classes. If <code class="Ev">QUARK_BPF_KPROBE</code> is also
+      set, selecting <code class="Cm">trampoline</code> fails initialization
+      with <code class="Er">EINVAL</code>.</dd>
 </dl>
 </section>
 <section class="Sh">

@@ -14,5 +14,6 @@ int t_bpf_telemetry_retprobe(const struct test *, struct quark_queue_attr *);
 int t_bpf_queue(const struct test *, struct quark_queue_attr *);
 int t_bpf_trust_change(const struct test *, struct quark_queue_attr *);
 const char *bpf_queue_test_state_present(struct quark_queue *);
+int bpf_queue_test_uses_retprobes(struct quark_queue *);
 
 #endif
