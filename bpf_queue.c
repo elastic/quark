@@ -1863,16 +1863,36 @@ bpf_queue_populate(struct quark_queue *qq)
 }
 
 static int
+bpf_queue_update_retprobe_stats(struct quark_queue *qq)
+{
+	struct bpf_queue *bqq = qq->queue_be;
+	uint64_t missed, total = 0;
+	size_t i;
+
+	qq->stats.bpf_retprobe_stats_valid = 0;
+	for (i = 0; i < bqq->bpf_boundary_count; i++) {
+		if (bpf_telemetry_retprobe_missed(bqq->bpf_return[i], &missed) == -1) {
+			qwarn("BPF telemetry return-probe statistics unavailable");
+			return (-1);
+		}
+		total += missed;
+	}
+	qq->stats.bpf_retprobe_missed = total;
+	qq->stats.bpf_retprobe_stats_valid = bqq->bpf_boundary_count != 0;
+	return (0);
+}
+
+static int
 bpf_queue_update_stats(struct quark_queue *qq)
 {
 	struct bpf_queue	*bqq  = qq->queue_be;
 	struct ebpf_event_stats	*pcpu_ees;
 	u32			 zero = 0;
-	u64			 lost, state_lost, metadata_lost, total_missed;
-	uint64_t		 missed;
-	int			 i, num_cpus;
+	u64			 lost, state_lost, metadata_lost;
+	int			 i, num_cpus, retprobe_result;
 
-	qq->stats.bpf_retprobe_stats_valid = 0;
+	/* Older kernels can deny map lookups after a uid drop; tracefs is separate. */
+	retprobe_result = bpf_queue_update_retprobe_stats(qq);
 	if ((num_cpus = libbpf_num_possible_cpus()) <= 0) {
 		qwarnx("bad libbpf_num_possible_cpus: %d", num_cpus);
 		return (-1);
@@ -1893,7 +1913,7 @@ bpf_queue_update_stats(struct quark_queue *qq)
 		goto fail;
 	}
 
-	state_lost = metadata_lost = lost = total_missed = 0;
+	state_lost = metadata_lost = lost = 0;
 	for (i = 0; i < num_cpus; i++) {
 		lost += pcpu_ees[i].lost;
 		state_lost += pcpu_ees[i].bpf_state_lost;
@@ -1902,18 +1922,9 @@ bpf_queue_update_stats(struct quark_queue *qq)
 	qq->stats.lost = lost;
 	qq->stats.bpf_state_lost = state_lost;
 	qq->stats.bpf_metadata_lost = metadata_lost;
-	for (i = 0; (size_t)i < bqq->bpf_boundary_count; i++) {
-		if (bpf_telemetry_retprobe_missed(bqq->bpf_return[i], &missed) == -1) {
-			qwarn("BPF telemetry return-probe statistics unavailable");
-			goto fail;
-		}
-		total_missed += missed;
-	}
-	qq->stats.bpf_retprobe_missed = total_missed;
-	qq->stats.bpf_retprobe_stats_valid = bqq->bpf_boundary_count != 0;
 	free(pcpu_ees);
 
-	return (0);
+	return (retprobe_result);
 
 fail:
 	free(pcpu_ees);

@@ -290,9 +290,16 @@ test_bpf_stats(void)
 		previous_epoch = stats_epoch++;
 
 		test_stats_refresh(&qq, &stats, failure);
-		assert(!stats.bpf_retprobe_stats_valid);
-		assert(stats.bpf_retprobe_missed == previous_missed);
-		assert(missed_calls == (failure == STATS_SECOND_PROBE ? 2 : 0));
+		assert(missed_calls == 2);
+		if (failure == STATS_SECOND_PROBE) {
+			assert(!stats.bpf_retprobe_stats_valid);
+			assert(stats.bpf_retprobe_missed == previous_missed);
+		} else {
+			/* Map/CPU failures do not invalidate a fresh tracefs read. */
+			assert(stats.bpf_retprobe_stats_valid);
+			assert(stats.bpf_retprobe_missed ==
+			    (21ULL << 32) + 68 + 2 * stats_epoch);
+		}
 		test_stats_totals(&stats,
 		    failure == STATS_SECOND_PROBE ? stats_epoch : previous_epoch);
 

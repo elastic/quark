@@ -65,6 +65,7 @@ static unsigned int swept_count;
 static const char *listing = "";
 static const char *busy_event;
 static int swept_perf = -1;
+static bool deny_open;
 
 static void
 sweep_last_create(void)
@@ -99,7 +100,7 @@ text_fd(const char *value)
 
 	assert(fp != NULL && fputs(value, fp) >= 0 && fflush(fp) == 0);
 	rewind(fp);
-	assert((fd = dup(fileno(fp))) != -1 && fclose(fp) == 0);
+	assert((fd = fcntl(fileno(fp), F_DUPFD_CLOEXEC, 0)) != -1 && fclose(fp) == 0);
 	return (last_auxiliary = fd);
 }
 
@@ -107,7 +108,7 @@ static int
 test_open(const char *path, int flags, ...)
 {
 	assert(strstr(path, "/sys/kernel/") == path && (flags & O_DIRECTORY));
-	if (failure == OPEN_FAIL)
+	if (failure == OPEN_FAIL || deny_open)
 		return (errno = EACCES, -1);
 	return (last_directory = open("/dev/null", O_RDONLY | O_CLOEXEC));
 }
@@ -120,6 +121,8 @@ test_openat(int directory, const char *path, int flags, ...)
 	unsigned int i;
 
 	assert(directory >= 0);
+	if (deny_open)
+		return (errno = EACCES, -1);
 	if (strncmp(path, "events/", 7) == 0) {
 		id_reads++;
 		if ((failure == RECHECK_FAIL || failure == PERF_RECHECK_FAIL) &&
@@ -153,7 +156,7 @@ test_write(int fd, const void *buffer, size_t length)
 {
 	const char *command = buffer;
 
-	assert(fd == last_command && length < sizeof(commands[0]));
+	assert(fcntl(fd, F_GETFD) != -1 && length < sizeof(commands[0]));
 	assert(command_count < nitems(commands));
 	memcpy(commands[command_count], buffer, length);
 	commands[command_count++][length] = '\0';
@@ -232,6 +235,20 @@ test_log(int priority, int do_errno, const char *function, int line,
 	warning_count++;
 }
 
+/* Change the backing profile without replacing its open file description. */
+static void
+profile_update(const struct bpf_telemetry_retprobe *probe, uint64_t misses)
+{
+	char text[160];
+	int length;
+
+	length = snprintf(text, sizeof(text), "%s 5 %llu\n", probe->event,
+	    (unsigned long long)misses);
+	assert(length > 0 && (size_t)length < sizeof(text));
+	assert(ftruncate(probe->profile_fd, 0) == 0);
+	assert(pwrite(probe->profile_fd, text, (size_t)length, 0) == length);
+}
+
 static void
 test_resources(void)
 {
@@ -300,6 +317,7 @@ test_attachments(void)
 	first_perf = last_perf;
 	assert(bpf_telemetry_retprobe_attach(&second, program, "__sys_bpf", 4096) == 0);
 	special_event = second->event;
+	profile_update(second, 11);
 	assert(bpf_telemetry_retprobe_missed(first, &missed) == 0 && missed == 7);
 	assert(bpf_telemetry_retprobe_missed(second, &missed) == 0 && missed == 11);
 	assert(fcntl(last_auxiliary, F_GETFD) == -1 && errno == EBADF);
@@ -426,6 +444,39 @@ test_recheck_failures(void)
 	failure = OK;
 }
 
+static void
+test_retained_access(void)
+{
+	struct bpf_telemetry_retprobe *probe = NULL;
+	struct bpf_program *program = (struct bpf_program *)&fake_program;
+	uint64_t missed;
+	unsigned int before, warnings = warning_count;
+	int command, profile;
+
+	command_count = 0;
+	assert(bpf_telemetry_retprobe_attach(&probe, program, "__sys_bpf",
+	    QUARK_BPF_RETPROBE_MAXACTIVE) == 0);
+	command = probe->command_fd;
+	profile = probe->profile_fd;
+	assert(fcntl(command, F_GETFD) & FD_CLOEXEC);
+	assert(fcntl(profile, F_GETFD) & FD_CLOEXEC);
+	/* Simulate a credential drop: any attempt to reopen tracefs now fails. */
+	deny_open = true;
+	assert(bpf_telemetry_retprobe_missed(probe, &missed) == 0 && missed == 7);
+	profile_update(probe, 19);
+	assert(bpf_telemetry_retprobe_missed(probe, &missed) == 0 && missed == 19);
+	profile_update(probe, 23);
+	assert(bpf_telemetry_retprobe_missed(probe, &missed) == 0 && missed == 23);
+	before = command_count;
+	errno = EDOM;
+	bpf_telemetry_retprobe_detach(probe);
+	assert(errno == EDOM && warning_count == warnings);
+	assert(command_count == before + 1 && commands[before][0] == '-');
+	assert(fcntl(command, F_GETFD) == -1 && errno == EBADF);
+	assert(fcntl(profile, F_GETFD) == -1 && errno == EBADF);
+	deny_open = false;
+}
+
 int
 t_bpf_telemetry_retprobe(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -445,10 +496,12 @@ t_bpf_telemetry_retprobe(const struct test *t, struct quark_queue_attr *qa)
 	listing = "";
 	busy_event = NULL;
 	swept_perf = -1;
+	deny_open = false;
 	test_resources();
 	test_attachments();
 	test_cleanup();
 	test_recheck_failures();
+	test_retained_access();
 	for (i = 0; i < link_count; i++)
 		assert(!links[i].alive);
 	return (0);

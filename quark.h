@@ -454,6 +454,8 @@ struct raw_mprotect {
 #define QUARK_BPF_NAME_LEN      16
 #define QUARK_BPF_VALID_ATTR    (1U << 0)
 #define QUARK_BPF_VALID_OBJECT  (1U << 1)
+/* Concurrent instances per named return probe (kernel KRETPROBE_MAXACTIVE_MAX). */
+#define QUARK_BPF_RETPROBE_MAXACTIVE 4096U
 struct quark_bpf {
 	u64	 start_time_ns; /* actor process start, CLOCK_BOOTTIME */
 	u32	 tgid;          /* actor process, in the host pid namespace */
