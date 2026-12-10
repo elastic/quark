@@ -40,6 +40,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <ifaddrs.h>
 #include <limits.h>
 #include <poll.h>
@@ -9516,7 +9517,7 @@ t_bpf_load_fixture(const struct test *t, struct quark_queue_attr *qa)
 
 /* A closed queue must leave none of its named return probes in tracefs. */
 static void
-bpf_load_assert_no_retprobes(void)
+bpf_load_assert_no_retprobes(pid_t pid)
 {
 	const char *paths[] = {
 		"/sys/kernel/tracing/kprobe_events",
@@ -9526,7 +9527,7 @@ bpf_load_assert_no_retprobes(void)
 	size_t capacity = 0, i;
 	FILE *fp;
 
-	snprintf(group, sizeof(group), ":quark_bpf_%ld_", (long)getpid());
+	snprintf(group, sizeof(group), ":quark_bpf_%ld_", (long)pid);
 	for (i = 0; i < nitems(paths); i++) {
 		if ((fp = fopen(paths[i], "r")) == NULL)
 			continue;
@@ -9543,6 +9544,44 @@ bpf_load_assert_no_retprobes(void)
 	if (i == nitems(paths))
 		err(1, "open kprobe_events to check return-probe cleanup");
 	free(line);
+}
+
+/* The queue owns the tracefs access it needs after an irreversible uid drop. */
+static int
+t_bpf_priv_drop(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue qq;
+	struct quark_queue_stats stats;
+	pid_t child;
+	int status, i, valid = 1;
+
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		/* Keep exercising named probes when the trampoline adapter lands. */
+		if (setenv("QUARK_BPF_ADAPTER", "kprobe", 1) == -1)
+			err(1, "setenv");
+		qa->flags |= QQ_BPF;
+		if (quark_queue_open(&qq, qa) != 0)
+			err(1, "quark_queue_open");
+		quark_queue_get_stats(&qq, &stats);
+		assert(stats.bpf_retprobe_stats_valid);
+		if (setgroups(0, NULL) == -1 || setresgid(65534, 65534, 65534) == -1 ||
+		    setresuid(65534, 65534, 65534) == -1)
+			err(1, "drop privileges");
+		for (i = 0; i < 2; i++) {
+			quark_queue_get_stats(&qq, &stats);
+			valid &= stats.bpf_retprobe_stats_valid != 0;
+		}
+		quark_queue_close(&qq);
+		_exit(valid ? 0 : 1);
+	}
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	/* Check as root after the child closes its inherited tracefs descriptors. */
+	bpf_load_assert_no_retprobes(child);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	return (0);
 }
 
 /* LOAD metadata/results, copied attrs, failures, and trust selection. */
@@ -9665,7 +9704,7 @@ t_bpf_load(const struct test *t, struct quark_queue_attr *qa)
 	assert(stats.bpf_retprobe_stats_valid);
 	assert(stats.bpf_retprobe_missed == 0);
 	quark_queue_close(&qq);
-	bpf_load_assert_no_retprobes();
+	bpf_load_assert_no_retprobes(getpid());
 	return (0);
 }
 
@@ -10302,6 +10341,8 @@ struct test all_tests[] = {
 	T_EBPF(t_trusted_map_rdonly),
 	T_EBPF(t_map_freeze),
 	T_EBPF(t_bpf_load),
+	T_EBPF(t_bpf_priv_drop),
+	T_EBPF(t_bpf_trust_change),
 	T_EBPF(t_bpf_load_fixture),
 	T_NOVA(t_nova),		/* XXX temporary XXX */
 	/* Last: after a suspend BOOTTIME stays ahead of MONOTONIC */
