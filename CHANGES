@@ -456,6 +456,7 @@ Changes from 0.11 to 0.12
     suppression apply at operation entry. Further lifecycle commands and
     helper metadata will be added in subsequent changes.
     QQ_BPF retains the tracefs access needed for statistics and cleanup
-    after dropping privileges.
+    after dropping privileges. Its Go binding exposes the BPF event,
+    including events whose actor is absent from the process cache.
     QUARK_BTF_PATH selects the BTF used for quark's own relocations and
     BPF operation-boundary selection as well as libbpf's relocations.
