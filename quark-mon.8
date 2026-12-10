@@ -6,7 +6,7 @@
 .Nd monitor and print quark events
 .Sh SYNOPSIS
 .Nm quark-mon
-.Op Fl BbDEeFGgHhkLMNnRSsTtuv
+.Op Fl aBbDEeFGgHhkLMNnRSsTtuv
 .Op Fl C Ar filename
 .Op Fl f Ar classes
 .Op Fl K Ar kubeconfig
@@ -32,6 +32,12 @@ runs until a SIGINT is received.
 .Pp
 The options are as follows:
 .Bl -tag -width Dtb
+.It Fl a
+Enable
+.Xr bpf 2
+program load attempts and results (EBPF only).
+Combining this option with a non-EBPF backend fails with
+.Er EINVAL .
 .It Fl B
 Test bypass mode, where EBPF events are passed up directly without any
 processing.

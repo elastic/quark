@@ -446,3 +446,16 @@ Changes from 0.11 to 0.12
   o The open probe takes a file as a memfd only when it is anonymous, not
     for any name that starts with memfd:, so the open for write of a
     regular file named memfd:something is reported.
+  o Added BPF_PROG_LOAD events (QUARK_EV_BPF, QQ_BPF, -a on quark-mon),
+    EBPF only. Events report the actual operation result, kernel-copied
+    request metadata and successful program identity captured while the
+    program is referenced, before installing the fd. Native, compat and
+    in-kernel operations use a common boundary where available, with
+    separate state for nested calls and explicit capture-loss counters.
+    Required hook failures fail initialization. Consumer and trusted-pid
+    suppression apply at operation entry. Further lifecycle commands and
+    helper metadata will be added in subsequent changes.
+    QQ_BPF retains the tracefs access needed for statistics and cleanup
+    after dropping privileges.
+    QUARK_BTF_PATH selects the BTF used for quark's own relocations and
+    BPF operation-boundary selection as well as libbpf's relocations.
