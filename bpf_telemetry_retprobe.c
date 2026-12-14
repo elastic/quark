@@ -20,6 +20,9 @@
  * use, which reclaims those orphaned by an abnormal exit.
  * kprobe_events is always opened O_APPEND and never O_TRUNC, as truncation
  * removes every kprobe event on the system.
+ * Open it only for individual commands: retaining a writable descriptor would
+ * keep authority over all probe definitions after the caller drops privileges.
+ * If removal is then denied, a later privileged creation sweeps the event.
  */
 
 #include <sys/syscall.h>
@@ -46,7 +49,6 @@
 struct bpf_telemetry_retprobe {
 	struct bpf_link *link;
 	int tracefs_fd;
-	int command_fd;
 	int profile_fd;
 	bool created;
 	char group[64];
@@ -55,21 +57,28 @@ struct bpf_telemetry_retprobe {
 
 /* A command must be submitted in one write; never truncate kprobe_events. */
 static int
-tracefs_command(int fd, const char *command)
+tracefs_command(int tracefs_fd, const char *command)
 {
 	ssize_t n;
 	size_t len = strlen(command);
+	int fd, saved_errno;
 
+	fd = openat(tracefs_fd, "kprobe_events", O_WRONLY | O_APPEND | O_CLOEXEC);
+	if (fd == -1)
+		return (-1);
 	do {
 		n = write(fd, command, len);
 	} while (n == -1 && errno == EINTR);
 	if (n >= 0 && (size_t)n != len)
 		errno = EIO;
+	saved_errno = errno;
+	close(fd);
+	errno = saved_errno;
 	return (n >= 0 && (size_t)n == len ? 0 : -1);
 }
 
 static int
-tracefs_open(int *command_fd)
+tracefs_open(void)
 {
 	static const char *paths[] = {
 		"/sys/kernel/tracing", "/sys/kernel/debug/tracing"
@@ -93,7 +102,7 @@ tracefs_open(int *command_fd)
 		}
 		fd = openat(dirfd, "kprobe_events", O_WRONLY | O_APPEND | O_CLOEXEC);
 		if (fd >= 0) {
-			*command_fd = fd;
+			close(fd);
 			return (dirfd);
 		}
 		if (errno != ENOENT)
@@ -110,7 +119,7 @@ tracefs_open(int *command_fd)
  * attach recreates a probe removed before perf holds it.
  */
 static void
-tracefs_sweep(int tracefs_fd, int command_fd)
+tracefs_sweep(int tracefs_fd)
 {
 	char (*names)[128] = NULL, (*grown)[128], *line = NULL, *colon;
 	char group[64], event[64], command[160];
@@ -141,7 +150,7 @@ tracefs_sweep(int tracefs_fd, int command_fd)
 	fclose(fp);
 	for (i = 0; i < count; i++) {
 		snprintf(command, sizeof(command), "-:%s\n", names[i]);
-		(void)tracefs_command(command_fd, command);
+		(void)tracefs_command(tracefs_fd, command);
 	}
 	free(names);
 }
@@ -190,16 +199,14 @@ bpf_telemetry_retprobe_detach(struct bpf_telemetry_retprobe *probe)
 	if (probe->created) {
 		snprintf(command, sizeof(command), "-:%s/%s\n", probe->group,
 		    probe->event);
-		/* ENOENT: a sweep removed the event before it was in use. */
-		if (tracefs_command(probe->command_fd, command) == -1 &&
-		    errno != ENOENT)
+		/* A sweep may have removed it; denied removal waits for a later sweep. */
+		if (tracefs_command(probe->tracefs_fd, command) == -1 &&
+		    errno != ENOENT && errno != EACCES && errno != EPERM)
 			qwarn("remove BPF telemetry return probe %s/%s", probe->group,
 			    probe->event);
 	}
 	if (probe->tracefs_fd != -1)
 		close(probe->tracefs_fd);
-	if (probe->command_fd != -1)
-		close(probe->command_fd);
 	if (probe->profile_fd != -1)
 		close(probe->profile_fd);
 	free(probe);
@@ -263,7 +270,6 @@ bpf_telemetry_retprobe_create(struct bpf_telemetry_retprobe **result,
 	if ((probe = calloc(1, sizeof(*probe))) == NULL)
 		return (-1);
 	probe->tracefs_fd = -1;
-	probe->command_fd = -1;
 	probe->profile_fd = -1;
 	nonce = retprobe_nonce();
 	snprintf(probe->group, sizeof(probe->group),
@@ -271,12 +277,12 @@ bpf_telemetry_retprobe_create(struct bpf_telemetry_retprobe **result,
 	    (unsigned long long)nonce);
 	snprintf(probe->event, sizeof(probe->event), "ret_%ld_%016llx",
 	    (long)getpid(), (unsigned long long)nonce);
-	if ((probe->tracefs_fd = tracefs_open(&probe->command_fd)) == -1)
+	if ((probe->tracefs_fd = tracefs_open()) == -1)
 		goto fail;
-	tracefs_sweep(probe->tracefs_fd, probe->command_fd);
+	tracefs_sweep(probe->tracefs_fd);
 	snprintf(command, sizeof(command), "r%u:%s/%s %s\n", maxactive,
 	    probe->group, probe->event, function);
-	if (tracefs_command(probe->command_fd, command) == -1)
+	if (tracefs_command(probe->tracefs_fd, command) == -1)
 		goto fail;
 	probe->created = true;
 	/* Tracefs checks permissions at open; retain access across a uid drop. */

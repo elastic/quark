@@ -65,7 +65,7 @@ static unsigned int swept_count;
 static const char *listing = "";
 static const char *busy_event;
 static int swept_perf = -1;
-static bool deny_open;
+static int deny_open;
 
 static void
 sweep_last_create(void)
@@ -109,7 +109,7 @@ test_open(const char *path, int flags, ...)
 {
 	assert(strstr(path, "/sys/kernel/") == path && (flags & O_DIRECTORY));
 	if (failure == OPEN_FAIL || deny_open)
-		return (errno = EACCES, -1);
+		return (errno = deny_open ? deny_open : EACCES, -1);
 	return (last_directory = open("/dev/null", O_RDONLY | O_CLOEXEC));
 }
 
@@ -119,10 +119,11 @@ test_openat(int directory, const char *path, int flags, ...)
 	char profile[8192] = "unrelated 9 999\n", group[64], event[64];
 	size_t used = strlen(profile);
 	unsigned int i;
+	int fd;
 
 	assert(directory >= 0);
 	if (deny_open)
-		return (errno = EACCES, -1);
+		return (errno = deny_open, -1);
 	if (strncmp(path, "events/", 7) == 0) {
 		id_reads++;
 		if ((failure == RECHECK_FAIL || failure == PERF_RECHECK_FAIL) &&
@@ -133,6 +134,7 @@ test_openat(int directory, const char *path, int flags, ...)
 		return (failure == ID_FAIL ? (errno = EACCES, -1) : text_fd("123\n"));
 	}
 	if (strcmp(path, "kprobe_profile") == 0) {
+		assert((flags & O_ACCMODE) == O_RDONLY && (flags & O_CLOEXEC));
 		if (failure == PROFILE_FAIL)
 			return (errno = EACCES, -1);
 		for (i = 0; i < command_count && failure != PROFILE_MISSING; i++) {
@@ -148,7 +150,11 @@ test_openat(int directory, const char *path, int flags, ...)
 	if ((flags & O_ACCMODE) == O_RDONLY)
 		return (text_fd(listing));
 	assert((flags & O_APPEND) && !(flags & O_TRUNC));
-	return (last_command = open("/dev/null", O_WRONLY | O_CLOEXEC));
+	/* Keep the command fd distinct from later profile and perf opens. */
+	assert((fd = open("/dev/null", O_WRONLY | O_CLOEXEC)) != -1);
+	assert((last_command = fcntl(fd, F_DUPFD_CLOEXEC, 256)) != -1);
+	close(fd);
+	return (last_command);
 }
 
 static ssize_t
@@ -445,36 +451,39 @@ test_recheck_failures(void)
 }
 
 static void
-test_retained_access(void)
+test_retained_profile(void)
 {
 	struct bpf_telemetry_retprobe *probe = NULL;
 	struct bpf_program *program = (struct bpf_program *)&fake_program;
+	const int errors[] = { EACCES, EPERM };
 	uint64_t missed;
-	unsigned int before, warnings = warning_count;
+	unsigned int i, before, warnings = warning_count;
 	int command, profile;
 
-	command_count = 0;
-	assert(bpf_telemetry_retprobe_attach(&probe, program, "__sys_bpf",
-	    QUARK_BPF_RETPROBE_MAXACTIVE) == 0);
-	command = probe->command_fd;
-	profile = probe->profile_fd;
-	assert(fcntl(command, F_GETFD) & FD_CLOEXEC);
-	assert(fcntl(profile, F_GETFD) & FD_CLOEXEC);
-	/* Simulate a credential drop: any attempt to reopen tracefs now fails. */
-	deny_open = true;
-	assert(bpf_telemetry_retprobe_missed(probe, &missed) == 0 && missed == 7);
-	profile_update(probe, 19);
-	assert(bpf_telemetry_retprobe_missed(probe, &missed) == 0 && missed == 19);
-	profile_update(probe, 23);
-	assert(bpf_telemetry_retprobe_missed(probe, &missed) == 0 && missed == 23);
-	before = command_count;
-	errno = EDOM;
-	bpf_telemetry_retprobe_detach(probe);
-	assert(errno == EDOM && warning_count == warnings);
-	assert(command_count == before + 1 && commands[before][0] == '-');
-	assert(fcntl(command, F_GETFD) == -1 && errno == EBADF);
-	assert(fcntl(profile, F_GETFD) == -1 && errno == EBADF);
-	deny_open = false;
+	for (i = 0; i < nitems(errors); i++) {
+		command_count = 0;
+		assert(bpf_telemetry_retprobe_attach(&probe, program, "__sys_bpf",
+		    QUARK_BPF_RETPROBE_MAXACTIVE) == 0);
+		command = last_command;
+		profile = probe->profile_fd;
+		assert(fcntl(command, F_GETFD) == -1 && errno == EBADF);
+		assert(fcntl(profile, F_GETFD) & FD_CLOEXEC);
+		/* The caller loses permission to reopen tracefs after attachment. */
+		deny_open = errors[i];
+		assert(bpf_telemetry_retprobe_missed(probe, &missed) == 0 && missed == 7);
+		profile_update(probe, 19);
+		assert(bpf_telemetry_retprobe_missed(probe, &missed) == 0 && missed == 19);
+		profile_update(probe, 23);
+		assert(bpf_telemetry_retprobe_missed(probe, &missed) == 0 && missed == 23);
+		before = command_count;
+		errno = EDOM;
+		bpf_telemetry_retprobe_detach(probe);
+		assert(errno == EDOM && warning_count == warnings);
+		assert(command_count == before);
+		assert(fcntl(command, F_GETFD) == -1 && errno == EBADF);
+		assert(fcntl(profile, F_GETFD) == -1 && errno == EBADF);
+		deny_open = 0;
+	}
 }
 
 int
@@ -496,12 +505,12 @@ t_bpf_telemetry_retprobe(const struct test *t, struct quark_queue_attr *qa)
 	listing = "";
 	busy_event = NULL;
 	swept_perf = -1;
-	deny_open = false;
+	deny_open = 0;
 	test_resources();
 	test_attachments();
 	test_cleanup();
 	test_recheck_failures();
-	test_retained_access();
+	test_retained_profile();
 	for (i = 0; i < link_count; i++)
 		assert(!links[i].alive);
 	return (0);
