@@ -236,9 +236,8 @@
           and does not repeat across hosts or boots, except for virtual machines
           restored from the same memory snapshot, which share the boot id. Two
           processes that get the same <i class="Em">pid</i> within one clock
-          tick get the same id. Start times are the ones of the time namespace
-          quark runs in, an id is not comparable with one made in another time
-          namespace.</dd>
+          tick get the same id. If the boot id can't be read a warning is
+          printed, the id is then only unique within one host and boot.</dd>
       <dt id="QUARK_F_EXIT"><a class="permalink" href="#QUARK_F_EXIT"><code class="Dv">QUARK_F_EXIT</code></a></dt>
       <dd><a class="permalink" href="#exit_code"><i class="Em" id="exit_code">exit_code</i></a>
           and <i class="Em">exit_time_event</i> are valid.
@@ -367,7 +366,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 8, 2026</td>
+    <td class="foot-date">December 14, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

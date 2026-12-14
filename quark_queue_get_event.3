@@ -251,6 +251,8 @@ from the same memory snapshot, which share the boot id.
 Two processes that get the same
 .Em pid
 within one clock tick get the same id.
+If the boot id can't be read a warning is printed, the id is then only unique
+within one host and boot.
 .It Dv QUARK_F_EXIT
 .Em exit_code
 and

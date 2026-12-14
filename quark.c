@@ -870,10 +870,10 @@ process_by_pid_cmp(struct quark_process *a, struct quark_process *b)
 
 /*
  * entity_id is a short id for a process. It is the same whether we learned
- * about the process from an event or from /proc, and is globally unique, as
+ * about the process from an event or from /proc, and is globally unique, if
  * the system boot id can be parsed. It is a hash of the pid and start time,
  * keyed with the boot id, see entity_key_init(). /proc only has the start time
- * in clock ticks (usually  1/100 of a second), while events have nanoseconds,
+ * in clock ticks (usually 1/100 of a second), while events have nanoseconds,
  * so we round down to ticks the same way the kernel does for /proc.
  */
 static void

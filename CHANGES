@@ -403,14 +403,6 @@ Changes from 0.11 to 0.12
   o The Go bindings (go/quark) learned Proc.EntityID, mirroring
     quark_process.proc_entity_id, which is now documented in
     quark_queue_get_event(3). It is the ECS process.entity_id.
-  o quark_process.proc_entity_id is computed differently. A process now
-    gets the same id whether quark learned about it from an event or
-    from /proc, and ids no longer repeat across hosts or boots, see
-    quark_queue_get_event(3). It is still 16 characters, but every id
-    changes: a process running across the upgrade gets a new id, so its
-    events from before and after the upgrade don't share a
-    process.entity_id. If the boot id can't be read, a warning is
-    printed and ids are only unique within one host and boot.
   o quark_queue_attr{} got a file_events member, a mask of QQ_FE_*
     that selects which modify events QQ_FILE collects: QQ_FE_WRITE,
     QQ_FE_TRUNCATE, QQ_FE_CHMOD and QQ_FE_CHOWN. Zero, what
@@ -489,3 +481,15 @@ Changes from 0.11 to 0.12
     parent either. If the main thread exits first and another thread
     lives on for more than cache_grace_time, the process stays in the
     cache until its pid is reused.
+  o BREAKING: With the KPROBE backend on Linux before 3.17, proc_time_boot
+    of processes seen by events is now in nanoseconds, it was in
+    seconds. It also comes from the thread group leader, not from the
+    task that caused the event.
+  o BREAKING: quark_process.proc_entity_id is computed differently. A
+    process now gets the same id whether quark learned about it from an
+    event or from /proc, and ids no longer repeat across hosts or boots,
+    see quark_queue_get_event(3). It is still 16 characters, but every
+    id changes: a process running across the upgrade gets a new id, so
+    its events from before and after the upgrade don't share a
+    process.entity_id. If the boot id can't be read, a warning is
+    printed and ids are only unique within one host and boot.
