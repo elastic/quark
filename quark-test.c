@@ -11803,9 +11803,8 @@ t_bpf_load_fixture(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
-/* A closed queue must leave none of its named return probes in tracefs. */
-static void
-bpf_load_assert_no_retprobes(pid_t pid)
+static unsigned int
+bpf_load_retprobe_count(pid_t pid)
 {
 	const char *paths[] = {
 		"/sys/kernel/tracing/kprobe_events",
@@ -11813,6 +11812,7 @@ bpf_load_assert_no_retprobes(pid_t pid)
 	};
 	char group[64], *line = NULL;
 	size_t capacity = 0, i;
+	unsigned int count = 0;
 	FILE *fp;
 
 	snprintf(group, sizeof(group), ":quark_bpf_%ld_", (long)pid);
@@ -11821,8 +11821,7 @@ bpf_load_assert_no_retprobes(pid_t pid)
 			continue;
 		while (getline(&line, &capacity, fp) != -1) {
 			if (strstr(line, group) != NULL)
-				errx(1, "return probe left after close: %s",
-				    line);
+				count++;
 		}
 		if (ferror(fp))
 			err(1, "read %s", paths[i]);
@@ -11832,15 +11831,49 @@ bpf_load_assert_no_retprobes(pid_t pid)
 	if (i == nitems(paths))
 		err(1, "open kprobe_events to check return-probe cleanup");
 	free(line);
+	return (count);
 }
 
-/* The queue owns the tracefs access it needs after an irreversible uid drop. */
+/* Privileged close must leave none of the queue's named return probes. */
+static void
+bpf_load_assert_no_retprobes(pid_t pid)
+{
+	if (bpf_load_retprobe_count(pid) != 0)
+		errx(1, "return probes left after close for pid %ld", (long)pid);
+}
+
+static void
+bpf_load_assert_no_command_fds(void)
+{
+	DIR *dir;
+	struct dirent *entry;
+	char path[PATH_MAX], *name;
+	int flags;
+
+	if ((dir = opendir("/proc/self/fd")) == NULL)
+		err(1, "opendir /proc/self/fd");
+	while ((entry = readdir(dir)) != NULL) {
+		if (!isnumber(entry->d_name))
+			continue;
+		if (qreadlinkat(dirfd(dir), entry->d_name, path, sizeof(path)) == -1)
+			err(1, "readlink /proc/self/fd/%s", entry->d_name);
+		name = strrchr(path, '/');
+		if (name == NULL || strcmp(name, "/kprobe_events") != 0)
+			continue;
+		if ((flags = fcntl(atoi(entry->d_name), F_GETFL)) == -1)
+			err(1, "fcntl kprobe_events");
+		assert((flags & O_ACCMODE) == O_RDONLY);
+	}
+	closedir(dir);
+}
+
+/* Statistics survive a uid drop; a later privileged open reclaims probes. */
 static int
 t_bpf_priv_drop(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue qq;
 	struct quark_queue_stats stats;
-	pid_t child;
+	pid_t child, dropped;
 	int status, i, valid = 1;
 
 	if ((child = fork()) == -1)
@@ -11852,6 +11885,7 @@ t_bpf_priv_drop(const struct test *t, struct quark_queue_attr *qa)
 		qa->flags |= QQ_BPF;
 		if (quark_queue_open(&qq, qa) != 0)
 			err(1, "quark_queue_open");
+		bpf_load_assert_no_command_fds();
 		quark_queue_get_stats(&qq, &stats);
 		assert(stats.bpf_retprobe_stats_valid);
 		if (setgroups(0, NULL) == -1 || setresgid(65534, 65534, 65534) == -1 ||
@@ -11866,8 +11900,25 @@ t_bpf_priv_drop(const struct test *t, struct quark_queue_attr *qa)
 	}
 	if (waitpid(child, &status, 0) == -1)
 		err(1, "waitpid");
-	/* Check as root after the child closes its inherited tracefs descriptors. */
-	bpf_load_assert_no_retprobes(child);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	dropped = child;
+	assert(bpf_load_retprobe_count(dropped) > 0);
+	/* A separate privileged consumer must reclaim the inactive definitions. */
+	if ((child = fork()) == -1)
+		err(1, "fork sweep");
+	if (child == 0) {
+		if (setenv("QUARK_BPF_ADAPTER", "kprobe", 1) == -1)
+			err(1, "setenv");
+		qa->flags |= QQ_BPF;
+		if (quark_queue_open(&qq, qa) != 0)
+			err(1, "quark_queue_open sweep");
+		bpf_load_assert_no_retprobes(dropped);
+		quark_queue_close(&qq);
+		bpf_load_assert_no_retprobes(getpid());
+		_exit(0);
+	}
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid sweep");
 	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 	return (0);
 }
