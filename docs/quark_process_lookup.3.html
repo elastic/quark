@@ -44,6 +44,20 @@
     time, meaning you can still lookup them for a little while before they're
     garbage collected. At the time of this writing, this is hardcoded to 4
     seconds.</p>
+<p class="Pp" id="parent">With <code class="Dv">QQ_RELATIONS</code>, a process
+    that exited is kept for longer while it is the parent or a leader of another
+    process, but after the grace time
+    <code class="Nm">quark_process_lookup</code> no longer returns it: it is
+    only reachable through the
+    <a class="permalink" href="#parent"><i class="Em">parent</i></a>,
+    <a class="permalink" href="#group_leader"><i class="Em" id="group_leader">group_leader</i></a>,
+    <a class="permalink" href="#session_leader"><i class="Em" id="session_leader">session_leader</i></a>
+    and
+    <a class="permalink" href="#entry_leader"><i class="Em" id="entry_leader">entry_leader</i></a>
+    members of that process, see
+    <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>.
+    If a new process reused the pid,
+    <code class="Nm">quark_process_lookup</code> returns the new process.</p>
 <section class="Sh">
 <h1 class="Sh" id="RETURN_VALUES"><a class="permalink" href="#RETURN_VALUES">RETURN
   VALUES</a></h1>
@@ -72,7 +86,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">November 2, 2026</td>
+    <td class="foot-date">December 8, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

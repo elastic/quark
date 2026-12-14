@@ -61,12 +61,16 @@ fetch_kernel()
 	local url="$1" dir="$2" pkgurl pkg vmlinuz
 
 	log "Fetching package list from $url"
-	pkgurl=$(lynx -dump -listonly "$url" | grep "/linux-[0-9].*\.pkg\.tar" | grep -v "\.sig") || {
+	# Give up on a stalled mirror: no connection in 30s, no listing in 60s.
+	pkg=$(curl -fsSL --connect-timeout 30 --max-time 60 "$url/" |
+	    grep -o 'href="linux-[0-9][^"]*\.pkg\.tar[^"]*"' |
+	    grep -v '\.sig"' | tail -1) || {
 		log_error "Can't fetch package list from $url"
 		return 1
 	}
-	pkgurl=${pkgurl##* }
-	pkg=$(basename "$pkgurl")
+	pkg=${pkg#href=\"}
+	pkg=${pkg%\"}
+	pkgurl="$url/$pkg"
 
 	log "PKGURL: $pkgurl"
 	log "Downloading kernel package: $pkg"

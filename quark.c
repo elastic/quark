@@ -68,6 +68,7 @@ static int	quark_passwd_cmp(struct quark_passwd *, struct quark_passwd *);
 static int	quark_group_cmp(struct quark_group *, struct quark_group *);
 
 static void	process_cache_delete(struct quark_queue *, struct quark_process *);
+static int	process_collect(struct quark_queue *, struct quark_process *);
 static void	socket_cache_delete(struct quark_queue *, struct quark_socket *);
 static int	pod_delete(struct quark_queue *, struct quark_pod *);
 static void	container_delete(struct quark_queue *, struct quark_container *);
@@ -477,6 +478,7 @@ event_storage_clear(struct quark_queue *qq)
 {
 	qq->event_storage.events = 0;
 	qq->event_storage.time = 0;
+	qq->event_storage.tags = 0;
 	qq->event_storage.process = NULL;
 	qq->event_storage.socket = NULL;
 	free(qq->event_storage.packet);
@@ -514,6 +516,13 @@ event_storage_clear(struct quark_queue *qq)
 	qq->event_storage.id_change = 0;
 }
 
+/* Exited processes have their own queue, see gc_collect() */
+static struct gc_queue *
+gc_queue(struct quark_queue *qq, enum gc_type type)
+{
+	return (type == GC_PROCESS ? &qq->process_gc : &qq->event_gc);
+}
+
 static void
 gc_mark(struct quark_queue *qq, struct gc_link *gc, enum gc_type type)
 {
@@ -523,14 +532,14 @@ gc_mark(struct quark_queue *qq, struct gc_link *gc, enum gc_type type)
 
 	gc->gc_time = now64();
 	gc->gc_type = type;
-	TAILQ_INSERT_TAIL(&qq->event_gc, gc, gc_entry);
+	TAILQ_INSERT_TAIL(gc_queue(qq, type), gc, gc_entry);
 }
 
 static void
 gc_unlink(struct quark_queue *qq, struct gc_link *gc)
 {
 	if (gc->gc_time) {
-		TAILQ_REMOVE(&qq->event_gc, gc, gc_entry);
+		TAILQ_REMOVE(gc_queue(qq, gc->gc_type), gc, gc_entry);
 		gc->gc_time = 0;
 	}
 }
@@ -538,19 +547,34 @@ gc_unlink(struct quark_queue *qq, struct gc_link *gc)
 static int
 gc_collect(struct quark_queue *qq)
 {
-	struct gc_link	*gc;
-	u64		 now;
-	int		 n;
+	struct gc_link		*gc;
+	struct quark_process	*qp;
+	struct raw_event	*min;
+	u64			 now;
+	int			 n;
 
 	now = now64();
+	min = RB_MIN(raw_event_by_time, &qq->raw_event_by_time);
 	n = 0;
+	/*
+	 * With QQ_RELATIONS, an exited process isn't freed while events from
+	 * before its exit are still queued: one of them, as the fork of a
+	 * child, might still have to find it by pid. The queue is in exit
+	 * order, so the processes that exited after it wait too. Sockets, pods
+	 * and containers are in another queue and don't wait.
+	 */
+	while ((gc = TAILQ_FIRST(&qq->process_gc)) != NULL) {
+		qp = (struct quark_process *)gc;
+		if (AGE(gc->gc_time, now) < qq->cache_grace_time ||
+		    (min != NULL && min->time <= qp->gc_until))
+			break;
+		/* A retained process is counted later, when it's freed */
+		n += process_collect(qq, qp);
+	}
 	while ((gc = TAILQ_FIRST(&qq->event_gc)) != NULL) {
 		if (AGE(gc->gc_time, now) < qq->cache_grace_time)
 			break;
 		switch (gc->gc_type) {
-		case GC_PROCESS:
-			process_cache_delete(qq, (struct quark_process *)gc);
-			break;
 		case GC_SOCKET:
 			socket_cache_delete(qq, (struct quark_socket *)gc);
 			break;
@@ -653,16 +677,187 @@ process_unlink_container(struct quark_process *qp)
 	qp->container = NULL;
 }
 
+/*
+ * Queue an exited process to be freed after its grace time. With QQ_RELATIONS
+ * it also waits for the events queued before its exit, see gc_collect().
+ */
+static void
+process_gc_mark(struct quark_queue *qq, struct quark_process *qp)
+{
+	qp->gc_until = (qq->flags & QQ_RELATIONS) ? qp->exit_time_event : 0;
+	gc_mark(qq, &qp->gc, GC_PROCESS);
+}
+
+/*
+ * Drop a pointer to qp. The last one frees qp at once if it's retained, even if
+ * queued events might still need it. One case: a setsid aggregated into an
+ * earlier event of its process drops the old session leader before the fork of
+ * a child from before the setsid is processed, the child then has it unknown.
+ */
+static void
+process_unref(struct quark_queue *qq, struct quark_process *qp)
+{
+	if (--qp->refcnt != 0 || !qp->retained)
+		return;
+	qq->stats.garbage_collections++;
+	process_cache_delete(qq, qp);
+}
+
+/*
+ * Point the relation rel of qp to target and keep the reference counts. A
+ * process can be its own leader, a pointer to itself isn't counted, as it would
+ * keep the process from ever being freed.
+ */
+static void
+process_relate(struct quark_queue *qq, struct quark_process *qp,
+    struct quark_process **rel, struct quark_process *target)
+{
+	struct quark_process	*old;
+
+	if ((old = *rel) == target)
+		return;
+	if (target != NULL && target != qp)
+		target->refcnt++;
+	*rel = target;
+	if (old != NULL && old != qp)
+		process_unref(qq, old);
+}
+
+static void
+process_unrelate(struct quark_queue *qq, struct quark_process *qp)
+{
+	process_relate(qq, qp, &qp->parent, NULL);
+	process_relate(qq, qp, &qp->group_leader, NULL);
+	process_relate(qq, qp, &qp->session_leader, NULL);
+	process_relate(qq, qp, &qp->entry_leader, NULL);
+}
+
+/*
+ * Find the leader of a group or session id for qp. A new process, or one still
+ * in the same group or session, takes the leader of its parent if the parent
+ * has the same id, as a leader that exited might no longer be found by pid. A
+ * process that moved to another group looks the leader up by pid: the group of
+ * the parent with that id might be gone and the id reused.
+ */
+static struct quark_process *
+process_leader(struct quark_queue *qq, struct quark_process *qp, u32 id,
+    u32 cur_id, u32 parent_id, struct quark_process *parent_leader)
+{
+	if (id == qp->pid)
+		return (qp);
+	if (id == parent_id && parent_leader != NULL &&
+	    (cur_id == 0 || cur_id == id))
+		return (parent_leader);
+
+	return (process_cache_get(qq, id, 0));
+}
+
+/*
+ * Set the parent, group and session ids of qp. With QQ_RELATIONS, also point to
+ * the processes they name, again only when an id changed or the process wasn't
+ * found before.
+ */
+static void
+process_set_ids(struct quark_queue *qq, struct quark_process *qp,
+    u32 ppid, u32 pgid, u32 sid)
+{
+	struct quark_process	*parent;
+
+	if ((qq->flags & QQ_RELATIONS) == 0) {
+		qp->proc_ppid = ppid;
+		qp->proc_pgid = pgid;
+		qp->proc_sid = sid;
+		return;
+	}
+	if (qp->parent == NULL || qp->proc_ppid != ppid) {
+		parent = process_cache_get(qq, ppid, 0);
+		/*
+		 * A parent not found before, looked up again by the same ppid,
+		 * might have exited and its pid been reused since. A parent
+		 * always started before its child, so a process that started
+		 * after the child isn't the parent. Allow 10 ms for start times
+		 * read from /proc, which are rounded down to a clock tick of at
+		 * most that. A new ppid isn't checked, the kernel reports the
+		 * parent as of this event, and on older kernels, as 3.10, the
+		 * kprobe start times are in seconds and don't compare with the
+		 * ones from /proc.
+		 */
+		if (parent != NULL && ppid == qp->proc_ppid &&
+		    qp->proc_time_boot != 0 &&
+		    parent->proc_time_boot > qp->proc_time_boot + MS_TO_NS(10))
+			parent = NULL;
+		process_relate(qq, qp, &qp->parent, parent);
+	}
+	parent = qp->parent;
+	if (qp->group_leader == NULL || qp->proc_pgid != pgid)
+		process_relate(qq, qp, &qp->group_leader,
+		    process_leader(qq, qp, pgid, qp->proc_pgid,
+		    parent != NULL ? parent->proc_pgid : 0,
+		    parent != NULL ? parent->group_leader : NULL));
+	if (qp->session_leader == NULL || qp->proc_sid != sid)
+		process_relate(qq, qp, &qp->session_leader,
+		    process_leader(qq, qp, sid, qp->proc_sid,
+		    parent != NULL ? parent->proc_sid : 0,
+		    parent != NULL ? parent->session_leader : NULL));
+	qp->proc_ppid = ppid;
+	qp->proc_pgid = pgid;
+	qp->proc_sid = sid;
+}
+
 static void
 process_cache_delete(struct quark_queue *qq, struct quark_process *qp)
 {
 	struct gc_link	*gc;
 
 	gc = &qp->gc;
-	RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
+	/* Not in the tree if another process took its pid, or if retained */
+	if (RB_FIND(process_by_pid, &qq->process_by_pid, qp) == qp)
+		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
 	process_unlink_container(qp);
 	gc_unlink(qq, gc);
+	process_unrelate(qq, qp);
+	if (qp->retained)
+		qq->stats.retained_processes--;
 	process_free(qp);
+}
+
+/*
+ * Keep an exited process past its grace time, as other processes still point to
+ * it, until the last pointer goes. It leaves the pid tree, so lookups and
+ * events by pid no longer find it. Its env is freed, nothing reads the env of a
+ * related process.
+ */
+static void
+process_retain(struct quark_queue *qq, struct quark_process *qp)
+{
+	if (RB_FIND(process_by_pid, &qq->process_by_pid, qp) == qp)
+		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
+	gc_unlink(qq, &qp->gc);
+	qp->retained = 1;
+	qq->stats.retained_processes++;
+	free(qp->env);
+	qp->env = NULL;
+	qp->env_len = 0;
+}
+
+/*
+ * Free an exited process at the end of its grace time. If other processes still
+ * point to it, retain it instead, until the last pointer goes. A retained
+ * process drops its own pointers, nothing reads them, so it never keeps other
+ * processes in memory. Queue close calls it for every process. Returns 1 if
+ * freed.
+ */
+static int
+process_collect(struct quark_queue *qq, struct quark_process *qp)
+{
+	if (qp->refcnt == 0) {
+		process_cache_delete(qq, qp);
+		return (1);
+	}
+	process_retain(qq, qp);
+	process_unrelate(qq, qp);
+
+	return (0);
 }
 
 static int
@@ -1793,6 +1988,70 @@ kube_read_events(struct quark_queue *qq)
 }
 
 /*
+ * Container scopes of the systemd cgroup driver, <prefix><id>.scope, where
+ * <id> is the container ID in lowercase hex:
+ * docker-<id>.scope                 -> docker://<id>
+ * crio-<id>.scope|libpod-<id>.scope -> cri-o://<id>
+ * cri-containerd-<id>.scope         -> containerd://<id>
+ * containerd-<id>.scope             -> containerd://<id>
+ * The hex ID keeps out host units that share a prefix, like the conmon
+ * monitor in crio-conmon-<id>.scope or libpod-conmon-<id>.scope, and
+ * services like crio-wipe.service.
+ */
+struct container_scope {
+	const char	*prefix;
+	size_t		 prefix_len;
+	const char	*runtime;
+};
+
+static const struct container_scope container_scopes[] = {
+	{ "docker-",		7,	"docker" },
+	{ "crio-",		5,	"cri-o" },
+	{ "libpod-",		7,	"cri-o" },
+	{ "cri-containerd-",	15,	"containerd" },
+	{ "containerd-",	11,	"containerd" },
+};
+
+#define CONTAINER_SCOPE_SUFFIX		".scope"
+#define CONTAINER_SCOPE_SUFFIX_LEN	(sizeof(CONTAINER_SCOPE_SUFFIX) - 1)
+
+/*
+ * The container scope that a cgroup component of len bytes names, or NULL.
+ * The ID is name + prefix_len, len - prefix_len - CONTAINER_SCOPE_SUFFIX_LEN
+ * bytes long.
+ */
+static const struct container_scope *
+container_scope_lookup(const char *name, size_t len)
+{
+	const struct container_scope	*cs;
+	const char			*id;
+	size_t				 i, j, id_len;
+
+	if (len <= CONTAINER_SCOPE_SUFFIX_LEN ||
+	    strncmp(name + len - CONTAINER_SCOPE_SUFFIX_LEN,
+	    CONTAINER_SCOPE_SUFFIX, CONTAINER_SCOPE_SUFFIX_LEN))
+		return (NULL);
+
+	for (i = 0; i < nitems(container_scopes); i++) {
+		cs = &container_scopes[i];
+		if (len <= cs->prefix_len + CONTAINER_SCOPE_SUFFIX_LEN ||
+		    strncmp(name, cs->prefix, cs->prefix_len))
+			continue;
+		id = name + cs->prefix_len;
+		id_len = len - cs->prefix_len - CONTAINER_SCOPE_SUFFIX_LEN;
+		for (j = 0; j < id_len; j++) {
+			if (!((id[j] >= '0' && id[j] <= '9') ||
+			    (id[j] >= 'a' && id[j] <= 'f')))
+				break;
+		}
+		if (j == id_len)
+			return (cs);
+	}
+
+	return (NULL);
+}
+
+/*
  * Build the kubernetes container_id from a cgroup
  * cgroup is what we get from the kernel, like docker-<id>.scope.
  * container_id is how kubernetes sees it, like docker://<id>.
@@ -1802,59 +2061,75 @@ kube_read_events(struct quark_queue *qq)
 int
 parse_container_cgroup(const char *cgroup, char *container_id, size_t container_id_len)
 {
-	char		*dot;
-	const char	*name, *id;
-	const char	*lookup_prefix;
-	int		 r, id_skip;
+	const char			*name;
+	const struct container_scope	*cs;
+	size_t				 len, id_len;
+	int				 r;
 
 	if ((name = safe_basename(cgroup)) == NULL)
 		return (-1);
 
-	/*
-	 * Atm we only accept the systemd format, foo-<id>.scope
-	 * docker-<id>.scope                 -> docker://<id>
-	 * crio-<id>.scope|libpod-<id>.scope -> cri-o://<id>
-	 * cri-containerd-<id>.scope         -> containerd://<id>
-	 * containerd-<id>.scope             -> containerd://<id>
-	 */
-	id_skip = 0;
-
-	lookup_prefix = NULL;
-	if (!strncmp(name, "docker-", 7)) {
-		id_skip = 7;
-		lookup_prefix = "docker";
-	} else if (!strncmp(name, "crio-", 5)) {
-		id_skip = 5;
-		lookup_prefix = "cri-o";
-	} else if (!strncmp(name, "libpod-", 7)) {
-		id_skip = 7;
-		lookup_prefix = "cri-o";
-	} else if (!strncmp(name, "cri-containerd-", 15)) {
-		id_skip = 15;
-		lookup_prefix = "containerd";
-	} else if (!strncmp(name, "containerd-", 11)) {
-		id_skip = 11;
-		lookup_prefix = "containerd";
-	} else
+	/* Atm we only accept the systemd format, see container_scopes */
+	len = strlen(name);
+	if ((cs = container_scope_lookup(name, len)) == NULL)
 		return (-1);
+	id_len = len - cs->prefix_len - CONTAINER_SCOPE_SUFFIX_LEN;
 
-	/*
-	 * id starts after the foo- prefix, we still need to chomp the trailing
-	 * .scope
-	 */
-	id = name + id_skip;
-
-	/* copy the whole thing with the lookup_prefix, and then chomp .scope */
-	r = snprintf(container_id, container_id_len,
-	    "%s://%s", lookup_prefix, id);
+	r = snprintf(container_id, container_id_len, "%s://%.*s",
+	    cs->runtime, (int)id_len, name + cs->prefix_len);
 	if (r < 0 || r >= (int)container_id_len)
 		return (-1);
-	dot = strrchr(container_id, '.');
-	if (dot == NULL)
-		return (-1);
-	*dot = 0;
 
 	return (0);
+}
+
+/*
+ * Return 1 when the cgroup is positively a host cgroup, 0 otherwise. A
+ * host cgroup is an absolute path under a root of the systemd host
+ * layout, /init.scope, /system.slice or /user.slice, with no ..
+ * component and no component that names a container at any depth. So
+ * these are not host:
+ *   /                                     the root, or our own cgroup
+ *                                         in a private cgroup namespace
+ *   /../system.slice/foo.service          relative to a cgroup namespace
+ *   /system.slice/docker-<id>.scope/init  nested in a container
+ *   /kubepods/burstable/pod<uid>/<id>     cgroupfs driver
+ *   /machine.slice/...                    VMs and systemd-nspawn
+ * Keep this function non static so we can test it.
+ */
+int
+cgroup_is_host(const char *cgroup)
+{
+	static const char	*roots[] = {
+		"init.scope", "system.slice", "user.slice"
+	};
+	const char		*p;
+	size_t			 i, len, n;
+
+	if (cgroup == NULL || *cgroup != '/')
+		return (0);
+	for (p = cgroup, n = 0; *p != 0; p += len) {
+		if (*p == '/') {
+			len = 1;
+			continue;
+		}
+		len = strcspn(p, "/");
+		if (n++ == 0) {
+			for (i = 0; i < nitems(roots); i++) {
+				if (len == strlen(roots[i]) &&
+				    !strncmp(p, roots[i], len))
+					break;
+			}
+			if (i == nitems(roots))
+				return (0);
+		}
+		if (len == 2 && !strncmp(p, "..", 2))
+			return (0);
+		if (container_scope_lookup(p, len) != NULL)
+			return (0);
+	}
+
+	return (n > 0);
 }
 
 /*
@@ -1890,8 +2165,8 @@ process_container_id(struct quark_process *qp)
 }
 
 /*
- * Drop the container link and the cached container ID, they no longer
- * match qp->cgroup. link_container_data() relinks lazily.
+ * Reset the data derived from qp->cgroup. link_container_data() relinks
+ * the container lazily.
  */
 static void
 process_forget_container(struct quark_process *qp)
@@ -1900,6 +2175,7 @@ process_forget_container(struct quark_process *qp)
 	free(qp->container_id);
 	qp->container_id = NULL;
 	qp->container_id_parsed = 0;
+	qp->host_scope = QUARK_RULE_SCOPE_INVALID;
 }
 
 /*
@@ -1925,19 +2201,6 @@ process_set_cgroup(struct quark_process *qp, char **cgroup)
 	qp->cgroup = *cgroup;
 	*cgroup = NULL;
 
-	process_forget_container(qp);
-}
-
-/*
- * Forget the cgroup of a previous owner of a reused PID. A fork may not
- * carry a cgroup of its own, the kprobe backend never does, so the new
- * process would otherwise keep the old one and its container link.
- */
-static void
-process_clear_cgroup(struct quark_process *qp)
-{
-	free(qp->cgroup);
-	qp->cgroup = NULL;
 	process_forget_container(qp);
 }
 
@@ -2094,16 +2357,17 @@ events_type_str(u64 events, char *buf, size_t len)
 	return (0);
 }
 
+/*
+ * Returns -1 if the entry leader is unknown, 1 if it's inherited from the
+ * parent, 0 otherwise.
+ */
 static int
-entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
+entry_leader_eval(struct quark_queue *qq, struct quark_process *qp)
 {
 	struct quark_process	*parent;
 	char			*basename, *p_basename;
 	int			 tty;
 	int			 is_ses_leader;
-
-	if ((qq->flags & QQ_ENTRY_LEADER) == 0)
-		return (0);
 
 	/*
 	 * Init
@@ -2160,7 +2424,10 @@ entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
 	/*
 	 * Fetch the parent
 	 */
-	parent = process_cache_get(qq, qp->proc_ppid, 0);
+	if (qq->flags & QQ_RELATIONS)
+		parent = qp->parent;
+	else
+		parent = process_cache_get(qq, qp->proc_ppid, 0);
 	if (parent == NULL || parent->proc_entry_leader_type == QUARK_ELT_UNKNOWN)
 		return (-1);
 
@@ -2171,7 +2438,7 @@ entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
 	qp->proc_entry_leader_type = parent->proc_entry_leader_type;
 	qp->proc_entry_leader = parent->proc_entry_leader;
 	if (!is_ses_leader)
-		return (0);
+		return (1);
 
 #define STARTS_WITH(_x, _y) (!strncmp(_x, _y, strlen(_y)))
 	/*
@@ -2183,7 +2450,7 @@ entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
 	    STARTS_WITH(basename, "check-status") ||
 	    STARTS_WITH(basename, "pause") ||
 	    STARTS_WITH(basename, "conmon"))
-		return (0);
+		return (1);
 
 	p_basename = NULL;
 	if (parent->exe != NULL)
@@ -2232,6 +2499,39 @@ entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
 	if (qp->proc_entry_leader_type == QUARK_ELT_UNKNOWN)
 		qwarnx("%d (%s) is UNKNOWN (tty=%d)",
 		    qp->pid, qp->exe ? qp->exe : "null", tty);
+
+	return (1);
+}
+
+/*
+ * Find the entry leader of qp, and with QQ_RELATIONS point to it. An inherited
+ * one is taken from the pointer of the parent, not by pid, as the leader might
+ * have exited and its pid been reused, even by qp itself. A retained parent has
+ * dropped its pointers, then qp keeps the one it has if it's for the same pid.
+ */
+static int
+entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
+{
+	struct quark_process	*leader;
+	int			 r;
+
+	if ((qq->flags & QQ_ENTRY_LEADER) == 0)
+		return (0);
+
+	if ((r = entry_leader_eval(qq, qp)) == -1)
+		return (-1);
+	if ((qq->flags & QQ_RELATIONS) == 0)
+		return (0);
+	if (r == 1) {
+		leader = qp->parent->entry_leader;
+		if (leader == NULL && qp->entry_leader != NULL &&
+		    qp->entry_leader->pid == qp->proc_entry_leader)
+			leader = qp->entry_leader;
+	} else if (qp->proc_entry_leader == qp->pid)
+		leader = qp;
+	else
+		leader = process_cache_get(qq, qp->proc_entry_leader, 0);
+	process_relate(qq, qp, &qp->entry_leader, leader);
 
 	return (0);
 }
@@ -2363,7 +2663,7 @@ file_op_mask_str(u32 op_mask, char *buf, size_t len)
 	*buf = 0;
 	first = 1;
 	while ((op = ffs(op_mask)) != 0) {
-		op = (1 << (op - 1));
+		op = (1U << (op - 1));
 		switch (op) {
 		case QUARK_FILE_OP_CREATE:
 			s = "CREATE";
@@ -2386,6 +2686,44 @@ file_op_mask_str(u32 op_mask, char *buf, size_t len)
 		first = 0;
 		(void)strlcat(buf, s, len);
 		op_mask &= ~op;
+	}
+}
+
+static void
+file_change_mask_str(u32 change_mask, char *buf, size_t len)
+{
+	int		 ch, first;
+	const char	*s;
+
+	*buf = 0;
+	first = 1;
+	while ((ch = ffs(change_mask)) != 0) {
+		ch = (1U << (ch - 1));
+		switch (ch) {
+		case QUARK_FILE_CH_CONTENT:
+			s = "CONTENT";
+			break;
+		case QUARK_FILE_CH_PERMS:
+			s = "PERMS";
+			break;
+		case QUARK_FILE_CH_OWNER:
+			s = "OWNER";
+			break;
+		case QUARK_FILE_CH_XATTRS:
+			s = "XATTRS";
+			break;
+		case QUARK_FILE_CH_OPEN_WRITE:
+			s = "OPEN_WRITE";
+			break;
+		default:
+			s = "INVALID";
+			break;
+		}
+		if (!first)
+			(void)strlcat(buf, "|", len);
+		first = 0;
+		(void)strlcat(buf, s, len);
+		change_mask &= ~ch;
 	}
 }
 
@@ -2500,6 +2838,22 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 		P(" (%s)", buf);
 	P("\n");
 
+	if (qev->tags != 0) {
+		const char	*sep, *name;
+		u64		 tag;
+
+		fl = "TAGS";
+		PF(fl, "tags=[ ");
+		for (tag = 1, sep = ""; tag != 0; tag <<= 1) {
+			if (!(qev->tags & tag))
+				continue;
+			name = quark_tag_name(tag);
+			P("%s%s", sep, name != NULL ? name : "?");
+			sep = ", ";
+		}
+		P(" ]\n");
+	}
+
 	if (qev->events & (QUARK_EV_SOCK_CONN_ESTABLISHED|QUARK_EV_SOCK_CONN_CLOSED)) {
 		char local[INET6_ADDRSTRLEN], remote[INET6_ADDRSTRLEN];
 		fl = "SOCK";
@@ -2541,6 +2895,11 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 
 		file_op_mask_str(file->op_mask, buf, sizeof(buf));
 		PF(fl, "op=%s\n", buf);
+		if (file->change_mask != 0) {
+			file_change_mask_str(file->change_mask, buf,
+			    sizeof(buf));
+			PF(fl, "change=%s\n", buf);
+		}
 		if (file->path != NULL)
 			PF(fl, "path=%s\n", file->path);
 		if (file->old_path != NULL)
@@ -3082,6 +3441,7 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 	char			*exe;
 	char			*args;
 	size_t			 args_len;
+	int			 reparent;
 
 	qp	 = (struct quark_process *)dst->process;
 	raw_task = NULL;
@@ -3095,18 +3455,11 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		dst->events |= QUARK_EV_FORK;
 		raw_task = &src->task;
 		/*
-		 * A fork for a PID we saw exit is a reused PID. Only check the
-		 * exit flag, kprobe thread events also come in as forks of a
-		 * live process, and must keep its cgroup.
-		 * Not exact with QQ_THREAD_EVENTS on kprobe: the exit of any
-		 * thread sets QUARK_F_EXIT on the live process, so the next
-		 * thread fork clears its cgroup, and kprobe never sends one
-		 * again. The entry is gc marked by that exit and loses its
-		 * cgroup when collected anyway.
+		 * kprobe also reports a new thread as a fork, with opid equal
+		 * to pid. That's the same process, it has nothing to inherit.
 		 */
-		if (qp->flags & QUARK_F_EXIT)
-			process_clear_cgroup(qp);
-		process_cache_inherit(qq, qp, raw_task->ppid);
+		if (src->opid != src->pid)
+			process_cache_inherit(qq, qp, raw_task->ppid);
 		break;
 	case RAW_EXEC:
 		dst->events |= QUARK_EV_EXEC;
@@ -3138,6 +3491,12 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		args_len = src->exec_connector.args_len;
 		src->exec_connector.args = NULL;
 		src->exec_connector.args_len = 0;
+		/*
+		 * kprobe sends the ids of an exec in this event, its RAW_EXEC
+		 * has no task.
+		 */
+		process_set_ids(qq, qp, src->exec_connector.task.ppid,
+		    src->exec_connector.task.pgid, src->exec_connector.task.sid);
 		break;
 	case RAW_ID_CHANGE:
 		dst->events |= QUARK_EV_ID_CHANGE;
@@ -3154,6 +3513,19 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 	};
 
 	if (raw_task != NULL) {
+		/*
+		 * With QQ_RELATIONS the parent is only set when the process is
+		 * first seen, forks or execs. When a parent exits the kernel
+		 * moves its children to a reaper, but a child keeps pointing to
+		 * its original parent until it execs. kprobe also reports a new
+		 * thread as a fork, with opid equal to pid, that one doesn't
+		 * change the parent. The group and session follow every event:
+		 * setpgid has no event, and kprobe has none for setsid either.
+		 */
+		reparent = (qq->flags & QQ_RELATIONS) == 0 ||
+		    (qp->flags & QUARK_F_PROC) == 0 ||
+		    (src->type == RAW_WAKE_UP_NEW_TASK &&
+		    src->opid != src->pid) || src->type == RAW_EXEC;
 		qp->flags |= QUARK_F_PROC;
 
 		qp->proc_cap_inheritable = raw_task->cap_inheritable;
@@ -3171,21 +3543,22 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		if (qp->proc_time_boot == 0)
 			qp->proc_time_boot = raw_task->start_boottime +
 			    qq->timens_boottime;
-		qp->proc_ppid = raw_task->ppid;
 		qp->proc_uid = raw_task->uid;
 		qp->proc_gid = raw_task->gid;
 		qp->proc_suid = raw_task->suid;
 		qp->proc_sgid = raw_task->sgid;
 		qp->proc_euid = raw_task->euid;
 		qp->proc_egid = raw_task->egid;
-		qp->proc_pgid = raw_task->pgid;
-		qp->proc_sid = raw_task->sid;
 		qp->proc_tty_major = raw_task->tty_major;
 		qp->proc_tty_minor = raw_task->tty_minor;
 		qp->proc_uts_inonum = raw_task->uts_inonum;
 		qp->proc_ipc_inonum = raw_task->ipc_inonum;
 		qp->proc_mnt_inonum = raw_task->mnt_inonum;
 		qp->proc_net_inonum = raw_task->net_inonum;
+		/* Also retries relations that weren't found before */
+		process_set_ids(qq, qp,
+		    reparent ? raw_task->ppid : qp->proc_ppid,
+		    raw_task->pgid, raw_task->sid);
 
 		process_set_cgroup(qp, &raw_task->cgroup);
 		if (raw_task->env != NULL) {
@@ -3234,13 +3607,14 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 			qwarnx("unknown entry_leader for pid %d", qp->pid);
 	}
 	/*
-	 * On the very unlikely case that pids get re-used, we might
-	 * see an old qp for a new process, which could prompt us in
-	 * trying to remove it twice. In other words, gc_time guards
-	 * presence in the TAILQ.
+	 * Only the exit of the main thread, tid equal to pid, ends a process:
+	 * kprobe with QQ_THREAD_EVENTS also reports the exits of other threads,
+	 * EBPF leaves tid at 0. Queuing it twice is harmless, gc_mark() checks
+	 * gc_time.
 	 */
-	if (src->type == RAW_EXIT_THREAD)
-		gc_mark(qq, &qp->gc, GC_PROCESS);
+	if (src->type == RAW_EXIT_THREAD &&
+	    (src->tid == 0 || src->tid == src->pid))
+		process_gc_mark(qq, qp);
 }
 
 static struct quark_event *
@@ -3248,12 +3622,33 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 {
 	struct quark_event	*dst;
 	struct raw_event	*agg;
+	struct quark_process	*qp;
 
 	dst = &qq->event_storage;
 
-	/* XXX pass if this is a fork down, so we can evict the old one XXX */
-	if ((dst->process = process_cache_get(qq, src->pid, 1)) == NULL)
+	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
+	/*
+	 * A fork for a pid whose process exited means a new process took the
+	 * pid. The old one leaves the pid tree but is queued to be freed, as
+	 * others might still point to it, and the fork gets a new process.
+	 * kprobe also reports a new thread as a fork, with opid equal to pid,
+	 * of a process that might have QUARK_F_EXIT from the exit of another
+	 * thread, that's not a new process.
+	 */
+	if (src->type == RAW_WAKE_UP_NEW_TASK &&
+	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid) {
+		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
+		process_unlink_container(qp);
+		/*
+		 * The exit we saw might have been of another thread, which
+		 * doesn't queue the process, queue it now or it's never freed.
+		 */
+		gc_mark(qq, &qp->gc, GC_PROCESS);
+		if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
+			return (NULL);
+	}
+	dst->process = qp;
 
 	raw_event_process1(qq, src, dst);
 
@@ -4831,6 +5226,7 @@ quark_queue_init_trees(struct quark_queue *qq)
 	RB_INIT(&qq->container_by_id);
 	RB_INIT(&qq->pod_by_uid);
 	TAILQ_INIT(&qq->event_gc);
+	TAILQ_INIT(&qq->process_gc);
 }
 
 static int
@@ -4867,6 +5263,28 @@ quark_queue_init_bare(struct quark_queue *qq)
 	qq->queue_ops = &queue_ops_none;
 }
 
+/*
+ * Whether a rule of ruleset matches on the field code, QUARK_RF_*.
+ */
+static int
+ruleset_has_field(const struct quark_ruleset *ruleset, u64 code)
+{
+	const struct quark_rule	*rule;
+	size_t			 i, j;
+
+	if (ruleset == NULL)
+		return (0);
+	for (i = 0; i < ruleset->n_rules; i++) {
+		rule = ruleset->rules + i;
+		for (j = 0; j < rule->n_conds; j++) {
+			if (rule->conds[j].code == code)
+				return (1);
+		}
+	}
+
+	return (0);
+}
+
 int
 quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 {
@@ -4874,7 +5292,7 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	struct quark_process	*qp;
 	struct timespec		 unused;
 	char			*ver;
-	int			 backends;
+	int			 backends, saved_errno;
 
 	if ((ver = getenv("QUARK_VERBOSE")) != NULL) {
 		const char *errstr;
@@ -4904,7 +5322,7 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	if (qa->flags & QQ_BYPASS) {
 		if ((qa->flags &
 		    (QQ_KPROBE|QQ_NOVA|QQ_ENTRY_LEADER|
-		    QQ_MIN_AGG|QQ_THREAD_EVENTS)) ||
+		    QQ_MIN_AGG|QQ_THREAD_EVENTS|QQ_RELATIONS)) ||
 		    !(qa->flags & QQ_EBPF) ||
 		    qa->kubefd != -1)
 			return (errno = EINVAL, -1);
@@ -4928,6 +5346,27 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	    qa->hold_time < 10)
 		return (errno = EINVAL, -1);
 
+	/* A tag block must be closed, see quark_ruleset_tag_end() */
+	if (qa->ruleset != NULL && qa->ruleset->block_open)
+		return (errno = EINVAL, -1);
+
+	/*
+	 * File event classes only exist in the EBPF backend.
+	 * A file.exec_change rule matches the chmod that makes a file executable,
+	 * it can't without QQ_FE_CHMOD.
+	 */
+	if (qa->file_events != 0) {
+		if ((qa->file_events & ~QQ_FE_ALL) ||
+		    !(qa->flags & QQ_FILE) ||
+		    !(qa->flags & QQ_EBPF))
+			return (errno = EINVAL, -1);
+		if (!(qa->file_events & QQ_FE_CHMOD) &&
+		    ruleset_has_field(qa->ruleset, QUARK_RF_FILE_EXEC_CHANGE)) {
+			qwarnx("file.exec_change rules need QQ_FE_CHMOD");
+			return (errno = EINVAL, -1);
+		}
+	}
+
 	if (quark_init() == -1)
 		return (-1);
 
@@ -4938,6 +5377,7 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	qq->cache_grace_time = MS_TO_NS(qa->cache_grace_time);
 	qq->hold_time = qa->hold_time;
 	qq->max_env = qa->max_env;
+	qq->file_events = qa->file_events != 0 ? qa->file_events : QQ_FE_DEFAULT;
 	qq->ruleset = qa->ruleset;
 	qq->length = 0;
 	qq->epollfd = -1;
@@ -5063,6 +5503,17 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 		}
 
 		/*
+		 * Point each process to its parent and leaders, now that all are
+		 * cached
+		 */
+		if (qq->flags & QQ_RELATIONS) {
+			RB_FOREACH(qp, process_by_pid, &qq->process_by_pid) {
+				process_set_ids(qq, qp, qp->proc_ppid,
+				    qp->proc_pgid, qp->proc_sid);
+			}
+		}
+
+		/*
 		 * Compute all entry leaders
 		 */
 		if (entry_leaders_build(qq) == -1) {
@@ -5106,9 +5557,10 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	return (0);
 
 fail:
+	saved_errno = errno;
 	quark_queue_close(qq);
 
-	return (-1);
+	return (errno = saved_errno, -1);
 }
 
 /*
@@ -5119,6 +5571,7 @@ quark_queue_close(struct quark_queue *qq)
 {
 	struct raw_event	*raw;
 	struct quark_process	*qp;
+	struct gc_link		*gc;
 	struct quark_socket	*qsk;
 	struct quark_pod	*pod;
 	struct quark_container	*container;
@@ -5135,9 +5588,15 @@ quark_queue_close(struct quark_queue *qq)
 	}
 	if (!RB_EMPTY(&qq->raw_event_by_pidtime))
 		qwarnx("raw_event trees not empty");
-	/* Clean up all cached quark_processs */
+	/*
+	 * Clean up all cached quark_processs, then the exited ones that are
+	 * only queued to be freed, as when a new process took their pid. A
+	 * retained process is freed with the last process that points to it.
+	 */
 	while ((qp = RB_ROOT(&qq->process_by_pid)) != NULL)
-		process_cache_delete(qq, qp);
+		process_collect(qq, qp);
+	while ((gc = TAILQ_FIRST(&qq->process_gc)) != NULL)
+		process_collect(qq, (struct quark_process *)gc);
 	/* Clean up all cached sockets */
 	while ((qsk = RB_ROOT(&qq->socket_by_src_dst)) != NULL)
 		socket_cache_delete(qq, qsk);
@@ -5645,342 +6104,6 @@ raw_event_tty(struct quark_queue *qq, struct raw_event *raw)
 	return (qev);
 }
 
-void
-quark_ruleset_init(struct quark_ruleset *ruleset)
-{
-	bzero(ruleset, sizeof(*ruleset));
-}
-
-void
-quark_ruleset_clear(struct quark_ruleset *ruleset)
-{
-	struct quark_rule	*rule;
-	size_t			 i, j;
-
-	for (i = 0; i < ruleset->n_rules; i++) {
-		rule = ruleset->rules + i;
-		for (j = 0; j < rule->n_fields; j++) {
-			switch (rule->fields[j].code) {
-			case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
-			case QUARK_RF_EXE:		/* FALLTHROUGH */
-			case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
-			case QUARK_RF_CONTAINER_IMAGE:
-				free(rule->fields[j].wild.pre);
-				break;
-			default:
-				break;
-			}
-		}
-		free(rule->fields);
-	}
-
-	free(ruleset->rules);
-	ruleset->rules = NULL;
-	ruleset->n_rules = 0;
-}
-
-int
-quark_ruleset_parse(struct quark_ruleset *ruleset, FILE *in,
-    char *err_buf, size_t err_buf_len)
-{
-	struct quark_parser_ctx	 ctx;
-	size_t			 i;
-	int			 quark_parse(struct quark_parser_ctx *);
-
-	quark_ruleset_init(ruleset);
-	bzero(&ctx, sizeof(ctx));
-	ctx.in = in;
-	ctx.ruleset = ruleset;
-
-	quark_parse(&ctx);
-
-	/* Free up parser arena */
-	for (i = 0; i < ctx.n_allocs; i++)
-		free(ctx.allocs[i]);
-	free(ctx.allocs);
-
-	if (ctx.error) {
-		quark_ruleset_clear(ctx.ruleset);
-		if (err_buf != NULL)
-			strlcpy(err_buf, ctx.errorbuf, err_buf_len);
-
-		return (-1);
-	}
-
-	return (0);
-}
-
-static int
-path_match(struct quark_rule_field *field, const char *a)
-{
-	struct quark_wild	*w = &field->wild;
-	size_t			 alen;
-
-	/*
-	 * Include NUL in the comparison. Without it, "foo" would match "foobar"
-	 * as a prefix. pre_len includes the NUL when it's an exact match. If
-	 * post_len is 0, NUL is not included (hence zero), if post_len is
-	 * positive, NUL is included.
-	 */
-	alen = strlen(a) + 1;	/* include NUL */
-
-	if (w->pre_len + w->post_len > alen)
-		return (0);
-	if (memcmp(w->pre, a, w->pre_len) != 0)
-		return (0);
-	if (memcmp(w->post, a + alen - w->post_len, w->post_len) != 0)
-		return (0);
-
-	return (1);
-}
-
-/* 1 for match, 0 for non match */
-static int
-quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
-    struct quark_event *qev)
-{
-	const struct quark_process	*qp;
-
-	qp = qev->process;
-
-#define MATCH_PROC_FIELD(_p, _n, _v)					\
-	((_p) != NULL && ((_p)->flags & QUARK_F_PROC) && (_p)->_n == (_v))
-
-	switch (field->code) {
-	case QUARK_RF_PID:
-		if (qp != NULL)
-			return (qp->pid == field->pid);
-		break;
-	case QUARK_RF_PPID:
-		return (MATCH_PROC_FIELD(qp, proc_ppid, field->pid));
-	case QUARK_RF_EXE:
-		if (qp != NULL && qp->exe != NULL)
-			return (path_match(field, qp->exe));
-		break;
-	case QUARK_RF_UID:
-		return (MATCH_PROC_FIELD(qp, proc_uid, field->id));
-	case QUARK_RF_GID:
-		return (MATCH_PROC_FIELD(qp, proc_gid, field->id));
-	case QUARK_RF_SID:
-		return (MATCH_PROC_FIELD(qp, proc_sid, field->id));
-		break;
-	case QUARK_RF_COMM:
-		if (qp != NULL)
-			return (!strcmp(field->comm, qp->comm));
-		break;
-	case QUARK_RF_FILEPATH:
-		if (qev->file != NULL)
-			return (path_match(field, qev->file->path));
-		break;
-	case QUARK_RF_FILE_EXEC_CHANGE:
-		if (qev->file != NULL)
-			return (((qev->file->op_mask & QUARK_FILE_OP_CREATE) ||
-			    (qev->file->change_mask & QUARK_FILE_CH_PERMS)) &&
-			    (qev->file->mode & (S_IXUSR | S_IXGRP | S_IXOTH)));
-		break;
-	case QUARK_RF_POD_NAME:
-		if (qp != NULL && qp->container != NULL &&
-		    qp->container->pod != NULL &&
-		    qp->container->pod->name != NULL)
-			return (path_match(field, qp->container->pod->name));
-		break;
-	case QUARK_RF_CONTAINER_IMAGE:
-		if (qp != NULL && qp->container != NULL &&
-		    qp->container->image != NULL)
-			return (path_match(field, qp->container->image));
-		break;
-	case QUARK_RF_EVENT_SCOPE:
-		/* An unknown cgroup is not a container. */
-		if (qp != NULL && field->id == QUARK_RULE_SCOPE_CONTAINER)
-			return (process_container_id(
-			    (struct quark_process *)qp) != NULL);
-		break;
-	case QUARK_RF_POISON:
-		if (qp != NULL)
-			return (qp->poison_tag == field->poison_tag);
-		break;
-	default:
-		break;
-	}
-
-#undef MATCH_PROC_FIELD
-
-	return (0);
-}
-
-struct quark_rule *
-quark_ruleset_match(struct quark_ruleset *ruleset, struct quark_event *qev)
-{
-	struct quark_rule	*rule;
-	struct quark_rule_field		*field;
-	size_t			 i, j;
-	struct quark_process	*qp;
-
-	for (i = 0; i < ruleset->n_rules; i++) {
-		rule = ruleset->rules + i;
-		rule->evals++;
-		for (j = 0; j < rule->n_fields; j++) {
-			field = rule->fields + j;
-			if (!quark_rule_field_match(rule, field, qev))
-				break;
-		}
-		/* All fields matched, this is the rule! */
-		if (j == rule->n_fields) {
-			rule->hits++;
-			/* Poison rules continue to evaluate, others are done */
-			if (rule->action != QUARK_RA_POISON)
-				return (rule);
-			/* Poison this process */
-			qp = (struct quark_process *)qev->process;
-			if (qp != NULL)
-				qp->poison_tag = rule->poison_tag;
-		}
-	}
-
-	return (NULL);
-}
-
-struct quark_rule *
-quark_ruleset_append_rule(struct quark_ruleset *ruleset, int action, u64 poison_tag)
-{
-	struct quark_rule	*new_rules, *rule;
-	size_t			 new_n_rules;
-
-	if (action != QUARK_RA_DROP &&
-	    action != QUARK_RA_PASS &&
-	    action != QUARK_RA_POISON)
-		return (errno = EINVAL, NULL);
-	new_n_rules = ruleset->n_rules + 1;
-	new_rules = reallocarray(ruleset->rules, new_n_rules,
-	    sizeof(*ruleset->rules));
-	if (new_rules == NULL)
-		return (NULL);
-
-	ruleset->rules = new_rules;
-	ruleset->n_rules = new_n_rules;
-
-	rule = &ruleset->rules[ruleset->n_rules - 1];
-	rule->fields = NULL;
-	rule->n_fields = 0;
-	rule->action = action;
-	rule->number = ruleset->n_rules - 1;
-	rule->evals = 0;
-	rule->hits = 0;
-	if (action == QUARK_RA_POISON)
-		rule->poison_tag = poison_tag;
-	else
-		rule->poison_tag = 0;
-
-	return (rule);
-}
-
-/*
- * Initialize a wildcard from the user string in w->pre, which is copied.
- * As in foo*bar: pre = foo, post = bar. Only one * is allowed. On error
- * w->pre is left untouched and nothing is allocated. Returns -1 with
- * errno set.
- */
-static int
-wild_init(struct quark_wild *w)
-{
-	char	*copy, *star;
-	size_t	 len;
-
-	w->post = NULL;
-	w->pre_len = w->post_len = 0;
-
-	if (w->pre == NULL || (len = strlen(w->pre)) == 0 || len >= PATH_MAX)
-		return (errno = EINVAL, -1);
-	star = strchr(w->pre, '*');
-	if (star != NULL && strchr(star + 1, '*') != NULL)
-		return (errno = EINVAL, -1);
-	if ((copy = strdup(w->pre)) == NULL)
-		return (-1);
-	/* Rebase star into the copy */
-	if (star != NULL)
-		star = copy + (star - w->pre);
-	w->pre = copy;
-	w->post = w->pre + len;
-	if (star != NULL) {
-		*star = 0;
-		w->post = star + 1;
-	}
-	/* Don't move this up, as the block above might shorten "pre" */
-	w->pre_len = strlen(w->pre);
-	w->post_len = strlen(w->post);
-	if (star == NULL)
-		w->pre_len++; /* Include NUL in the comparison */
-	if (w->post_len > 0)
-		w->post_len++; /* Include NUL in the comparison */
-
-	return (0);
-}
-
-int
-quark_rule_match_field(struct quark_rule *rule, struct quark_rule_field rf)
-{
-	struct quark_rule_field	*new_fields;
-	size_t			 new_n_fields;
-	char			*path;
-
-	path = NULL;
-
-	switch (rf.code) {
-	case QUARK_RF_PID:		/* FALLTHROUGH */
-	case QUARK_RF_PPID:
-		if (rf.pid == 0)
-			goto inval;
-		break;
-	case QUARK_RF_UID:		/* FALLTHROUGH */
-	case QUARK_RF_GID:		/* FALLTHROUGH */
-	case QUARK_RF_SID:
-		break;
-	case QUARK_RF_COMM:
-		if (strlen(rf.comm) == 0)
-			goto inval;
-		break;
-	case QUARK_RF_EXE:		/* FALLTHROUGH */
-	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
-	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
-	case QUARK_RF_CONTAINER_IMAGE:
-		if (wild_init(&rf.wild) == -1)
-			goto bad;
-		path = rf.wild.pre;
-		break;
-	case QUARK_RF_FILE_EXEC_CHANGE:
-		break;
-	case QUARK_RF_EVENT_SCOPE:
-		if (rf.id != QUARK_RULE_SCOPE_CONTAINER)
-			goto inval;
-		break;
-	case QUARK_RF_POISON:
-		if (rf.poison_tag == 0)
-			goto inval;
-		break;
-	default:
-		goto inval;
-	}
-
-	new_n_fields = rule->n_fields + 1;
-	new_fields = reallocarray(rule->fields, new_n_fields,
-	    sizeof(*rule->fields));
-	if (new_fields == NULL)
-		goto bad;
-
-	rule->fields = new_fields;
-	rule->n_fields = new_n_fields;
-	rule->fields[rule->n_fields - 1] = rf;
-
-	return (0);
-
-inval:
-	errno = EINVAL;
-bad:
-	free(path);
-
-	return (-1);
-}
-
 static struct quark_event *
 get_bypass_event(struct quark_queue *qq)
 {
@@ -6075,16 +6198,15 @@ quark_queue_get_event(struct quark_queue *qq)
 	struct quark_event	*qev;
 	struct quark_rule	*rule;
 
-	/* GC all processes and sockets that exited after some grace time */
-	gc_collect(qq);
-
 	/* Read from the kube pipe */
 	if (qq->qkube != NULL)
 		kube_read_events(qq);
 
 	/* Bypass skips everything */
-	if (qq->flags & QQ_BYPASS)
+	if (qq->flags & QQ_BYPASS) {
+		gc_collect(qq);
 		return (get_bypass_event(qq));
+	}
 
 	/*
 	 * Populate once before draining so we can have a fuller tree for
@@ -6092,12 +6214,23 @@ quark_queue_get_event(struct quark_queue *qq)
 	 */
 	(void)quark_queue_populate(qq);
 
+	/*
+	 * GC all processes and sockets that exited after some grace time. Do it
+	 * after populating, so it sees the events just read, which might still
+	 * need an exited process.
+	 */
+	gc_collect(qq);
+
 next:
 	qev = quark_queue_get_event1(qq);
-	/* Run ruleset, if we drop, get the next event */
+	/*
+	 * Run ruleset, if we drop, get the next event. A tag means "deliver
+	 * this event", so drop removes only an event without tags.
+	 */
 	if (qev != NULL && qq->ruleset != NULL) {
 		rule = quark_ruleset_match(qq->ruleset, qev);
-		if (rule != NULL && rule->action == QUARK_RA_DROP)
+		if (rule != NULL && rule->action == QUARK_RA_DROP &&
+		    qev->tags == 0)
 			goto next;
 	}
 

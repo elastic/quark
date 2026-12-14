@@ -513,6 +513,7 @@ ebpf_events_to_raw(struct quark_queue *qq, struct ebpf_event_header *ev)
 	case EBPF_EVENT_FILE_CREATE: /* FALLTHROUGH */
 	case EBPF_EVENT_FILE_DELETE: /* FALLTHROUGH */
 	case EBPF_EVENT_FILE_MODIFY: /* FALLTHROUGH */
+	case EBPF_EVENT_FILE_OPEN_WRITE: /* FALLTHROUGH */
 	case EBPF_EVENT_FILE_RENAME: {
 		struct ebpf_file_info		*info;
 		const char			*path, *old_path, *sym_target;
@@ -542,6 +543,17 @@ ebpf_events_to_raw(struct quark_queue *qq, struct ebpf_event_header *ev)
 			vl = &create->vl_fields;
 			raw->pid = create->pids.tgid;
 			op_mask = QUARK_FILE_OP_CREATE;
+			break;
+		}
+		case EBPF_EVENT_FILE_OPEN_WRITE: {
+			/* Sent in the create layout */
+			struct ebpf_file_create_event *open_write =
+			    (struct ebpf_file_create_event *)ev;
+			info = &open_write->finfo;
+			vl = &open_write->vl_fields;
+			raw->pid = open_write->pids.tgid;
+			op_mask = QUARK_FILE_OP_MODIFY;
+			change_mask = QUARK_FILE_CH_OPEN_WRITE;
 			break;
 		}
 		case EBPF_EVENT_FILE_DELETE: {
@@ -1381,6 +1393,7 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	}
 
 	if (qq->flags & QQ_FILE) {
+		int fe = qq->file_events;
 		int use_fsnotify =
 		    (btf_number_of_params_of_ptr(btf, "inode_operations", "atomic_open") == 6);
 		int unlink_renamed =
@@ -1405,39 +1418,44 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 				bpf_program__set_autoload(p->progs.fentry__do_unlinkat, 1);
 				bpf_program__set_autoload(p->progs.fexit__do_unlinkat, 1);
 			}
-			if (use_fsnotify)
+			if (use_fsnotify) {
 				bpf_program__set_autoload(p->progs.fentry__fsnotify, 1);
+				bpf_program__set_autoload(p->progs.fentry__do_filp_open, 1);
+			}
 			bpf_program__set_autoload(p->progs.fentry__mnt_want_write, 1);
 			bpf_program__set_autoload(p->progs.fentry__vfs_rename, 1);
 			bpf_program__set_autoload(p->progs.fentry__vfs_unlink, 1);
-			bpf_program__set_autoload(p->progs.fexit__chmod_common, 1);
-			bpf_program__set_autoload(p->progs.fexit__chown_common, 1);
 			if (filp_open_renamed)
 				bpf_program__set_autoload(p->progs.fexit__do_file_open, 1);
 			else
 				bpf_program__set_autoload(p->progs.fexit__do_filp_open, 1);
-			bpf_program__set_autoload(p->progs.fexit__do_truncate, 1);
 			bpf_program__set_autoload(p->progs.fexit__vfs_rename, 1);
 			bpf_program__set_autoload(p->progs.fexit__vfs_unlink, 1);
-			bpf_program__set_autoload(p->progs.fexit__vfs_write, 1);
-			bpf_program__set_autoload(p->progs.fexit__vfs_writev, 1);
+			/* File event classes */
+			if (fe & QQ_FE_CHMOD)
+				bpf_program__set_autoload(p->progs.fexit__chmod_common, 1);
+			if (fe & QQ_FE_CHOWN)
+				bpf_program__set_autoload(p->progs.fexit__chown_common, 1);
+			if (fe & QQ_FE_TRUNCATE)
+				bpf_program__set_autoload(p->progs.fexit__do_truncate, 1);
+			if (fe & QQ_FE_WRITE) {
+				bpf_program__set_autoload(p->progs.fexit__vfs_write, 1);
+				bpf_program__set_autoload(p->progs.fexit__vfs_writev, 1);
+			}
+			if (fe & QQ_FE_OPEN_WRITE) {
+				bpf_program__set_autoload(p->progs.fexit__do_file_open_root, 1);
+				if (use_fsnotify)
+					bpf_program__set_autoload(p->progs.fentry__do_file_open_root, 1);
+			}
 		} else {
-			bpf_program__set_autoload(p->progs.kprobe__chmod_common, 1);
-			bpf_program__set_autoload(p->progs.kretprobe__chmod_common, 1);
-			bpf_program__set_autoload(p->progs.kprobe__chown_common, 1);
-			bpf_program__set_autoload(p->progs.kretprobe__chown_common, 1);
-			bpf_program__set_autoload(p->progs.kprobe__do_truncate, 1);
-			bpf_program__set_autoload(p->progs.kretprobe__do_truncate, 1);
-			if (use_fsnotify)
+			if (use_fsnotify) {
 				bpf_program__set_autoload(p->progs.kprobe__fsnotify, 1);
-			bpf_program__set_autoload(p->progs.kprobe__vfs_writev, 1);
-			bpf_program__set_autoload(p->progs.kretprobe__vfs_writev, 1);
+				bpf_program__set_autoload(p->progs.kprobe__do_filp_open, 1);
+			}
 			bpf_program__set_autoload(p->progs.kprobe__vfs_rename, 1);
 			bpf_program__set_autoload(p->progs.kretprobe__vfs_rename, 1);
 			bpf_program__set_autoload(p->progs.kprobe__vfs_unlink, 1);
 			bpf_program__set_autoload(p->progs.kretprobe__vfs_unlink, 1);
-			bpf_program__set_autoload(p->progs.kprobe__vfs_write, 1);
-			bpf_program__set_autoload(p->progs.kretprobe__vfs_write, 1);
 			if (renameat2_renamed) {
 				bpf_program__set_autoload(p->progs.kprobe__filename_renameat2, 1);
 				bpf_program__set_autoload(p->progs.kretprobe__filename_renameat2, 1);
@@ -1457,7 +1475,37 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 				bpf_program__set_autoload(p->progs.kretprobe__do_file_open, 1);
 			else
 				bpf_program__set_autoload(p->progs.kretprobe__do_filp_open, 1);
+			/* File event classes */
+			if (fe & QQ_FE_CHMOD) {
+				bpf_program__set_autoload(p->progs.kprobe__chmod_common, 1);
+				bpf_program__set_autoload(p->progs.kretprobe__chmod_common, 1);
+			}
+			if (fe & QQ_FE_CHOWN) {
+				bpf_program__set_autoload(p->progs.kprobe__chown_common, 1);
+				bpf_program__set_autoload(p->progs.kretprobe__chown_common, 1);
+			}
+			if (fe & QQ_FE_TRUNCATE) {
+				bpf_program__set_autoload(p->progs.kprobe__do_truncate, 1);
+				bpf_program__set_autoload(p->progs.kretprobe__do_truncate, 1);
+			}
+			if (fe & QQ_FE_WRITE) {
+				bpf_program__set_autoload(p->progs.kprobe__vfs_write, 1);
+				bpf_program__set_autoload(p->progs.kretprobe__vfs_write, 1);
+				bpf_program__set_autoload(p->progs.kprobe__vfs_writev, 1);
+				bpf_program__set_autoload(p->progs.kretprobe__vfs_writev, 1);
+			}
+			if (fe & QQ_FE_OPEN_WRITE) {
+				bpf_program__set_autoload(p->progs.kretprobe__do_file_open_root, 1);
+				if (use_fsnotify)
+					bpf_program__set_autoload(p->progs.kprobe__do_file_open_root, 1);
+			}
 		}
+		/*
+		 * Open for write shares the do_filp_open() probe with file
+		 * creation, so it is switched in the probe.
+		 */
+		if (fe & QQ_FE_OPEN_WRITE)
+			p->rodata->file_open_write = 1;
 
 		/* vfs_unlink() */
 		if (relo_ret(btf, &p->rodata->ret__vfs_unlink__, "vfs_unlink") == -1)
@@ -1479,10 +1527,17 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 				goto fail;
 		}
 		/* do_truncate() */
-		if (relo_ret(btf, &p->rodata->ret__do_truncate__, "do_truncate") == -1)
-			goto fail;
-		if (relo_param(btf, &p->rodata->arg__do_truncate__filp__,
-		    "do_truncate", "filp") == -1)
+		if (fe & QQ_FE_TRUNCATE) {
+			if (relo_ret(btf, &p->rodata->ret__do_truncate__,
+			    "do_truncate") == -1)
+				goto fail;
+			if (relo_param(btf, &p->rodata->arg__do_truncate__filp__,
+			    "do_truncate", "filp") == -1)
+				goto fail;
+		}
+		/* do_file_open_root(), the kretprobe needs no relocation */
+		if (use_fentry && (fe & QQ_FE_OPEN_WRITE) && relo_ret(btf,
+		    &p->rodata->ret__do_file_open_root__, "do_file_open_root") == -1)
 			goto fail;
 	}
 
