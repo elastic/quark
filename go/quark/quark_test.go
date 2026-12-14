@@ -6,6 +6,7 @@ package quark
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/netip"
@@ -53,6 +54,59 @@ func TestQuark(t *testing.T) {
 		binary.LittleEndian.PutUint32(id[0:], pid1.Pid)
 		binary.LittleEndian.PutUint64(id[4:], pid1.Proc.TimeBoot)
 		require.Equal(t, base64.StdEncoding.EncodeToString(id[:]), pid1.Proc.EntityID)
+	})
+
+	t.Run("Relations", func(t *testing.T) {
+		attr := DefaultQueueAttr()
+		attr.Flags |= QQ_ENTRY_LEADER | QQ_RELATIONS
+		queue, err := OpenQueue(attr)
+		require.NoError(t, err)
+
+		defer queue.Close()
+
+		cmd := exec.Command("true")
+		require.NoError(t, cmd.Run())
+		pid := uint32(cmd.Process.Pid)
+
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			require.True(t, time.Now().Before(deadline), "no event for %d", pid)
+			event, ok := queue.GetEvent()
+			if !ok {
+				require.NoError(t, queue.Block())
+				continue
+			}
+			if event.Process.Pid != pid {
+				continue
+			}
+			require.NotNil(t, event.Process.Parent)
+			require.Equal(t, uint32(os.Getpid()), event.Process.Parent.Pid)
+			require.Nil(t, event.Process.Parent.Parent)
+			require.NotNil(t, event.Process.EntryLeader)
+			break
+		}
+
+		self, ok := queue.Lookup(os.Getpid())
+		require.True(t, ok)
+		require.NotNil(t, self.Parent)
+		require.Equal(t, uint32(os.Getppid()), self.Parent.Pid)
+
+		// A process related to several is copied once, and the
+		// snapshot has no cycles, so it marshals to JSON
+		processes := queue.Snapshot()
+		leaders := make(map[uint32]*Process)
+		for _, p := range processes {
+			if p.SessionLeader == nil {
+				continue
+			}
+			if l, ok := leaders[p.SessionLeader.Pid]; ok {
+				require.Same(t, l, p.SessionLeader)
+			}
+			leaders[p.SessionLeader.Pid] = p.SessionLeader
+		}
+		require.NotEmpty(t, leaders)
+		_, err = json.Marshal(processes)
+		require.NoError(t, err)
 	})
 
 	t.Run("GetEvent", func(t *testing.T) {
@@ -444,6 +498,15 @@ func TestRuleText(t *testing.T) {
 	attr.RuleText = "tag child {\n\ton any\n}\n"
 	_, err = OpenQueue(attr)
 	require.ErrorContains(t, err, "only log and alert are supported")
+}
+
+// relationsFromC leaves the relations unset when it has no process.
+func TestRelationsWithoutProcess(t *testing.T) {
+	var process Process
+
+	queue := &Queue{relations: true}
+	queue.relationsFromC(&process, nil, nil)
+	require.Nil(t, process.Parent)
 }
 
 func TestFileEvents(t *testing.T) {

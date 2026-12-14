@@ -65,6 +65,7 @@ static int	quark_passwd_cmp(struct quark_passwd *, struct quark_passwd *);
 static int	quark_group_cmp(struct quark_group *, struct quark_group *);
 
 static void	process_cache_delete(struct quark_queue *, struct quark_process *);
+static int	process_collect(struct quark_queue *, struct quark_process *);
 static void	socket_cache_delete(struct quark_queue *, struct quark_socket *);
 static int	pod_delete(struct quark_queue *, struct quark_pod *);
 static void	container_delete(struct quark_queue *, struct quark_container *);
@@ -511,6 +512,13 @@ event_storage_clear(struct quark_queue *qq)
 	qq->event_storage.id_change = 0;
 }
 
+/* Exited processes have their own queue, see gc_collect() */
+static struct gc_queue *
+gc_queue(struct quark_queue *qq, enum gc_type type)
+{
+	return (type == GC_PROCESS ? &qq->process_gc : &qq->event_gc);
+}
+
 static void
 gc_mark(struct quark_queue *qq, struct gc_link *gc, enum gc_type type)
 {
@@ -520,14 +528,14 @@ gc_mark(struct quark_queue *qq, struct gc_link *gc, enum gc_type type)
 
 	gc->gc_time = now64();
 	gc->gc_type = type;
-	TAILQ_INSERT_TAIL(&qq->event_gc, gc, gc_entry);
+	TAILQ_INSERT_TAIL(gc_queue(qq, type), gc, gc_entry);
 }
 
 static void
 gc_unlink(struct quark_queue *qq, struct gc_link *gc)
 {
 	if (gc->gc_time) {
-		TAILQ_REMOVE(&qq->event_gc, gc, gc_entry);
+		TAILQ_REMOVE(gc_queue(qq, gc->gc_type), gc, gc_entry);
 		gc->gc_time = 0;
 	}
 }
@@ -535,19 +543,34 @@ gc_unlink(struct quark_queue *qq, struct gc_link *gc)
 static int
 gc_collect(struct quark_queue *qq)
 {
-	struct gc_link	*gc;
-	u64		 now;
-	int		 n;
+	struct gc_link		*gc;
+	struct quark_process	*qp;
+	struct raw_event	*min;
+	u64			 now;
+	int			 n;
 
 	now = now64();
+	min = RB_MIN(raw_event_by_time, &qq->raw_event_by_time);
 	n = 0;
+	/*
+	 * With QQ_RELATIONS, an exited process isn't freed while events from
+	 * before its exit are still queued: one of them, as the fork of a
+	 * child, might still have to find it by pid. The queue is in exit
+	 * order, so the processes that exited after it wait too. Sockets, pods
+	 * and containers are in another queue and don't wait.
+	 */
+	while ((gc = TAILQ_FIRST(&qq->process_gc)) != NULL) {
+		qp = (struct quark_process *)gc;
+		if (AGE(gc->gc_time, now) < qq->cache_grace_time ||
+		    (min != NULL && min->time <= qp->gc_until))
+			break;
+		/* A retained process is counted later, when it's freed */
+		n += process_collect(qq, qp);
+	}
 	while ((gc = TAILQ_FIRST(&qq->event_gc)) != NULL) {
 		if (AGE(gc->gc_time, now) < qq->cache_grace_time)
 			break;
 		switch (gc->gc_type) {
-		case GC_PROCESS:
-			process_cache_delete(qq, (struct quark_process *)gc);
-			break;
 		case GC_SOCKET:
 			socket_cache_delete(qq, (struct quark_socket *)gc);
 			break;
@@ -650,16 +673,187 @@ process_unlink_container(struct quark_process *qp)
 	qp->container = NULL;
 }
 
+/*
+ * Queue an exited process to be freed after its grace time. With QQ_RELATIONS
+ * it also waits for the events queued before its exit, see gc_collect().
+ */
+static void
+process_gc_mark(struct quark_queue *qq, struct quark_process *qp)
+{
+	qp->gc_until = (qq->flags & QQ_RELATIONS) ? qp->exit_time_event : 0;
+	gc_mark(qq, &qp->gc, GC_PROCESS);
+}
+
+/*
+ * Drop a pointer to qp. The last one frees qp at once if it's retained, even if
+ * queued events might still need it. One case: a setsid aggregated into an
+ * earlier event of its process drops the old session leader before the fork of
+ * a child from before the setsid is processed, the child then has it unknown.
+ */
+static void
+process_unref(struct quark_queue *qq, struct quark_process *qp)
+{
+	if (--qp->refcnt != 0 || !qp->retained)
+		return;
+	qq->stats.garbage_collections++;
+	process_cache_delete(qq, qp);
+}
+
+/*
+ * Point the relation rel of qp to target and keep the reference counts. A
+ * process can be its own leader, a pointer to itself isn't counted, as it would
+ * keep the process from ever being freed.
+ */
+static void
+process_relate(struct quark_queue *qq, struct quark_process *qp,
+    struct quark_process **rel, struct quark_process *target)
+{
+	struct quark_process	*old;
+
+	if ((old = *rel) == target)
+		return;
+	if (target != NULL && target != qp)
+		target->refcnt++;
+	*rel = target;
+	if (old != NULL && old != qp)
+		process_unref(qq, old);
+}
+
+static void
+process_unrelate(struct quark_queue *qq, struct quark_process *qp)
+{
+	process_relate(qq, qp, &qp->parent, NULL);
+	process_relate(qq, qp, &qp->group_leader, NULL);
+	process_relate(qq, qp, &qp->session_leader, NULL);
+	process_relate(qq, qp, &qp->entry_leader, NULL);
+}
+
+/*
+ * Find the leader of a group or session id for qp. A new process, or one still
+ * in the same group or session, takes the leader of its parent if the parent
+ * has the same id, as a leader that exited might no longer be found by pid. A
+ * process that moved to another group looks the leader up by pid: the group of
+ * the parent with that id might be gone and the id reused.
+ */
+static struct quark_process *
+process_leader(struct quark_queue *qq, struct quark_process *qp, u32 id,
+    u32 cur_id, u32 parent_id, struct quark_process *parent_leader)
+{
+	if (id == qp->pid)
+		return (qp);
+	if (id == parent_id && parent_leader != NULL &&
+	    (cur_id == 0 || cur_id == id))
+		return (parent_leader);
+
+	return (process_cache_get(qq, id, 0));
+}
+
+/*
+ * Set the parent, group and session ids of qp. With QQ_RELATIONS, also point to
+ * the processes they name, again only when an id changed or the process wasn't
+ * found before.
+ */
+static void
+process_set_ids(struct quark_queue *qq, struct quark_process *qp,
+    u32 ppid, u32 pgid, u32 sid)
+{
+	struct quark_process	*parent;
+
+	if ((qq->flags & QQ_RELATIONS) == 0) {
+		qp->proc_ppid = ppid;
+		qp->proc_pgid = pgid;
+		qp->proc_sid = sid;
+		return;
+	}
+	if (qp->parent == NULL || qp->proc_ppid != ppid) {
+		parent = process_cache_get(qq, ppid, 0);
+		/*
+		 * A parent not found before, looked up again by the same ppid,
+		 * might have exited and its pid been reused since. A parent
+		 * always started before its child, so a process that started
+		 * after the child isn't the parent. Allow 10 ms for start times
+		 * read from /proc, which are rounded down to a clock tick of at
+		 * most that. A new ppid isn't checked, the kernel reports the
+		 * parent as of this event, and on older kernels, as 3.10, the
+		 * kprobe start times are in seconds and don't compare with the
+		 * ones from /proc.
+		 */
+		if (parent != NULL && ppid == qp->proc_ppid &&
+		    qp->proc_time_boot != 0 &&
+		    parent->proc_time_boot > qp->proc_time_boot + MS_TO_NS(10))
+			parent = NULL;
+		process_relate(qq, qp, &qp->parent, parent);
+	}
+	parent = qp->parent;
+	if (qp->group_leader == NULL || qp->proc_pgid != pgid)
+		process_relate(qq, qp, &qp->group_leader,
+		    process_leader(qq, qp, pgid, qp->proc_pgid,
+		    parent != NULL ? parent->proc_pgid : 0,
+		    parent != NULL ? parent->group_leader : NULL));
+	if (qp->session_leader == NULL || qp->proc_sid != sid)
+		process_relate(qq, qp, &qp->session_leader,
+		    process_leader(qq, qp, sid, qp->proc_sid,
+		    parent != NULL ? parent->proc_sid : 0,
+		    parent != NULL ? parent->session_leader : NULL));
+	qp->proc_ppid = ppid;
+	qp->proc_pgid = pgid;
+	qp->proc_sid = sid;
+}
+
 static void
 process_cache_delete(struct quark_queue *qq, struct quark_process *qp)
 {
 	struct gc_link	*gc;
 
 	gc = &qp->gc;
-	RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
+	/* Not in the tree if another process took its pid, or if retained */
+	if (RB_FIND(process_by_pid, &qq->process_by_pid, qp) == qp)
+		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
 	process_unlink_container(qp);
 	gc_unlink(qq, gc);
+	process_unrelate(qq, qp);
+	if (qp->retained)
+		qq->stats.retained_processes--;
 	process_free(qp);
+}
+
+/*
+ * Keep an exited process past its grace time, as other processes still point to
+ * it, until the last pointer goes. It leaves the pid tree, so lookups and
+ * events by pid no longer find it. Its env is freed, nothing reads the env of a
+ * related process.
+ */
+static void
+process_retain(struct quark_queue *qq, struct quark_process *qp)
+{
+	if (RB_FIND(process_by_pid, &qq->process_by_pid, qp) == qp)
+		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
+	gc_unlink(qq, &qp->gc);
+	qp->retained = 1;
+	qq->stats.retained_processes++;
+	free(qp->env);
+	qp->env = NULL;
+	qp->env_len = 0;
+}
+
+/*
+ * Free an exited process at the end of its grace time. If other processes still
+ * point to it, retain it instead, until the last pointer goes. A retained
+ * process drops its own pointers, nothing reads them, so it never keeps other
+ * processes in memory. Queue close calls it for every process. Returns 1 if
+ * freed.
+ */
+static int
+process_collect(struct quark_queue *qq, struct quark_process *qp)
+{
+	if (qp->refcnt == 0) {
+		process_cache_delete(qq, qp);
+		return (1);
+	}
+	process_retain(qq, qp);
+	process_unrelate(qq, qp);
+
+	return (0);
 }
 
 static int
@@ -1834,19 +2028,6 @@ process_set_cgroup(struct quark_process *qp, char **cgroup)
 	process_forget_container(qp);
 }
 
-/*
- * Forget the cgroup of a previous owner of a reused PID. A fork may not
- * carry a cgroup of its own, the kprobe backend never does, so the new
- * process would otherwise keep the old one and its container link.
- */
-static void
-process_clear_cgroup(struct quark_process *qp)
-{
-	free(qp->cgroup);
-	qp->cgroup = NULL;
-	process_forget_container(qp);
-}
-
 void
 link_container_data(struct quark_queue *qq, struct quark_process *qp)
 {
@@ -2000,16 +2181,17 @@ events_type_str(u64 events, char *buf, size_t len)
 	return (0);
 }
 
+/*
+ * Returns -1 if the entry leader is unknown, 1 if it's inherited from the
+ * parent, 0 otherwise.
+ */
 static int
-entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
+entry_leader_eval(struct quark_queue *qq, struct quark_process *qp)
 {
 	struct quark_process	*parent;
 	char			*basename, *p_basename;
 	int			 tty;
 	int			 is_ses_leader;
-
-	if ((qq->flags & QQ_ENTRY_LEADER) == 0)
-		return (0);
 
 	/*
 	 * Init
@@ -2066,7 +2248,10 @@ entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
 	/*
 	 * Fetch the parent
 	 */
-	parent = process_cache_get(qq, qp->proc_ppid, 0);
+	if (qq->flags & QQ_RELATIONS)
+		parent = qp->parent;
+	else
+		parent = process_cache_get(qq, qp->proc_ppid, 0);
 	if (parent == NULL || parent->proc_entry_leader_type == QUARK_ELT_UNKNOWN)
 		return (-1);
 
@@ -2077,7 +2262,7 @@ entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
 	qp->proc_entry_leader_type = parent->proc_entry_leader_type;
 	qp->proc_entry_leader = parent->proc_entry_leader;
 	if (!is_ses_leader)
-		return (0);
+		return (1);
 
 #define STARTS_WITH(_x, _y) (!strncmp(_x, _y, strlen(_y)))
 	/*
@@ -2089,7 +2274,7 @@ entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
 	    STARTS_WITH(basename, "check-status") ||
 	    STARTS_WITH(basename, "pause") ||
 	    STARTS_WITH(basename, "conmon"))
-		return (0);
+		return (1);
 
 	p_basename = NULL;
 	if (parent->exe != NULL)
@@ -2138,6 +2323,39 @@ entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
 	if (qp->proc_entry_leader_type == QUARK_ELT_UNKNOWN)
 		qwarnx("%d (%s) is UNKNOWN (tty=%d)",
 		    qp->pid, qp->exe ? qp->exe : "null", tty);
+
+	return (1);
+}
+
+/*
+ * Find the entry leader of qp, and with QQ_RELATIONS point to it. An inherited
+ * one is taken from the pointer of the parent, not by pid, as the leader might
+ * have exited and its pid been reused, even by qp itself. A retained parent has
+ * dropped its pointers, then qp keeps the one it has if it's for the same pid.
+ */
+static int
+entry_leader_compute(struct quark_queue *qq, struct quark_process *qp)
+{
+	struct quark_process	*leader;
+	int			 r;
+
+	if ((qq->flags & QQ_ENTRY_LEADER) == 0)
+		return (0);
+
+	if ((r = entry_leader_eval(qq, qp)) == -1)
+		return (-1);
+	if ((qq->flags & QQ_RELATIONS) == 0)
+		return (0);
+	if (r == 1) {
+		leader = qp->parent->entry_leader;
+		if (leader == NULL && qp->entry_leader != NULL &&
+		    qp->entry_leader->pid == qp->proc_entry_leader)
+			leader = qp->entry_leader;
+	} else if (qp->proc_entry_leader == qp->pid)
+		leader = qp;
+	else
+		leader = process_cache_get(qq, qp->proc_entry_leader, 0);
+	process_relate(qq, qp, &qp->entry_leader, leader);
 
 	return (0);
 }
@@ -3047,6 +3265,7 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 	char			*exe;
 	char			*args;
 	size_t			 args_len;
+	int			 reparent;
 
 	qp	 = (struct quark_process *)dst->process;
 	raw_task = NULL;
@@ -3060,18 +3279,11 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		dst->events |= QUARK_EV_FORK;
 		raw_task = &src->task;
 		/*
-		 * A fork for a PID we saw exit is a reused PID. Only check the
-		 * exit flag, kprobe thread events also come in as forks of a
-		 * live process, and must keep its cgroup.
-		 * Not exact with QQ_THREAD_EVENTS on kprobe: the exit of any
-		 * thread sets QUARK_F_EXIT on the live process, so the next
-		 * thread fork clears its cgroup, and kprobe never sends one
-		 * again. The entry is gc marked by that exit and loses its
-		 * cgroup when collected anyway.
+		 * kprobe also reports a new thread as a fork, with opid equal
+		 * to pid. That's the same process, it has nothing to inherit.
 		 */
-		if (qp->flags & QUARK_F_EXIT)
-			process_clear_cgroup(qp);
-		process_cache_inherit(qq, qp, raw_task->ppid);
+		if (src->opid != src->pid)
+			process_cache_inherit(qq, qp, raw_task->ppid);
 		break;
 	case RAW_EXEC:
 		dst->events |= QUARK_EV_EXEC;
@@ -3103,6 +3315,12 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		args_len = src->exec_connector.args_len;
 		src->exec_connector.args = NULL;
 		src->exec_connector.args_len = 0;
+		/*
+		 * kprobe sends the ids of an exec in this event, its RAW_EXEC
+		 * has no task.
+		 */
+		process_set_ids(qq, qp, src->exec_connector.task.ppid,
+		    src->exec_connector.task.pgid, src->exec_connector.task.sid);
 		break;
 	case RAW_ID_CHANGE:
 		dst->events |= QUARK_EV_ID_CHANGE;
@@ -3119,6 +3337,19 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 	};
 
 	if (raw_task != NULL) {
+		/*
+		 * With QQ_RELATIONS the parent is only set when the process is
+		 * first seen, forks or execs. When a parent exits the kernel
+		 * moves its children to a reaper, but a child keeps pointing to
+		 * its original parent until it execs. kprobe also reports a new
+		 * thread as a fork, with opid equal to pid, that one doesn't
+		 * change the parent. The group and session follow every event:
+		 * setpgid has no event, and kprobe has none for setsid either.
+		 */
+		reparent = (qq->flags & QQ_RELATIONS) == 0 ||
+		    (qp->flags & QUARK_F_PROC) == 0 ||
+		    (src->type == RAW_WAKE_UP_NEW_TASK &&
+		    src->opid != src->pid) || src->type == RAW_EXEC;
 		qp->flags |= QUARK_F_PROC;
 
 		qp->proc_cap_inheritable = raw_task->cap_inheritable;
@@ -3135,21 +3366,22 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		 */
 		if (qp->proc_time_boot == 0)
 			qp->proc_time_boot = raw_task->start_boottime;
-		qp->proc_ppid = raw_task->ppid;
 		qp->proc_uid = raw_task->uid;
 		qp->proc_gid = raw_task->gid;
 		qp->proc_suid = raw_task->suid;
 		qp->proc_sgid = raw_task->sgid;
 		qp->proc_euid = raw_task->euid;
 		qp->proc_egid = raw_task->egid;
-		qp->proc_pgid = raw_task->pgid;
-		qp->proc_sid = raw_task->sid;
 		qp->proc_tty_major = raw_task->tty_major;
 		qp->proc_tty_minor = raw_task->tty_minor;
 		qp->proc_uts_inonum = raw_task->uts_inonum;
 		qp->proc_ipc_inonum = raw_task->ipc_inonum;
 		qp->proc_mnt_inonum = raw_task->mnt_inonum;
 		qp->proc_net_inonum = raw_task->net_inonum;
+		/* Also retries relations that weren't found before */
+		process_set_ids(qq, qp,
+		    reparent ? raw_task->ppid : qp->proc_ppid,
+		    raw_task->pgid, raw_task->sid);
 
 		process_set_cgroup(qp, &raw_task->cgroup);
 		if (raw_task->env != NULL) {
@@ -3198,13 +3430,14 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 			qwarnx("unknown entry_leader for pid %d", qp->pid);
 	}
 	/*
-	 * On the very unlikely case that pids get re-used, we might
-	 * see an old qp for a new process, which could prompt us in
-	 * trying to remove it twice. In other words, gc_time guards
-	 * presence in the TAILQ.
+	 * Only the exit of the main thread, tid equal to pid, ends a process:
+	 * kprobe with QQ_THREAD_EVENTS also reports the exits of other threads,
+	 * EBPF leaves tid at 0. Queuing it twice is harmless, gc_mark() checks
+	 * gc_time.
 	 */
-	if (src->type == RAW_EXIT_THREAD)
-		gc_mark(qq, &qp->gc, GC_PROCESS);
+	if (src->type == RAW_EXIT_THREAD &&
+	    (src->tid == 0 || src->tid == src->pid))
+		process_gc_mark(qq, qp);
 }
 
 static struct quark_event *
@@ -3212,12 +3445,33 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 {
 	struct quark_event	*dst;
 	struct raw_event	*agg;
+	struct quark_process	*qp;
 
 	dst = &qq->event_storage;
 
-	/* XXX pass if this is a fork down, so we can evict the old one XXX */
-	if ((dst->process = process_cache_get(qq, src->pid, 1)) == NULL)
+	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
+	/*
+	 * A fork for a pid whose process exited means a new process took the
+	 * pid. The old one leaves the pid tree but is queued to be freed, as
+	 * others might still point to it, and the fork gets a new process.
+	 * kprobe also reports a new thread as a fork, with opid equal to pid,
+	 * of a process that might have QUARK_F_EXIT from the exit of another
+	 * thread, that's not a new process.
+	 */
+	if (src->type == RAW_WAKE_UP_NEW_TASK &&
+	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid) {
+		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
+		process_unlink_container(qp);
+		/*
+		 * The exit we saw might have been of another thread, which
+		 * doesn't queue the process, queue it now or it's never freed.
+		 */
+		gc_mark(qq, &qp->gc, GC_PROCESS);
+		if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
+			return (NULL);
+	}
+	dst->process = qp;
 
 	raw_event_process1(qq, src, dst);
 
@@ -4795,6 +5049,7 @@ quark_queue_init_trees(struct quark_queue *qq)
 	RB_INIT(&qq->container_by_id);
 	RB_INIT(&qq->pod_by_uid);
 	TAILQ_INIT(&qq->event_gc);
+	TAILQ_INIT(&qq->process_gc);
 }
 
 static int
@@ -4890,7 +5145,7 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	if (qa->flags & QQ_BYPASS) {
 		if ((qa->flags &
 		    (QQ_KPROBE|QQ_NOVA|QQ_ENTRY_LEADER|
-		    QQ_MIN_AGG|QQ_THREAD_EVENTS)) ||
+		    QQ_MIN_AGG|QQ_THREAD_EVENTS|QQ_RELATIONS)) ||
 		    !(qa->flags & QQ_EBPF) ||
 		    qa->kubefd != -1)
 			return (errno = EINVAL, -1);
@@ -5060,6 +5315,17 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 		}
 
 		/*
+		 * Point each process to its parent and leaders, now that all are
+		 * cached
+		 */
+		if (qq->flags & QQ_RELATIONS) {
+			RB_FOREACH(qp, process_by_pid, &qq->process_by_pid) {
+				process_set_ids(qq, qp, qp->proc_ppid,
+				    qp->proc_pgid, qp->proc_sid);
+			}
+		}
+
+		/*
 		 * Compute all entry leaders
 		 */
 		if (entry_leaders_build(qq) == -1) {
@@ -5123,6 +5389,7 @@ quark_queue_close(struct quark_queue *qq)
 {
 	struct raw_event	*raw;
 	struct quark_process	*qp;
+	struct gc_link		*gc;
 	struct quark_socket	*qsk;
 	struct quark_pod	*pod;
 	struct quark_container	*container;
@@ -5139,9 +5406,15 @@ quark_queue_close(struct quark_queue *qq)
 	}
 	if (!RB_EMPTY(&qq->raw_event_by_pidtime))
 		qwarnx("raw_event trees not empty");
-	/* Clean up all cached quark_processs */
+	/*
+	 * Clean up all cached quark_processs, then the exited ones that are
+	 * only queued to be freed, as when a new process took their pid. A
+	 * retained process is freed with the last process that points to it.
+	 */
 	while ((qp = RB_ROOT(&qq->process_by_pid)) != NULL)
-		process_cache_delete(qq, qp);
+		process_collect(qq, qp);
+	while ((gc = TAILQ_FIRST(&qq->process_gc)) != NULL)
+		process_collect(qq, (struct quark_process *)gc);
 	/* Clean up all cached sockets */
 	while ((qsk = RB_ROOT(&qq->socket_by_src_dst)) != NULL)
 		socket_cache_delete(qq, qsk);
@@ -5743,22 +6016,28 @@ quark_queue_get_event(struct quark_queue *qq)
 	struct quark_event	*qev;
 	struct quark_rule	*rule;
 
-	/* GC all processes and sockets that exited after some grace time */
-	gc_collect(qq);
-
 	/* Read from the kube pipe */
 	if (qq->qkube != NULL)
 		kube_read_events(qq);
 
 	/* Bypass skips everything */
-	if (qq->flags & QQ_BYPASS)
+	if (qq->flags & QQ_BYPASS) {
+		gc_collect(qq);
 		return (get_bypass_event(qq));
+	}
 
 	/*
 	 * Populate once before draining so we can have a fuller tree for
 	 * aggregation without chasing a continuously replenished stream.
 	 */
 	(void)quark_queue_populate(qq);
+
+	/*
+	 * GC all processes and sockets that exited after some grace time. Do it
+	 * after populating, so it sees the events just read, which might still
+	 * need an exited process.
+	 */
+	gc_collect(qq);
 
 next:
 	qev = quark_queue_get_event1(qq);

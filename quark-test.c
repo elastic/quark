@@ -5331,6 +5331,144 @@ t_cache_grace(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * A child that outlives its parent by more than the grace time still points to
+ * it as its parent, group leader and session leader. The kernel makes us the
+ * parent of the orphans, a child only takes that parent when it execs.
+ */
+static int
+t_relations_orphan(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	const struct quark_process	*qp;
+	pid_t				 a, kids[2];
+	int				 fds[2], i, seen;
+	u64				 start;
+
+	qa->flags |= QQ_RELATIONS;
+	qa->cache_grace_time = 100;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	/* Become the parent of orphaned descendants */
+	if (prctl(PR_SET_CHILD_SUBREAPER, 1) == -1)
+		err(1, "prctl");
+	if (pipe(fds) == -1)
+		err(1, "pipe");
+	if ((a = fork()) == -1)
+		err(1, "fork");
+	if (a == 0) {
+		if (setsid() == -1)
+			err(1, "setsid");
+		/* Both outlive a past its grace time, the second execs */
+		for (i = 0; i < 2; i++) {
+			if ((kids[i] = fork()) == -1)
+				err(1, "fork");
+			if (kids[i] != 0)
+				continue;
+			msleep(qa->hold_time + qa->cache_grace_time * 3);
+			if (i == 1)
+				execlp("true", "true", NULL);
+			_exit(0);
+		}
+		if (write(fds[1], kids, sizeof(kids)) != sizeof(kids))
+			err(1, "write");
+		_exit(0);
+	}
+	if (read(fds[0], kids, sizeof(kids)) != sizeof(kids))
+		err(1, "read");
+	if (waitpid(a, NULL, 0) == -1)
+		err(1, "waitpid");
+	close(fds[0]);
+	close(fds[1]);
+
+	start = ns_clock();
+	for (seen = 0; seen != 3;) {
+		assert(ns_clock() - start < 10ULL * NS_PER_S);
+		qev = drain_any(&qq);
+		qp = qev->process;
+		if (qp == NULL)
+			continue;
+		if ((pid_t)qp->pid == kids[0] && (qev->events & QUARK_EV_EXIT)) {
+			assert(qp->parent != NULL);
+			assert((pid_t)qp->parent->pid == a);
+			assert(qp->parent->flags & QUARK_F_EXIT);
+			assert((pid_t)qp->proc_ppid == a);
+			assert(qp->group_leader == qp->parent);
+			assert(qp->session_leader == qp->parent);
+			seen |= 1;
+		} else if ((pid_t)qp->pid == kids[1] &&
+		    (qev->events & QUARK_EV_EXEC)) {
+			assert(qp->parent != NULL);
+			assert((pid_t)qp->parent->pid == getpid());
+			assert(qp->session_leader != NULL);
+			assert((pid_t)qp->session_leader->pid == a);
+			seen |= 2;
+		}
+	}
+	for (i = 0; i < 2; i++) {
+		if (waitpid(kids[i], NULL, 0) == -1)
+			err(1, "waitpid");
+	}
+	if (prctl(PR_SET_CHILD_SUBREAPER, 0) == -1)
+		err(1, "prctl");
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * With no grace time, a parent that exits right after it forks is still the
+ * parent in the events of its child, which come after the exit of the parent.
+ */
+static int
+t_relations_grace0(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	pid_t				 p, c;
+	int				 fds[2];
+	char				*buf, needle[64];
+	size_t				 len;
+
+	qa->flags |= QQ_RELATIONS;
+	qa->cache_grace_time = 0;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	if (pipe(fds) == -1)
+		err(1, "pipe");
+	if ((p = fork()) == -1)
+		err(1, "fork");
+	if (p == 0) {
+		if ((c = fork()) == -1)
+			err(1, "fork");
+		if (c == 0)
+			_exit(0);
+		if (write(fds[1], &c, sizeof(c)) != sizeof(c))
+			err(1, "write");
+		_exit(0);
+	}
+	if (read(fds[0], &c, sizeof(c)) != sizeof(c))
+		err(1, "read");
+	if (waitpid(p, NULL, 0) == -1)
+		err(1, "waitpid");
+	close(fds[0]);
+	close(fds[1]);
+
+	qev = drain_for_pid(&qq, c);
+	assert(qev->process->parent != NULL);
+	assert((pid_t)qev->process->parent->pid == p);
+	assert(quark_event_to_ecs(&qq, qev, &buf, &len) == 0);
+	snprintf(needle, sizeof(needle), "\"parent\":{\"pid\":%d,", p);
+	assert(strstr(buf, needle) != NULL);
+	free(buf);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
 static int
 t_min_agg1(const struct test *t, struct quark_queue *qq)
 {
@@ -5991,7 +6129,7 @@ t_fork_pid_reuse_cgroup(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue	 qq;
 	struct quark_container	*container;
-	struct quark_process	*qp;
+	struct quark_process	*qp, *old;
 	struct quark_ruleset	 ruleset;
 
 	quark_queue_init_bare(&qq);
@@ -6011,10 +6149,19 @@ t_fork_pid_reuse_cgroup(const struct test *t, struct quark_queue_attr *qa)
 	assert(!strcmp(qp->cgroup, "/system.slice/docker-abc.scope"));
 	assert(qp->container == container);
 
-	/* The owner exits, a new process reuses the PID without a cgroup. */
+	/*
+	 * The owner exits and a new process reuses the PID, without a cgroup.
+	 * The new process gets its own entry, the old one keeps its data but
+	 * loses its container link.
+	 */
 	assert(test_raw_task_event(&qq, RAW_EXIT_THREAD, 100, NULL) == qp);
 	assert(qp->flags & QUARK_F_EXIT);
-	assert(test_raw_task_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, NULL) == qp);
+	old = qp;
+	qp = test_raw_task_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, NULL);
+	assert(qp != old);
+	assert(quark_process_lookup(&qq, 100) == qp);
+	assert(!strcmp(old->cgroup, "/system.slice/docker-abc.scope"));
+	assert(old->container == NULL);
 	assert(qp->cgroup == NULL);
 	assert(qp->container == NULL);
 	assert(TAILQ_EMPTY(&container->processes));
@@ -6022,13 +6169,15 @@ t_fork_pid_reuse_cgroup(const struct test *t, struct quark_queue_attr *qa)
 	assert(!qp->container_id_parsed);
 
 	/* A reuse by a process in the same container links it again. */
-	assert(test_raw_task_event(&qq, RAW_WAKE_UP_NEW_TASK, 100,
-	    "/system.slice/docker-abc.scope") == qp);
+	assert(test_raw_task_event(&qq, RAW_EXIT_THREAD, 100, NULL) == qp);
+	qp = test_raw_task_event(&qq, RAW_WAKE_UP_NEW_TASK, 100,
+	    "/system.slice/docker-abc.scope");
 	assert(qp->container == container);
 
 	/* A reuse by a host process does not keep the link. */
-	assert(test_raw_task_event(&qq, RAW_WAKE_UP_NEW_TASK, 100,
-	    "/user.slice/user-1000.slice") == qp);
+	assert(test_raw_task_event(&qq, RAW_EXIT_THREAD, 100, NULL) == qp);
+	qp = test_raw_task_event(&qq, RAW_WAKE_UP_NEW_TASK, 100,
+	    "/user.slice/user-1000.slice");
 	assert(!strcmp(qp->cgroup, "/user.slice/user-1000.slice"));
 	assert(qp->container == NULL);
 	assert(TAILQ_EMPTY(&container->processes));
@@ -6036,12 +6185,655 @@ t_fork_pid_reuse_cgroup(const struct test *t, struct quark_queue_attr *qa)
 
 	/* Reusing a host PID also clears the cached host scope. */
 	assert(test_raw_task_event(&qq, RAW_EXIT_THREAD, 100, NULL) == qp);
-	assert(test_raw_task_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, NULL) == qp);
+	qp = test_raw_task_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, NULL);
 	assert(qp->cgroup == NULL);
 	assert(qp->host_scope == QUARK_RULE_SCOPE_INVALID);
 
 	quark_queue_close(&qq);
 	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
+/*
+ * A raw process event with the given parent, group and session ids. It's on a
+ * tty, so a session leader is the entry leader of its session.
+ */
+static struct raw_event *
+test_ids_raw(int type, u32 pid, u32 ppid, u32 pgid, u32 sid, u32 id_change)
+{
+	static u64		 time;
+	struct raw_event	*raw;
+	struct raw_task		*task;
+
+	raw = raw_event_alloc(type);
+	assert(raw != NULL);
+	raw->pid = pid;
+	raw->time = ++time;
+	task = &raw->task;
+	if (type == RAW_EXEC) {
+		raw->exec.flags |= RAW_EXEC_F_EXT;
+		task = &raw->exec.ext.task;
+	}
+	task->ppid = ppid;
+	task->pgid = pgid;
+	task->sid = sid;
+	task->id_change = id_change;
+	task->tty_major = 4;
+	task->tty_minor = 64;
+	/* As the backends do, the exit time is the event time */
+	if (type == RAW_EXIT_THREAD)
+		task->exit_time_event = raw->time;
+
+	return (raw);
+}
+
+/* Like test_ids_raw(), as kprobe sends it for thread tid of process pid */
+static struct raw_event *
+test_kprobe_raw(int type, u32 pid, u32 tid, u32 ppid, u32 pgid, u32 sid)
+{
+	struct raw_event	*raw;
+
+	raw = test_ids_raw(type, pid, ppid, pgid, sid, 0);
+	raw->opid = pid;
+	raw->tid = tid;
+
+	return (raw);
+}
+
+static struct quark_process *
+test_raw_event(struct quark_queue *qq, struct raw_event *raw)
+{
+	const struct quark_event	*qev;
+	u32				 pid;
+
+	pid = raw->pid;
+	assert(raw_event_insert(qq, raw) == 0);
+	qev = quark_queue_get_event(qq);
+	assert(qev != NULL);
+	assert(qev->process != NULL);
+	assert(qev->process->pid == pid);
+
+	return ((struct quark_process *)qev->process);
+}
+
+static struct quark_process *
+test_ids_event(struct quark_queue *qq, int type, u32 pid, u32 ppid, u32 pgid,
+    u32 sid, u32 id_change)
+{
+	return (test_raw_event(qq,
+	    test_ids_raw(type, pid, ppid, pgid, sid, id_change)));
+}
+
+/*
+ * With QQ_RELATIONS, an exited process is kept while another process points to
+ * it. The parent only changes on fork and exec.
+ */
+static int
+t_relations(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct quark_process_iter	 qi;
+	const struct quark_event	*qev;
+	const struct quark_process	*qp;
+	struct raw_event		*raw;
+	struct quark_process		*init, *p, *c;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_RELATIONS;
+	qq.flags |= QQ_ENTRY_LEADER;
+	/* No grace time, an exited process is only kept if pointed to */
+	qq.cache_grace_time = 0;
+
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 1, 0, 1, 1, 0);
+	raw->task.start_boottime = MS_TO_NS(1000);
+	init = test_raw_event(&qq, raw);
+	assert(init->parent == NULL);
+	assert(init->entry_leader == init);
+	p = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
+	assert(p->parent == init);
+	assert(p->group_leader == p);
+	assert(p->session_leader == p);
+	assert(p->entry_leader == p);
+	/* In seconds, as kprobe start times on older kernels, init's in ns */
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
+	raw->task.start_boottime = 2;
+	c = test_raw_event(&qq, raw);
+	assert(c->parent == p);
+	assert(c->group_leader == p);
+	assert(c->session_leader == p);
+	assert(c->entry_leader == p);
+	assert(p->refcnt == 4);
+
+	/* p exits, it's retained as c points to it, and drops its pointers */
+	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 100, 1, 100, 100, 0) == p);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(p->retained);
+	assert(qq.stats.retained_processes == 1);
+	assert(p->parent == NULL);
+	assert(init->refcnt == 0);
+
+	/* Only found through c, not by pid in lookups or other events */
+	assert(quark_process_lookup(&qq, 100) == NULL);
+	quark_process_iter_init(&qi, &qq);
+	while ((qp = quark_process_iter_next(&qi)) != NULL)
+		assert(qp != p);
+	raw = raw_event_alloc(RAW_PACKET);
+	assert(raw != NULL);
+	raw->pid = 100;
+	raw->packet.quark_packet = calloc(1, sizeof(struct quark_packet));
+	assert(raw->packet.quark_packet != NULL);
+	assert(raw_event_insert(&qq, raw) == 0);
+	qev = quark_queue_get_event(&qq);
+	assert(qev != NULL);
+	assert(qev->events == QUARK_EV_PACKET);
+	assert(qev->process == NULL);
+
+	/* The kernel moves c to init, c follows on exec, not on setuid */
+	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 1, 100, 100,
+	    QUARK_ID_CHANGE_SETUID) == c);
+	assert(c->parent == p);
+	assert(c->proc_ppid == 100);
+	assert(test_ids_event(&qq, RAW_EXEC, 101, 1, 100, 100, 0) == c);
+	assert(c->parent == init);
+	assert(c->proc_ppid == 1);
+	assert(c->entry_leader == init);
+	assert(c->session_leader == p);
+	assert(p->refcnt == 2);
+
+	/* setsid makes c its own leader, nothing points to p, it's freed */
+	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 1, 101, 101,
+	    QUARK_ID_CHANGE_SETSID) == c);
+	assert(c->group_leader == c);
+	assert(c->session_leader == c);
+	assert(quark_process_lookup(&qq, 100) == NULL);
+	assert(qq.stats.retained_processes == 0);
+
+	/* An exit doesn't change the parent either, then c is freed */
+	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 101, 50, 101, 101, 0) == c);
+	assert(c->proc_ppid == 1);
+	assert(c->parent == init);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(quark_process_lookup(&qq, 101) == NULL);
+	assert(init->refcnt == 0);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * A process whose pid was taken by a new process stays for those that point to
+ * it, and lookups of that pid find the new process. The new process can't be
+ * the parent of a process that started before it.
+ */
+static int
+t_relations_pid_reuse(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct raw_event	*raw;
+	struct quark_process	*p, *c, *n, *nc, *o;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_RELATIONS;
+	qq.cache_grace_time = 0;
+
+	p = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
+	c = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
+	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 100, 1, 100, 100, 0) == p);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(p->retained);
+
+	n = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
+	assert(n != p);
+	assert(quark_process_lookup(&qq, 100) == n);
+	assert(c->parent == p);
+	assert(p->pid == 100 && (p->flags & QUARK_F_EXIT));
+	nc = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 102, 100, 100, 100, 0);
+	assert(nc->parent == n);
+	assert(nc->session_leader == n);
+	/* c execs in the same session, it keeps p as its leader */
+	assert(test_ids_event(&qq, RAW_EXEC, 101, 1, 100, 100, 0) == c);
+	assert(c->session_leader == p);
+
+	/* c exits and is freed, so is p, n stays */
+	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 101, 1, 100, 100, 0) == c);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(quark_process_lookup(&qq, 101) == NULL);
+	assert(quark_process_lookup(&qq, 100) == n);
+
+	/* The parent of o isn't known, a process started after o took its pid */
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 103, 200, 103, 103, 0);
+	raw->task.start_boottime = MS_TO_NS(1000);
+	o = test_raw_event(&qq, raw);
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 200, 1, 200, 200, 0);
+	raw->task.start_boottime = MS_TO_NS(2000);
+	assert(test_raw_event(&qq, raw) != NULL);
+	assert(test_ids_event(&qq, RAW_ID_CHANGE, 103, 1, 103, 103,
+	    QUARK_ID_CHANGE_SETUID) == o);
+	assert(o->parent == NULL);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * With aggregation, the fork and exit of p are processed together, before the
+ * fork of its child. With no grace time, p must still be kept for its child,
+ * without delaying the removal of other things, as a container.
+ */
+static int
+t_relations_queued(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	const struct quark_process	*p;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_RELATIONS;
+	qq.cache_grace_time = 0;
+	assert(quark_queue_set_agg_matrix(&qq, RAW_WAKE_UP_NEW_TASK,
+	    RAW_EXIT_THREAD, quark_can_aggregate_single) == 0);
+	assert(quark_container_create(&qq, "docker://abc", NULL, NULL,
+	    NULL) != NULL);
+
+	assert(raw_event_insert(&qq,
+	    test_ids_raw(RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0)) == 0);
+	assert(raw_event_insert(&qq,
+	    test_ids_raw(RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0)) == 0);
+	assert(raw_event_insert(&qq,
+	    test_ids_raw(RAW_EXIT_THREAD, 100, 1, 100, 100, 0)) == 0);
+
+	qev = quark_queue_get_event(&qq);
+	assert(qev != NULL);
+	assert(qev->events == (QUARK_EV_FORK | QUARK_EV_EXIT));
+	p = qev->process;
+	/* Queued after p, freed while p still waits for its child */
+	assert(quark_container_remove(&qq, "docker://abc") == 0);
+	qev = quark_queue_get_event(&qq);
+	assert(qev != NULL);
+	assert(qev->process->pid == 101);
+	assert(qev->process->parent == p);
+	assert(quark_container_lookup(&qq, "docker://abc") == NULL);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(p->retained);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * An event for the pid of a retained process makes a new process, nothing finds
+ * the retained one by pid. A retained process points to nothing, so freeing it
+ * can't free another. Only the exit of the main thread ends a process.
+ */
+static int
+t_relations_retained_event(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct quark_process	*p, *c, *n;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_RELATIONS;
+	qq.cache_grace_time = 0;
+
+	p = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
+	c = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
+	/* c gets its own group, p joins it, they point to each other */
+	assert(test_ids_event(&qq, RAW_EXEC, 101, 100, 101, 100, 0) == c);
+	assert(test_ids_event(&qq, RAW_EXEC, 100, 1, 101, 100, 0) == p);
+	assert(p->group_leader == c);
+	assert(c->parent == p);
+
+	/* Another thread of p exits */
+	assert(test_raw_event(&qq,
+	    test_kprobe_raw(RAW_EXIT_THREAD, 100, 102, 1, 101, 100)) == p);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(!p->retained);
+	assert(quark_process_lookup(&qq, 100) == p);
+
+	/* The main thread exits, p is retained for c, and drops its pointers */
+	assert(test_raw_event(&qq,
+	    test_kprobe_raw(RAW_EXIT_THREAD, 100, 100, 1, 101, 100)) == p);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(p->retained);
+	assert(p->group_leader == NULL);
+	/* A process took the pid of p, we missed its fork, it's not p */
+	assert(test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 104, 100, 104, 104,
+	    0)->parent == NULL);
+
+	/* The other thread execs, that's a new process, not p */
+	n = test_raw_event(&qq,
+	    test_kprobe_raw(RAW_EXEC, 100, 100, 1, 101, 100));
+	assert(n != p);
+	assert(n->group_leader == c);
+	assert(quark_process_lookup(&qq, 100) == n);
+
+	/* c exits and is retained for n, p is freed */
+	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 101, 100, 101, 100,
+	    0) == c);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(c->retained);
+	assert(c->parent == NULL);
+	assert(qq.stats.retained_processes == 1);
+
+	/*
+	 * Another thread of n exits and we miss the exit of its main thread. A
+	 * fork that reuses the pid still frees n, and c with it.
+	 */
+	assert(test_raw_event(&qq,
+	    test_kprobe_raw(RAW_EXIT_THREAD, 100, 103, 1, 101, 100)) == n);
+	assert(test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100,
+	    0) != n);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(qq.stats.retained_processes == 0);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * A process points to at most four others. They are kept after they exit, but
+ * keep nothing themselves, not even their env.
+ */
+static int
+t_relations_bound(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct quark_process	*p, *l[3];
+	struct raw_event	*raw;
+	u32			 e, i;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_RELATIONS;
+	qq.flags |= QQ_ENTRY_LEADER;
+	qq.cache_grace_time = 0;
+
+	for (i = 0; i < 3; i++) {
+		e = 100 + i * 10;
+		/* e leads a session on a tty, so it's an entry leader */
+		test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, e, 1, e, e, 0);
+		/* s inherits e as entry leader and calls setsid */
+		test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, e + 1, e, e, e, 0);
+		test_ids_event(&qq, RAW_ID_CHANGE, e + 1, e, e + 1, e + 1,
+		    QUARK_ID_CHANGE_SETSID);
+		/* g calls setpgid, which shows on its next event */
+		test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, e + 2, e + 1, e + 1,
+		    e + 1, 0);
+		test_ids_event(&qq, RAW_ID_CHANGE, e + 2, e + 1, e + 2, e + 1,
+		    QUARK_ID_CHANGE_SETUID);
+		raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, e + 3, e + 2, e + 2,
+		    e + 1, 0);
+		raw->task.env = strdup("A=1");
+		assert(raw->task.env != NULL);
+		raw->task.env_len = sizeof("A=1");
+		p = test_raw_event(&qq, raw);
+		assert(p->env != NULL);
+		/* The leaf points to four different processes */
+		l[i] = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, e + 4, e + 3,
+		    e + 2, e + 1, 0);
+		assert(l[i]->parent == p);
+		assert(l[i]->group_leader->pid == e + 2);
+		assert(l[i]->session_leader->pid == e + 1);
+		assert(l[i]->entry_leader->pid == e);
+		/* They all exit */
+		test_ids_event(&qq, RAW_EXIT_THREAD, e, 1, e, e, 0);
+		test_ids_event(&qq, RAW_EXIT_THREAD, e + 1, 1, e + 1, e + 1, 0);
+		test_ids_event(&qq, RAW_EXIT_THREAD, e + 2, 1, e + 2, e + 1, 0);
+		test_ids_event(&qq, RAW_EXIT_THREAD, e + 3, 1, e + 2, e + 1, 0);
+	}
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(qq.stats.retained_processes == 12);
+	assert(p->retained);
+	assert(p->parent == NULL);
+	assert(p->env == NULL);
+	for (i = 0; i < 3; i++) {
+		assert(l[i]->parent->retained);
+		assert(l[i]->group_leader->retained);
+		assert(l[i]->session_leader->retained);
+		assert(l[i]->entry_leader->retained);
+	}
+
+	/* The leaves exit, everything is freed */
+	for (i = 0; i < 3; i++) {
+		e = 100 + i * 10;
+		test_ids_event(&qq, RAW_EXIT_THREAD, e + 4, 1, e + 2, e + 1, 0);
+	}
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(qq.stats.retained_processes == 0);
+	for (i = 0; i < 50; i++)
+		assert(quark_process_lookup(&qq, 100 + i) == NULL);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * A setsid aggregated into an earlier event of its process drops the old
+ * session leader before a fork from before the setsid is processed. The old
+ * leader is freed at once, and the child of that fork has its group and session
+ * leaders unknown.
+ */
+static int
+t_relations_release(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct quark_process	*p, *c, *d;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_RELATIONS;
+	qq.cache_grace_time = 0;
+	assert(quark_queue_set_agg_matrix(&qq, RAW_ID_CHANGE, RAW_ID_CHANGE,
+	    quark_can_aggregate_mult) == 0);
+
+	/* p leads the session of its grandchild c, p and its child exit */
+	p = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
+	test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
+	c = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 102, 101, 100, 100, 0);
+	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 100, 1, 100, 100, 0) == p);
+	test_ids_event(&qq, RAW_EXIT_THREAD, 101, 1, 100, 100, 0);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(p->retained);
+	assert(p->refcnt == 2);
+	/* p and 101, the parent of c, are retained */
+	assert(qq.stats.retained_processes == 2);
+
+	/* c forks d, then calls setsid, aggregated into an earlier setuid */
+	assert(raw_event_insert(&qq, test_ids_raw(RAW_ID_CHANGE, 102, 1, 100,
+	    100, QUARK_ID_CHANGE_SETUID)) == 0);
+	assert(raw_event_insert(&qq,
+	    test_ids_raw(RAW_WAKE_UP_NEW_TASK, 103, 102, 100, 100, 0)) == 0);
+	assert(raw_event_insert(&qq, test_ids_raw(RAW_ID_CHANGE, 102, 1, 102,
+	    102, QUARK_ID_CHANGE_SETSID)) == 0);
+	assert(quark_queue_get_event(&qq)->process == c);
+	assert(c->session_leader == c);
+	assert(qq.stats.retained_processes == 1);
+	d = (struct quark_process *)quark_queue_get_event(&qq)->process;
+	assert(d->pid == 103);
+	assert(d->group_leader == NULL);
+	assert(d->session_leader == NULL);
+	assert(quark_queue_get_event(&qq) == NULL);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * The group and session are taken from every event, as setpgid has no event of
+ * its own. An orphan keeps its original parent. A parent or leader not found so
+ * far is looked for again on a later event. The leader of a group the process
+ * joins later is looked up by pid, as the group of its parent with that id
+ * might be gone.
+ */
+static int
+t_relations_ids(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct raw_event	*raw;
+	struct quark_process	*p, *c, *n;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_RELATIONS;
+	/* An exited p keeps its pointers during its grace time */
+	qq.cache_grace_time = MS_TO_NS(60000);
+
+	/*
+	 * The fork of c is seen before the fork of p. p started first, but its
+	 * start time is later than the one of c, which was read from /proc and
+	 * rounded down to a clock tick.
+	 */
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
+	raw->task.start_boottime = MS_TO_NS(1000);
+	c = test_raw_event(&qq, raw);
+	assert(c->parent == NULL);
+	assert(c->session_leader == NULL);
+	raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
+	raw->task.start_boottime = MS_TO_NS(1005);
+	p = test_raw_event(&qq, raw);
+	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 100, 100, 100,
+	    QUARK_ID_CHANGE_SETUID) == c);
+	assert(c->parent == p);
+	assert(c->group_leader == p);
+	assert(c->session_leader == p);
+
+	/* c calls setpgid, which shows on its next event */
+	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 100, 101, 100,
+	    QUARK_ID_CHANGE_SETGID) == c);
+	assert(c->group_leader == c);
+	assert(c->session_leader == p);
+	assert(c->proc_pgid == 101);
+
+	/* p exits, the kernel moves c to init, and c calls setsid */
+	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 100, 1, 100, 100, 0) == p);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 1, 101, 101,
+	    QUARK_ID_CHANGE_SETSID) == c);
+	assert(c->parent == p);
+	assert(c->proc_ppid == 100);
+	assert(c->group_leader == c);
+	assert(c->session_leader == c);
+	assert(c->proc_pgid == 101);
+	assert(c->proc_sid == 101);
+
+	/* A child of c takes the free pid 100 and leads a new group c joins */
+	n = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 101, 100, 101, 0);
+	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 1, 100, 101,
+	    QUARK_ID_CHANGE_SETUID) == c);
+	assert(c->group_leader == n);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * Without QQ_RELATIONS, processes don't point to each other and nothing is kept
+ * after its grace time. The parent follows the kernel on every event, and a
+ * reused pid still gets a new process.
+ */
+static int
+t_relations_off(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct quark_process	*p, *c, *n;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_ENTRY_LEADER;
+	qq.cache_grace_time = 0;
+
+	p = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
+	c = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
+	assert(c->parent == NULL);
+	assert(c->group_leader == NULL);
+	assert(c->session_leader == NULL);
+	assert(c->entry_leader == NULL);
+	assert(c->proc_entry_leader == 100);
+	assert(p->refcnt == 0);
+
+	/* p exits and is freed at once */
+	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 100, 1, 100, 100, 0) == p);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(quark_process_lookup(&qq, 100) == NULL);
+	assert(qq.stats.retained_processes == 0);
+
+	/* c takes its current parent from any event */
+	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 1, 100, 100,
+	    QUARK_ID_CHANGE_SETUID) == c);
+	assert(c->proc_ppid == 1);
+
+	/* c exits, within its grace time a new process reuses its pid */
+	qq.cache_grace_time = UINT64_MAX;
+	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 101, 1, 100, 100, 0) == c);
+	n = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 101, 1, 101, 101, 0);
+	assert(n != c);
+	assert(c->flags & QUARK_F_EXIT);
+	assert((n->flags & QUARK_F_EXIT) == 0);
+	assert(quark_process_lookup(&qq, 101) == n);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * An inherited entry leader is the one of the parent, even after its pid was
+ * taken by another process, or by the process itself.
+ */
+static int
+t_relations_entry_reuse(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	struct quark_process		*e, *c, *d, *x;
+	char				*buf;
+	size_t				 len;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_RELATIONS;
+	qq.flags |= QQ_ENTRY_LEADER;
+	qq.cache_grace_time = 0;
+
+	e = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 1, 100, 100, 0);
+	assert(e->entry_leader == e);
+	d = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 101, 100, 100, 100, 0);
+	assert(d->entry_leader == e);
+	c = test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 102, 100, 100, 100, 0);
+	/* d leaves the session but keeps its entry leader, e exits */
+	assert(test_ids_event(&qq, RAW_ID_CHANGE, 101, 100, 101, 101,
+	    QUARK_ID_CHANGE_SETSID) == d);
+	assert(test_ids_event(&qq, RAW_EXIT_THREAD, 100, 1, 100, 100, 0) == e);
+	assert(quark_queue_get_event(&qq) == NULL);
+	assert(e->retained);
+	assert(d->entry_leader == e);
+	/*
+	 * kprobe reports a new thread of c as a fork. The parent of c, e, is
+	 * retained and no longer points to its own entry leader, c keeps e all
+	 * the same.
+	 */
+	assert(test_raw_event(&qq, test_kprobe_raw(RAW_WAKE_UP_NEW_TASK, 102,
+	    103, 1, 100, 100)) == c);
+	assert(c->entry_leader == e);
+
+	/* d forks x, which gets the pid of e */
+	assert(raw_event_insert(&qq,
+	    test_ids_raw(RAW_WAKE_UP_NEW_TASK, 100, 101, 101, 101, 0)) == 0);
+	qev = quark_queue_get_event(&qq);
+	assert(qev != NULL);
+	x = (struct quark_process *)qev->process;
+	assert(x != e);
+	assert(x->proc_entry_leader == 100);
+	assert(x->entry_leader == e);
+	assert(quark_event_to_ecs(&qq, qev, &buf, &len) == 0);
+	assert(strstr(buf, "\"same_as_process\":true") == NULL);
+	assert(strstr(buf, "\"same_as_process\":false") != NULL);
+	free(buf);
+
+	quark_queue_close(&qq);
 
 	return (0);
 }
@@ -10094,10 +10886,23 @@ struct test all_tests[] = {
 	T(t_kube_container_attach),
 	T(t_kube_pod_attach),
 	T(t_fork_pid_reuse_cgroup),
+	T(t_relations),
+	T(t_relations_pid_reuse),
+	T(t_relations_queued),
+	T(t_relations_retained_event),
+	T(t_relations_bound),
+	T(t_relations_release),
+	T(t_relations_ids),
+	T(t_relations_entry_reuse),
+	T(t_relations_off),
 	T_EBPF(t_namespace),
 	T_KPROBE(t_namespace),
 	T_EBPF(t_cache_grace),
 	T_KPROBE(t_cache_grace),
+	T_EBPF(t_relations_orphan),
+	T_KPROBE(t_relations_orphan),
+	T_EBPF(t_relations_grace0),
+	T_KPROBE(t_relations_grace0),
 	T_EBPF(t_min_agg),
 	T_KPROBE(t_min_agg),
 	T_EBPF(t_set_agg_matrix),
