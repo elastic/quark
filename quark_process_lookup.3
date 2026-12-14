@@ -29,17 +29,20 @@ At the time of this writing, this is hardcoded to 4 seconds.
 .Pp
 With
 .Dv QQ_RELATIONS ,
-a process that exited can be kept for longer while another process is related
-to it, see
-.Em parent
-in
-.Xr quark_queue_get_event 3 ,
-but past the grace time
+a process that exited is kept for longer while it is the parent or a leader of
+another process, but after the grace time
 .Nm
-doesn't return it, it's only reachable through those relations.
-If a new process reused its pid,
+no longer returns it: it is only reachable through the
+.Em parent ,
+.Em group_leader ,
+.Em session_leader
+and
+.Em entry_leader
+members of that process, see
+.Xr quark_queue_get_event 3 .
+If a new process reused the pid,
 .Nm
-returns the new one.
+returns the new process.
 .Sh RETURN VALUES
 Returns a pointer to the internal process if found.
 The pointer points to the internal process used by quark, therefore, its

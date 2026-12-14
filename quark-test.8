@@ -7,7 +7,7 @@
 .Sh SYNOPSIS
 .Nm quark-test
 .Op Fl 1bKkRtv
-.Op Fl x Ar test
+.Op Fl x Ar test Ns Op , Ns Ar ...
 .Op Ar tests ...
 .Nm quark-test
 .Fl h
@@ -73,10 +73,11 @@ Increase
 can be issued multiple times.
 .It Fl V
 Print version and exit.
-.It Fl x Ar test
+.It Fl x Ar test Ns Op , Ns Ar ...
 Exclude
 .Ar test
-from the run, can be specified multiple times.
+from the run, or each test of a comma separated list, can be specified
+multiple times.
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width Ds

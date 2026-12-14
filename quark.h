@@ -22,6 +22,9 @@
 /* Shared quark_rule definitions are in nova.h */
 #include "nova.h"
 
+/* Rule engine, uses nova.h */
+#include "ruleset.h"
+
 /* Misc */
 #ifndef ALIGN_UP
 #define ALIGN_UP(_p, _b) (((u64)(_p) + ((_b) - 1)) & ~((_b) - 1))
@@ -42,9 +45,6 @@ struct quark_sockaddr;
 struct quark_queue;
 struct quark_queue_attr;
 struct quark_queue_stats;
-struct quark_ruleset;
-struct quark_rule;
-struct quark_rule_field;
 typedef int (*quark_can_aggregate_fn)(struct quark_queue *,
     struct raw_event *, struct raw_event *);
 struct raw_event	*raw_event_alloc(int);
@@ -92,16 +92,6 @@ struct quark_container	*quark_container_create(struct quark_queue *,
 			     const char *);
 int			 quark_pod_remove(struct quark_queue *, const char *);
 int			 quark_container_remove(struct quark_queue *, const char *);
-void			 quark_ruleset_init(struct quark_ruleset *);
-void			 quark_ruleset_clear(struct quark_ruleset *);
-int			 quark_ruleset_parse(struct quark_ruleset *, FILE *,
-			     char *, size_t);
-struct quark_rule	*quark_ruleset_append_rule(struct quark_ruleset *,
-			     int, u64);
-int			 quark_rule_match_field(struct quark_rule *,
-			     struct quark_rule_field);
-struct quark_rule	*quark_ruleset_match(struct quark_ruleset *,
-			     struct quark_event *);
 int			 quark_queue_set_agg_matrix(struct quark_queue *,
 			     int, int, quark_can_aggregate_fn);
 /* Can aggregate only one value (sits alone) */
@@ -124,6 +114,7 @@ int			 quark_can_aggregate_tty(struct quark_queue *,
 struct cJSON;
 void		 quark_queue_init_bare(struct quark_queue *);
 int		 parse_container_cgroup(const char *, char *, size_t);
+int		 cgroup_is_host(const char *);
 const char	*process_container_id(struct quark_process *);
 void		 process_set_cgroup(struct quark_process *, char **);
 void		 link_container_data(struct quark_queue *,
@@ -404,6 +395,7 @@ struct raw_packet {
 #define QUARK_FILE_CH_PERMS	(1 << 1)
 #define QUARK_FILE_CH_OWNER	(1 << 2)
 #define QUARK_FILE_CH_XATTRS	(1 << 3)
+#define QUARK_FILE_CH_OPEN_WRITE	(1 << 4)
 
 struct quark_file {
 	const char	*path;		/* points to storage + 0 */
@@ -612,6 +604,7 @@ struct quark_event {
 #define QUARK_ID_CHANGE_SETUID		(1 << 1)
 #define QUARK_ID_CHANGE_SETGID		(1 << 2)
 	u32				 id_change;
+	u64				 tags;		/* QUARK_TAG_* */
 };
 
 /*
@@ -648,7 +641,6 @@ enum {
 enum gc_type {
 	GC_INVALID,
 	GC_PROCESS,
-	GC_RELEASED,
 	GC_SOCKET,
 	GC_POD,
 	GC_CONTAINER,
@@ -726,14 +718,18 @@ struct quark_process {
 	struct quark_container *container;
 	char	*env;
 	size_t	 env_len;
-	/* Relations, NULL if unknown, kept while pointed to */
+	enum quark_rule_scope host_scope;	/* cached host or unknown scope */
+	/*
+	 * With QQ_RELATIONS, the parent and leaders, NULL if unknown. An exited
+	 * process is kept while others point to it, so these stay valid.
+	 */
 	struct quark_process	*parent;
 	struct quark_process	*group_leader;
 	struct quark_process	*session_leader;
 	struct quark_process	*entry_leader;
-	u32	 refcnt;	/* relations pointing to us */
-	u32	 retained;	/* grace time over, freed when refcnt reaches 0 */
-	u64	 gc_until;	/* queued events up to this might need us */
+	u32	 refcnt;	/* pointers to us from other processes */
+	u32	 retained;	/* exited, kept while refcnt > 0 */
+	u64	 gc_until;	/* freed after queued events up to this time */
 };
 
 struct quark_process_iter {
@@ -882,56 +878,6 @@ struct quark_group {
 };
 
 /*
- * post points into pre
- */
-struct quark_wild {
-	char	*pre;		/* user input, like foo*bar */
-	size_t	 pre_len;
-	char	*post;
-	size_t	 post_len;
-};
-
-/* Rule Field */
-struct quark_rule_field {
-	u64		 code;
-	union {
-		u32			 pid;
-		u64			 poison_tag;
-		struct quark_wild	 wild;
-		u32			 id;
-		char			 comm[16];
-	};
-};
-
-struct quark_rule {
-	struct quark_rule_field	*fields;	/* fields that must match */
-	size_t			 n_fields;	/* number of fields */
-	int			 action;	/* QUARK_RA_* */
-	u64			 poison_tag;	/* tag used for SETTING poison */
-	u64			 evals;		/* counter */
-	u64			 hits;		/* counter */
-	u_int			 number;	/* starting from 0 */
-};
-
-struct quark_ruleset {
-	struct quark_rule	*rules;
-	size_t			 n_rules;
-};
-
-struct quark_parser_ctx {
-	struct quark_ruleset	 *ruleset;		/* parser output */
-	struct quark_rule	 *cur_rule;		/* current rule we're processing */
-	FILE			 *in;			/* input file */
-	char			**allocs;		/* arena for parser allocations */
-	size_t			  n_allocs;		/* size of the arena */
-	int			  sentnl;		/* if we sent nl uppon EOF */
-	u_long			  lineno;		/* line number */
-	u_long			  colno;		/* column number */
-	int			  error;		/* if the parser errored out */
-	char			  errorbuf[1024];	/* the parser error */
-};
-
-/*
  * General system information, static and stored in quark_queue.
  */
 struct quark_sysinfo {
@@ -964,7 +910,7 @@ struct quark_queue_stats {
 	u64	non_aggregations;
 	u64	lost;
 	u64	garbage_collections;
-	u64	retained_processes; /* exited, kept only for relations */
+	u64	retained_processes; /* exited, kept as others point to them */
 	u64	stale_process_events; /* dropped, older process on a reused pid */
 	u64	bpf_state_lost; /* discarded/rejected BPF invocation frames */
 	u64	bpf_metadata_lost; /* metadata capture failed for an operation */
@@ -1008,6 +954,16 @@ struct quark_queue_attr {
 	size_t			 max_env;		/* max process environment in bytes */
 	int			 kubefd;		/* quark-kube-talker pipe, -1 disables */
 	struct quark_ruleset	*ruleset;		/* active ruleset */
+/* File event classes, which modify events QQ_FILE collects */
+#define QQ_FE_WRITE		(1 << 0)	/* each write(2), writev(2) */
+#define QQ_FE_TRUNCATE		(1 << 1)
+#define QQ_FE_CHMOD		(1 << 2)
+#define QQ_FE_CHOWN		(1 << 3)
+#define QQ_FE_OPEN_WRITE	(1 << 4)	/* each open for write */
+#define QQ_FE_ALL		(QQ_FE_WRITE|QQ_FE_TRUNCATE|QQ_FE_CHMOD|QQ_FE_CHOWN|\
+				 QQ_FE_OPEN_WRITE)
+#define QQ_FE_DEFAULT		(QQ_FE_WRITE|QQ_FE_TRUNCATE|QQ_FE_CHMOD|QQ_FE_CHOWN)
+	int			 file_events;		/* QQ_FE_*, 0 is QQ_FE_DEFAULT */
 };
 
 /*
@@ -1020,7 +976,6 @@ struct quark_queue {
 	struct process_by_pid		 process_by_pid;
 	struct gc_queue			 event_gc;
 	struct gc_queue			 process_gc;	/* in exit order */
-	struct gc_queue			 release_gc;	/* retained, nothing points to */
 	struct socket_by_src_dst	 socket_by_src_dst;
 	struct passwd_by_uid		 passwd_by_uid;
 	struct group_by_gid		 group_by_gid;
@@ -1039,6 +994,7 @@ struct quark_queue {
 	u64				 cache_grace_time;	/* in ns */
 	int				 hold_time;		/* in ms */
 	size_t				 max_env;		/* max process environment in bytes */
+	int				 file_events;		/* QQ_FE_*, never 0 */
 	struct quark_kube		*qkube;			/* NULL if disabled */
 	int				 epollfd;
 	/* Backend related state */

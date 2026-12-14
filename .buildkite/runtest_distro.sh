@@ -24,7 +24,6 @@ echo installing packages...
 sudo apt-get -o Acquire::Retries=5 -qq install -y --no-install-recommends	\
      cpio						\
      cpu-checker					\
-     lynx 						\
      qemu-system-x86					\
      qemu-kvm						\
      rpm2cpio						\

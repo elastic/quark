@@ -76,9 +76,13 @@ cleanup()	{ [[ -d "$TMPDIR" ]] && rm -rf "$TMPDIR"; }
 trap cleanup EXIT
 
 log "Fetching package list from $URL"
-RPMURL=$(lynx -dump -listonly "$URL"|grep "$KPKG") || die "Can't fetch package list"
-RPMURL=${RPMURL##* }
-RPM=$(basename "$RPMURL")
+# Give up on a stalled mirror: no connection in 30s, no listing in 60s.
+RPM=$(curl -fsSL --connect-timeout 30 --max-time 60 "$URL/" |
+    grep -o "href=\"$KPKG[^\"]*\.rpm\"" | tail -1) ||
+    die "Can't fetch package list"
+RPM=${RPM#href=\"}
+RPM=${RPM%\"}
+RPMURL="$URL/$RPM"
 if [[ $RHELVER == 7.* ]]; then
 	# el7 ships vmlinuz in /boot of the kernel package
 	VMLINUZ=${RPM##kernel-}
@@ -94,7 +98,9 @@ log "Downloading kernel RPM: $RPM"
 log "Target vmlinuz: $VMLINUZ"
 
 cd "$TMPDIR"
-curl -s "$RPMURL" | rpm2cpio - | cpio -idm
+# Give up on a stalled mirror: under 1KiB/s for 60s.
+curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$RPMURL" |
+    rpm2cpio - | cpio -idm
 cd -
 
 [[ -f "$VMLINUZ" ]] || die "vmlinuz not found: $VMLINUZ"
