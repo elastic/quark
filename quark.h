@@ -988,7 +988,6 @@ struct quark_queue {
 	quark_can_aggregate_fn		 agg_matrix[RAW_NUM_TYPES][RAW_NUM_TYPES];
 	int				 flags;
 	u8				 entity_key[16];	/* boot id, see entity_key_init() */
-	u64				 timens_boottime;	/* see timens_boottime() */
 	int				 length;
 	int				 max_length;
 	u64				 cache_grace_time;	/* in ns */

@@ -403,18 +403,6 @@ Changes from 0.11 to 0.12
   o The Go bindings (go/quark) learned Proc.EntityID, mirroring
     quark_process.proc_entity_id, which is now documented in
     quark_queue_get_event(3). It is the ECS process.entity_id.
-  o quark_process.proc_entity_id is computed differently. A process now
-    gets the same id whether quark learned about it from an event or
-    from /proc, and ids no longer repeat across hosts or boots, see
-    quark_queue_get_event(3). It is still 16 characters, but every id
-    changes: a process running across the upgrade gets a new id, so its
-    events from before and after the upgrade don't share a
-    process.entity_id. If the boot id can't be read, a warning is
-    printed and ids are only unique within one host and boot.
-  o When quark runs in a time namespace, proc_time_boot of a process
-    seen by an event now includes the boottime offset of the namespace,
-    as /proc does since Linux 5.11, so both give the same value.
-    Kernels whose /proc doesn't include the offset are unchanged.
   o Improve handling of re-used pids. When quark misses the exit of a
     process and a new process gets its pid, the new process now gets its
     own quark_process{} and proc_entity_id. It used to take over the
@@ -508,3 +496,15 @@ Changes from 0.11 to 0.12
     parent either. If the main thread exits first and another thread
     lives on for more than cache_grace_time, the process stays in the
     cache until its pid is reused.
+  o BREAKING: With the KPROBE backend on Linux before 3.17, proc_time_boot
+    of processes seen by events is now in nanoseconds, it was in
+    seconds. It also comes from the thread group leader, not from the
+    task that caused the event.
+  o BREAKING: quark_process.proc_entity_id is computed differently. A
+    process now gets the same id whether quark learned about it from an
+    event or from /proc, and ids no longer repeat across hosts or boots,
+    see quark_queue_get_event(3). It is still 16 characters, but every
+    id changes: a process running across the upgrade gets a new id, so
+    its events from before and after the upgrade don't share a
+    process.entity_id. If the boot id can't be read, a warning is
+    printed and ids are only unique within one host and boot.

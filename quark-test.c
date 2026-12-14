@@ -1952,40 +1952,6 @@ t_entity_id(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * The same from a time namespace, where /proc start times are shifted from 5.11
- * on and the ones in events are not.
- */
-static int
-t_entity_id_timens(const struct test *t, struct quark_queue_attr *qa)
-{
-	FILE	*f;
-	pid_t	 child;
-	int	 status;
-
-#ifndef CLONE_NEWTIME
-#define CLONE_NEWTIME	0x00000080
-#endif
-	if (unshare(CLONE_NEWTIME) == -1) {
-		warn("%s: unshare(CLONE_NEWTIME), skipping", __func__);
-		return (0);
-	}
-	if ((f = fopen("/proc/self/timens_offsets", "w")) == NULL)
-		err(1, "timens_offsets");
-	if (fprintf(f, "boottime 100000 0\n") < 0 || fclose(f) != 0)
-		err(1, "write timens_offsets");
-	/* Only our children are in the new namespace */
-	if ((child = fork()) == -1)
-		err(1, "fork");
-	if (child == 0)
-		_exit(t_entity_id(t, qa));
-	if (waitpid(child, &status, 0) == -1)
-		err(1, "waitpid");
-	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-
-	return (0);
-}
-
-/*
  * Queues a made up process event, as if the kernel had sent it. inject_task()
  * also returns the event quark makes of it.
  */
@@ -11233,8 +11199,6 @@ struct test all_tests[] = {
 	T(t_siphash),
 	T_EBPF(t_entity_id),
 	T_KPROBE(t_entity_id),
-	T_EBPF(t_entity_id_timens),
-	T_KPROBE(t_entity_id_timens),
 	T_EBPF(t_entity_id_pid_reuse),
 	T_KPROBE(t_entity_id_pid_reuse),
 	T_EBPF(t_entity_id_thread),

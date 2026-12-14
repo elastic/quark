@@ -255,8 +255,8 @@ and id from its first fork, exec, exit, id change or getpid event.
 Two processes that get the same
 .Em pid
 within one clock tick are not told apart and get the same id.
-Start times are the ones of the time namespace quark runs in, an id is not
-comparable with one made in another time namespace.
+If the boot id can't be read a warning is printed, the id is then only unique
+within one host and boot.
 .It Dv QUARK_F_EXIT
 .Em exit_code
 and
