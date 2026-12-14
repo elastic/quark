@@ -411,10 +411,6 @@ Changes from 0.11 to 0.12
     events from before and after the upgrade don't share a
     process.entity_id. If the boot id can't be read, a warning is
     printed and ids are only unique within one host and boot.
-  o When quark runs in a time namespace, proc_time_boot of a process
-    seen by an event now includes the boottime offset of the namespace,
-    as /proc does since Linux 5.11, so both give the same value.
-    Kernels whose /proc doesn't include the offset are unchanged.
   o quark_queue_attr{} got a file_events member, a mask of QQ_FE_*
     that selects which modify events QQ_FILE collects: QQ_FE_WRITE,
     QQ_FE_TRUNCATE, QQ_FE_CHMOD and QQ_FE_CHOWN. Zero, what
