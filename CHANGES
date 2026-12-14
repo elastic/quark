@@ -522,7 +522,9 @@ Changes from 0.11 to 0.12
     Required hook failures fail initialization. Consumer and trusted-pid
     suppression apply at operation entry. Further lifecycle commands and
     helper metadata will be added in subsequent changes.
-    QQ_BPF retains the tracefs access needed for statistics and cleanup
-    after dropping privileges.
+    QQ_BPF retains read access to tracefs statistics after dropping
+    privileges. Removing unused named probes still needs write access;
+    otherwise a later privileged initialization creates named probes
+    and reclaims the unused definitions.
     QUARK_BTF_PATH selects the BTF used for quark's own relocations and
     BPF operation-boundary selection as well as libbpf's relocations.

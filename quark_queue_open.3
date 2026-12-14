@@ -168,11 +168,17 @@ and writable, already mounted tracefs with kprobe events and profiles.
 It uses named return probes with
 .Dv QUARK_BPF_RETPROBE_MAXACTIVE
 concurrent instances per boundary.
-The queue retains the tracefs descriptors needed to refresh statistics and
-remove its probes after the caller drops privileges.
-Normal close and failed initialization remove the consumer's events;
-events left by a crash, SIGKILL, or a forked child that still holds inherited
-perf descriptors remain until a later queue initialization can remove them.
+The queue retains read-only tracefs profile descriptors to refresh statistics
+after the caller drops privileges.
+Writable descriptors to
+.Pa kprobe_events
+are closed after each command.
+Normal close and failed initialization release the queue's perf handles and
+remove its named probes if the caller still has write access to tracefs.
+If that access was dropped, the unused definitions remain until a later
+privileged queue initialization creates named probes and removes them.
+Definitions left by a crash, SIGKILL, or a forked child that still holds
+inherited perf descriptors are reclaimed in the same way.
 The child must close its descriptors or exit before removal can succeed.
 This does not require enabling BPF LSM.
 See
