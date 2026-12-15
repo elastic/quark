@@ -335,7 +335,7 @@ Changes from 0.11 to 0.12
     rule language.
   o BREAKING: A rule with an unquoted { or } in a value now fails to
     load, { and } are the tokens of value lists. Quote such a value, as
-    in drop on pod.name "a{b}", or escape the brace with \.
+    in "drop on pod.name "a{b}"", or escape the brace with \.
   o A rule value spelled like pass, drop, on, tag or except needs no
     quotes, as in drop on pod.name tag. A value spelled like a field
     name, including poison, or like any must still be quoted. A word
