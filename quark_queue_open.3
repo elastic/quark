@@ -244,15 +244,14 @@ makes, like a shared
 .Lk https://man7.org/linux/man-pages/man2/fallocate.2.html fallocate(2)
 or io_uring.
 It does not cover every truncation.
-An open with
+.Lk https://man7.org/linux/man-pages/man2/truncate.2.html truncate(2)
+opens no file, and an open with
 .Dv O_RDONLY
 and
 .Dv O_TRUNC
 empties the file without opening it for write;
 .Dv QQ_FE_TRUNCATE
-reports that one.
-.Lk https://man7.org/linux/man-pages/man2/truncate.2.html truncate(2)
-opens no file and is reported by no class.
+reports both.
 The open that creates the file gives the create event only.
 An open with
 .Dv O_TMPFILE ,
