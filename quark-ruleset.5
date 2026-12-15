@@ -391,8 +391,13 @@ field puts every event in exactly one of three scopes:
 .Bl -tag -width "container"
 .It Cm container
 The last component of the process cgroup is a container scope of the
-systemd cgroup driver,
-.Pa <runtime>-<id>.scope ,
+systemd cgroup driver:
+.Pa docker-<id>.scope ,
+.Pa crio-<id>.scope ,
+.Pa libpod-<id>.scope ,
+.Pa cri-containerd-<id>.scope
+or
+.Pa containerd-<id>.scope ,
 where
 .Ar id
 is the container ID in lowercase hex.

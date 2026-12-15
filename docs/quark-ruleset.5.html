@@ -343,8 +343,11 @@ drop on any</pre>
 <dl class="Bl-tag">
   <dt id="container"><a class="permalink" href="#container"><code class="Cm">container</code></a></dt>
   <dd>The last component of the process cgroup is a container scope of the
-      systemd cgroup driver,
-      <span class="Pa">&lt;runtime&gt;-&lt;id&gt;.scope</span>, where
+      systemd cgroup driver: <span class="Pa">docker-&lt;id&gt;.scope</span>,
+      <span class="Pa">crio-&lt;id&gt;.scope</span>,
+      <span class="Pa">libpod-&lt;id&gt;.scope</span>,
+      <span class="Pa">cri-containerd-&lt;id&gt;.scope</span> or
+      <span class="Pa">containerd-&lt;id&gt;.scope</span>, where
       <var class="Ar">id</var> is the container ID in lowercase hex.</dd>
   <dt id="host"><a class="permalink" href="#host"><code class="Cm">host</code></a></dt>
   <dd>The process cgroup is an absolute path under
