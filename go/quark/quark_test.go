@@ -4,8 +4,7 @@
 package quark
 
 import (
-	"encoding/base64"
-	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/netip"
@@ -14,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -48,10 +48,60 @@ func TestQuark(t *testing.T) {
 		require.NotEmpty(t, pid1.Comm)
 		require.NotEmpty(t, pid1.Cwd)
 		require.True(t, pid1.Proc.Valid)
-		var id [12]byte
-		binary.LittleEndian.PutUint32(id[0:], pid1.Pid)
-		binary.LittleEndian.PutUint64(id[4:], pid1.Proc.TimeBoot)
-		require.Equal(t, base64.StdEncoding.EncodeToString(id[:]), pid1.Proc.EntityID)
+		require.NotEmpty(t, pid1.Proc.EntityID)
+	})
+
+	t.Run("Relations", func(t *testing.T) {
+		attr := DefaultQueueAttr()
+		attr.Flags |= QQ_ENTRY_LEADER | QQ_RELATIONS
+		queue, err := OpenQueue(attr)
+		require.NoError(t, err)
+
+		defer queue.Close()
+
+		cmd := exec.Command("true")
+		require.NoError(t, cmd.Run())
+		pid := uint32(cmd.Process.Pid)
+
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			require.True(t, time.Now().Before(deadline), "no event for %d", pid)
+			event, ok := queue.GetEvent()
+			if !ok {
+				require.NoError(t, queue.Block())
+				continue
+			}
+			if event.Process.Pid != pid {
+				continue
+			}
+			require.NotNil(t, event.Process.Parent)
+			require.Equal(t, uint32(os.Getpid()), event.Process.Parent.Pid)
+			require.Nil(t, event.Process.Parent.Parent)
+			require.NotNil(t, event.Process.EntryLeader)
+			break
+		}
+
+		self, ok := queue.Lookup(os.Getpid())
+		require.True(t, ok)
+		require.NotNil(t, self.Parent)
+		require.Equal(t, uint32(os.Getppid()), self.Parent.Pid)
+
+		// A process related to several is copied once, and the
+		// snapshot has no cycles, so it marshals to JSON
+		processes := queue.Snapshot()
+		leaders := make(map[uint32]*Process)
+		for _, p := range processes {
+			if p.SessionLeader == nil {
+				continue
+			}
+			if l, ok := leaders[p.SessionLeader.Pid]; ok {
+				require.Same(t, l, p.SessionLeader)
+			}
+			leaders[p.SessionLeader.Pid] = p.SessionLeader
+		}
+		require.NotEmpty(t, leaders)
+		_, err = json.Marshal(processes)
+		require.NoError(t, err)
 	})
 
 	t.Run("GetEvent", func(t *testing.T) {
@@ -176,6 +226,57 @@ func TestQuark(t *testing.T) {
 		foundChild := false
 		for _, qev := range qevs {
 			require.Equal(t, uint64(poisonTag), qev.Process.PoisonTag)
+			if qev.Process.Pid == uint32(cmd.Process.Pid) {
+				foundChild = true
+			}
+		}
+		require.True(t, foundChild)
+	})
+
+	t.Run("RuleTag", func(t *testing.T) {
+		// Our children are alert, and the except line keeps them
+		// out of log. Every other event is log. Deliver only
+		// tagged events, as in t_rule_tag_delivery of quark-test.
+		pid := os.Getpid()
+		attr := DefaultQueueAttr()
+		attr.HoldTime = 25
+		attr.RuleText = fmt.Sprintf(
+			"tag alert {\n"+
+				"\ton process.ppid %d\n"+
+				"}\n"+
+				"tag log {\n"+
+				"\texcept on process.ppid %d\n"+
+				"\ton any\n"+
+				"}\n"+
+				"drop on any",
+			pid, pid)
+
+		queue, err := OpenQueue(attr)
+		require.NoError(t, err)
+
+		defer queue.Close()
+
+		// XXX assumes /bin/true exists
+		cmd := exec.Command("/bin/true")
+		err = cmd.Run()
+		require.NoError(t, err)
+
+		qevs, err := drainFor(queue, 200*time.Millisecond)
+		require.NoError(t, err)
+		require.NotEmpty(t, qevs)
+
+		// Every event has exactly one tag, alert for our children
+		// and log for the rest, and our child must be in there. A
+		// child of an earlier subtest can still show up, so check
+		// the parent and not only our child's pid.
+		foundChild := false
+		for _, qev := range qevs {
+			if qev.Process.Proc.Valid &&
+				qev.Process.Proc.Ppid == uint32(pid) {
+				require.Equal(t, []string{"alert"}, qev.Tags)
+			} else {
+				require.Equal(t, []string{"log"}, qev.Tags)
+			}
 			if qev.Process.Pid == uint32(cmd.Process.Pid) {
 				foundChild = true
 			}
@@ -360,10 +461,81 @@ func TestRuleText(t *testing.T) {
 	require.NotNil(t, ruleset)
 	freeRuleset(ruleset)
 
+	// The tag bits are fixed, log is bit 0 and alert bit 1, and a
+	// repeated name parses
+	ruleset, err = rulesetFromText(
+		"tag log {\n" +
+			"\ton process.pid { 1 2 }\n" +
+			"}\n" +
+			"tag alert {\n" +
+			"\texcept on process.uid 0\n" +
+			"\ton any\n" +
+			"}\n" +
+			"tag log {\n" +
+			"\ton process.pid 3\n" +
+			"}\n" +
+			"drop on any")
+	require.NoError(t, err)
+	require.Nil(t, tagsFromBits(0))
+	require.Equal(t, []string{"alert"}, tagsFromBits(2))
+	require.Equal(t, []string{"log", "alert"}, tagsFromBits(3))
+	freeRuleset(ruleset)
+
 	attr := DefaultQueueAttr()
 	attr.RuleText = "this is not a valid rule"
 	_, err = OpenQueue(attr)
 	require.ErrorContains(t, err, "can't parse ruleset")
+
+	attr.RuleText = "tag log {\n\ton any\n}\n" + "tag log {\n}\n"
+	_, err = OpenQueue(attr)
+	require.ErrorContains(t, err, "tag block without an on line")
+
+	attr.RuleText = "tag child {\n\ton any\n}\n"
+	_, err = OpenQueue(attr)
+	require.ErrorContains(t, err, "only log and alert are supported")
+}
+
+// relationsFromC leaves the relations unset when it has no process.
+func TestRelationsWithoutProcess(t *testing.T) {
+	var process Process
+
+	queue := &Queue{relations: true}
+	queue.relationsFromC(&process, nil, nil)
+	require.Nil(t, process.Parent)
+}
+
+func TestFileEvents(t *testing.T) {
+	// The EINVAL cases fail before anything is loaded, no root needed.
+	// File event classes need file events on
+	attr := DefaultQueueAttr()
+	require.Zero(t, attr.FileEvents)
+	attr.FileEvents = QQ_FE_WRITE
+	_, err := OpenQueue(attr)
+	require.ErrorIs(t, err, syscall.EINVAL)
+
+	// Unknown class
+	attr.Flags |= QQ_FILE
+	attr.FileEvents = ^QQ_FE_ALL
+	_, err = OpenQueue(attr)
+	require.ErrorIs(t, err, syscall.EINVAL)
+	// Unknown class that a conversion to C.int would drop
+	attr.FileEvents = 1 << 32
+	_, err = OpenQueue(attr)
+	require.ErrorIs(t, err, syscall.EINVAL)
+	// A file.exec_change rule without QQ_FE_CHMOD
+	attr.FileEvents = QQ_FE_WRITE
+	attr.RuleText = "pass on file.exec_change"
+	_, err = OpenQueue(attr)
+	require.ErrorIs(t, err, syscall.EINVAL)
+	attr.RuleText = ""
+
+	if os.Geteuid() != 0 {
+		t.Skip("skipping the open, needs root")
+	}
+	attr.FileEvents = QQ_FE_CHMOD | QQ_FE_CHOWN
+	queue, err := OpenQueue(attr)
+	require.NoError(t, err)
+	queue.Close()
 }
 
 func testStats(t *testing.T, attr QueueAttr) {

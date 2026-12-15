@@ -25,7 +25,6 @@ typedef struct {
 			u64 poison_tag;
 		} action;
 		struct {
-			u32			num_u32;
 			u64			num_u64;
 			struct quark_rule_field rf;
 		};
@@ -36,6 +35,9 @@ typedef struct {
 
 void	quark_error(struct quark_parser_ctx *, const char *fmt, ...);
 int	quark_lex(YYSTYPE *, struct quark_parser_ctx *);
+static int	push_value(struct quark_parser_ctx *, const char *);
+static int	add_values(struct quark_parser_ctx *, u64);
+static int	is_text_field(u64);
 
 #define ABORT(_fmt, ...) do {			\
 	yyerror(ctx, _fmt, ##__VA_ARGS__);	\
@@ -44,6 +46,7 @@ int	quark_lex(YYSTYPE *, struct quark_parser_ctx *);
 
 %}
 
+%expect 0
 %define api.pure
 %define api.prefix {quark_}
 %define parse.error verbose
@@ -53,7 +56,7 @@ int	quark_lex(YYSTYPE *, struct quark_parser_ctx *);
 	bzero(&$$, sizeof($$));
 }
 
-%token PASS DROP POISON ON ANY STRING
+%token PASS DROP POISON ON ANY STRING TAG EXCEPT
 %token PROCESS_PID PROCESS_PPID PROCESS_UID PROCESS_GID PROCESS_SID
 %token PROCESS_EXE FILE_PATH FILE_EXEC_CHANGE EVENT_SCOPE
 %token POD_NAME CONTAINER_IMAGE
@@ -62,6 +65,7 @@ int	quark_lex(YYSTYPE *, struct quark_parser_ctx *);
 grammar:	/* empty  */
 		| grammar '\n'
 		| grammar rule '\n'
+		| grammar block '\n'
 		| error { YYABORT; }
 		;
 
@@ -69,8 +73,48 @@ rule:		action {
 			ctx->cur_rule = quark_ruleset_append_rule(ctx->ruleset,
 			    $1.action.code, $1.action.poison_tag);
 			if (ctx->cur_rule == NULL)
-				ABORT("can't add rule");
+				ABORT("can't add rule: %s", strerror(errno));
 		} ON matchbody {
+			ctx->cur_rule = NULL;
+		} ;
+
+/*
+ * tag <name> {
+ *	except on <fields>
+ *	on <fields>|any
+ * }
+ * One line each, the except lines first, see quark_ruleset_match().
+ */
+block:		TAG STRING '{' {
+			if (quark_ruleset_tag_begin(ctx->ruleset, $2.str) == -1)
+				ABORT("bad tag name: %s, only log and "
+				    "alert are supported", $2.str);
+		} blocklines '}' {
+			if (quark_ruleset_tag_end(ctx->ruleset) == -1)
+				ABORT("tag block without an on line");
+		} ;
+
+blocklines:	/* empty */
+		| blocklines '\n'
+		| blocklines blockline '\n'
+		;
+
+blockline:	EXCEPT ON {
+			ctx->cur_rule = quark_ruleset_append_rule(ctx->ruleset,
+			    QUARK_RA_EXCEPT, 0);
+			if (ctx->cur_rule == NULL) {
+				if (errno == EINVAL)
+					ABORT("except on must come before on");
+				ABORT("can't add rule: %s", strerror(errno));
+			}
+		} matchlist {
+			ctx->cur_rule = NULL;
+		} | ON {
+			ctx->cur_rule = quark_ruleset_append_rule(ctx->ruleset,
+			    QUARK_RA_TAG, 0);
+			if (ctx->cur_rule == NULL)
+				ABORT("can't add rule: %s", strerror(errno));
+		} matchbody {
 			ctx->cur_rule = NULL;
 		} ;
 
@@ -90,64 +134,201 @@ matchbody:	matchlist
 		| ANY
 		;
 
+/*
+ * A word after a whole match is a second value of its field, or a value
+ * after file.exec_change. It is caught here and not in match, so the
+ * reduction of a match needs no lookahead and the values are checked at
+ * their own line and column. rf.code is the code of the last field.
+ */
 matchlist:	match
-		| matchlist match
-		;
+		| matchlist match {
+			$$.rf.code = $2.rf.code;
+		} | matchlist stray {
+			if ($1.rf.code == QUARK_RF_FILE_EXEC_CHANGE)
+				ABORT("unexpected value %s, file.exec_change "
+				    "takes no value", $2.str);
+			ABORT("unexpected value %s, a field takes one value "
+			    "or a { } list", $2.str);
+		} ;
 
-match:		matchfield {
+match:		FILE_EXEC_CHANGE {
+			struct quark_rule_field rf;
+
 			if (ctx->cur_rule == NULL)
 				ABORT("parser bug, cur_rule is NULL");
-			if (quark_rule_match_field(ctx->cur_rule, $1.rf) != 0)
+			bzero(&rf, sizeof(rf));
+			rf.code = QUARK_RF_FILE_EXEC_CHANGE;
+			if (quark_rule_match_field(ctx->cur_rule, rf) != 0)
 				ABORT("can't add match field");
-		} ;
-
-matchfield:	PROCESS_PID num_u32 {
-			$$.rf.code = QUARK_RF_PID;
-			$$.rf.pid = $2.num_u32;
-		} | PROCESS_PPID num_u32 {
-			$$.rf.code = QUARK_RF_PPID;
-			$$.rf.pid = $2.num_u32;
-		} | PROCESS_UID num_u32 {
-			$$.rf.code = QUARK_RF_UID;
-			$$.rf.pid = $2.num_u32;
-		} | PROCESS_GID num_u32 {
-			$$.rf.code = QUARK_RF_GID;
-			$$.rf.pid = $2.num_u32;
-		} | PROCESS_SID num_u32 {
-			$$.rf.code = QUARK_RF_SID;
-			$$.rf.pid = $2.num_u32;
-		} | PROCESS_EXE STRING {
-			$$.rf.code = QUARK_RF_EXE;
-			$$.rf.wild.pre = (char *)$2.str;
-		} | FILE_PATH STRING {
-			$$.rf.code = QUARK_RF_FILEPATH;
-			$$.rf.wild.pre = (char *)$2.str;
-		} | FILE_EXEC_CHANGE {
 			$$.rf.code = QUARK_RF_FILE_EXEC_CHANGE;
-		} | EVENT_SCOPE STRING {
+		} | field values {
+			if (ctx->cur_rule == NULL)
+				ABORT("parser bug, cur_rule is NULL");
+			if (add_values(ctx, $1.rf.code) == -1)
+				YYABORT;
+			$$.rf.code = $1.rf.code;
+		} | field '\n' {
+			/*
+			 * Too many tokens can start a value for bison to list
+			 * them, so say what is wrong in the common mistakes.
+			 * Quoting only helps a field that takes text.
+			 */
+			ABORT("missing value");
+		} | field '}' {
+			ABORT("missing value");
+		} | field fieldname {
+			if (is_text_field($1.rf.code))
+				ABORT("missing value before %s, quote it to "
+				    "use it as a value", $2.str);
+			ABORT("missing value before %s", $2.str);
+		} | field ANY {
+			/*
+			 * The user means "any value of this field", and how
+			 * to say that depends on the field. A text field
+			 * takes the wildcard "*"; any other field is left out
+			 * of the rule. Only poison has no such form: a rule
+			 * without it also matches untagged processes.
+			 */
+			if (is_text_field($1.rf.code))
+				ABORT("any matches every event only after on, "
+				    "use * to match every value, or quote it");
+			if ($1.rf.code == QUARK_RF_POISON)
+				ABORT("any matches every event only after on, "
+				    "poison takes a tag number or a { } list "
+				    "of them");
+			/*
+			 * "except on" takes no any and needs a condition.
+			 * Removing the line is no repair: an "except" line
+			 * that matches every event suppresses the tag of
+			 * the block, without it every event gets the tag.
+			 */
+			if (ctx->cur_rule != NULL &&
+			    ctx->cur_rule->action == QUARK_RA_EXCEPT)
+				ABORT("any matches every event only after on, "
+				    "except on needs a condition, leave the "
+				    "field out only if another one remains");
+			ABORT("any matches every event only after on, leave "
+			    "the field out to match every value, or write "
+			    "on any if it is the only field");
+		} ;
+
+/* The field whose values follow, for the errors in a list */
+field:		valuefield {
+			ctx->field_code = $1.rf.code;
+			$$ = $1;
+		} ;
+
+valuefield:	PROCESS_PID {
+			$$.rf.code = QUARK_RF_PID;
+		} | PROCESS_PPID {
+			$$.rf.code = QUARK_RF_PPID;
+		} | PROCESS_UID {
+			$$.rf.code = QUARK_RF_UID;
+		} | PROCESS_GID {
+			$$.rf.code = QUARK_RF_GID;
+		} | PROCESS_SID {
+			$$.rf.code = QUARK_RF_SID;
+		} | PROCESS_EXE {
+			$$.rf.code = QUARK_RF_EXE;
+		} | FILE_PATH {
+			$$.rf.code = QUARK_RF_FILEPATH;
+		} | EVENT_SCOPE {
 			$$.rf.code = QUARK_RF_EVENT_SCOPE;
-			if (!strcmp($2.str, "container"))
-				$$.rf.id = QUARK_RULE_SCOPE_CONTAINER;
-			else
-				ABORT("bad event scope: %s", $2.str);
-		} | POD_NAME STRING {
+		} | POD_NAME {
 			$$.rf.code = QUARK_RF_POD_NAME;
-			$$.rf.wild.pre = (char *)$2.str;
-		} | CONTAINER_IMAGE STRING {
+		} | CONTAINER_IMAGE {
 			$$.rf.code = QUARK_RF_CONTAINER_IMAGE;
-			$$.rf.wild.pre = (char *)$2.str;
-		} | POISON num_u64 {
+		} | POISON {
 			$$.rf.code = QUARK_RF_POISON;
-			$$.rf.poison_tag = $2.num_u64;
 		} ;
 
-num_u32:	STRING {
-			const char *errstr;
-
-			$$.num_u32 = strtonum($1.str, 0, UINT32_MAX, &errstr);
-			if (errstr != NULL)
-				ABORT("bad number: %s: %s", $1.str, errstr);
+/* One value, or a list of values that may span lines */
+values:		value
+		| '{' optnl valuelist optnl '}'
+		| '{' optnl '}' {
+			ABORT("empty list");
 		} ;
+
+valuelist:	listvalue
+		| valuelist optnl listvalue
+		;
+
+/*
+ * A field name or any in a list is a value that needs quotes, or the
+ * list lacks its }. A field name is then the next field of this rule, as
+ * in "{ 1 process.uid 0 }", and the } goes before it, or a field of the
+ * next rule, and the } goes before that rule: "drop on } process.exe"
+ * would put drop and on into the list and merge the two rules. The
+ * parser can't tell, so the error names both, each with its condition.
+ * any only starts a rule, as in "on any": in a list it is a value that
+ * needs quotes, or the list lacks its } and any belongs to the next
+ * rule. The list may also be closed already, as in "{ 1 any }", so the
+ * missing } is only a condition. Quoting only helps a field that takes
+ * text.
+ */
+listvalue:	value
+		| fieldname {
+			if (is_text_field(ctx->field_code))
+				ABORT("%s is a field name, end the list with "
+				    "} before it if it belongs to this rule, "
+				    "else before the next rule, or quote it to "
+				    "use it as a value", $1.str);
+			ABORT("%s is a field name, end the list with } before "
+			    "it if it belongs to this rule, else before the "
+			    "next rule", $1.str);
+		} | ANY {
+			if (is_text_field(ctx->field_code))
+				ABORT("any is not a value in a list, quote "
+				    "it to match the word any, or if the list "
+				    "lacks its }, end it before the next rule");
+			ABORT("any is not a value in a list, if the list lacks "
+			    "its }, end it before the next rule");
+		} ;
+
+value:		word {
+			if (push_value(ctx, $1.str) == -1)
+				ABORT("%s", strerror(errno));
+		} ;
+
+/*
+ * A value is one word, a field takes exactly one value or a braced list,
+ * so a word of the language in a value position is just a value. The
+ * lexer sets str for keywords too. A field name, poison included, is not
+ * a value unless quoted, else a forgotten value reads the next field name
+ * as the value, as in "pod.name file.exec_change". any is not a value
+ * unless quoted either, since "process.exe any" reads as every program but
+ * would match only the one named any.
+ */
+word:		STRING
+		| PASS
+		| DROP
+		| ON
+		| TAG
+		| EXCEPT
+		;
+
+/* None of these starts a field, so after a match it is a stray value */
+stray:		word
+		| ANY
+		;
+
+fieldname:	POISON
+		| PROCESS_PID
+		| PROCESS_PPID
+		| PROCESS_UID
+		| PROCESS_GID
+		| PROCESS_SID
+		| PROCESS_EXE
+		| FILE_PATH
+		| FILE_EXEC_CHANGE
+		| EVENT_SCOPE
+		| POD_NAME
+		| CONTAINER_IMAGE
+		;
+
+optnl:		/* empty */
+		| optnl '\n'
+		;
 
 num_u64:	STRING {
 			if (strtou64(&$$.num_u64, $1.str, 10) == -1)
@@ -176,6 +357,127 @@ quark_error(struct quark_parser_ctx *ctx, const char *fmt, ...)
 	va_end(va);
 }
 
+/*
+ * Collect one value of the current field, the string is in the arena or
+ * is a static keyword string
+ */
+static int
+push_value(struct quark_parser_ctx *ctx, const char *str)
+{
+	const char **new_strs;
+
+	new_strs = reallocarray(ctx->strs, ctx->n_strs + 1,
+	    sizeof(*ctx->strs));
+	if (new_strs == NULL)
+		return (-1);
+	ctx->strs = new_strs;
+	ctx->strs[ctx->n_strs++] = str;
+
+	return (0);
+}
+
+/* Convert one string to a value of the field with the given code */
+static int
+value_from_string(struct quark_parser_ctx *ctx, u64 code, const char *str,
+    struct quark_rule_field *rf)
+{
+	const char	*errstr;
+
+	bzero(rf, sizeof(*rf));
+	rf->code = code;
+
+	switch (code) {
+	case QUARK_RF_PID:		/* FALLTHROUGH */
+	case QUARK_RF_PPID:		/* FALLTHROUGH */
+	case QUARK_RF_UID:		/* FALLTHROUGH */
+	case QUARK_RF_GID:		/* FALLTHROUGH */
+	case QUARK_RF_SID:
+		rf->pid = strtonum(str, 0, UINT32_MAX, &errstr);
+		if (errstr != NULL) {
+			yyerror(ctx, "bad number: %s: %s", str, errstr);
+			return (-1);
+		}
+		break;
+	case QUARK_RF_EXE:		/* FALLTHROUGH */
+	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
+	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
+	case QUARK_RF_CONTAINER_IMAGE:
+		/* Copied by quark_rule_match_field_list() */
+		rf->wild.pre = (char *)str;
+		break;
+	case QUARK_RF_EVENT_SCOPE:
+		if (!strcmp(str, "container"))
+			rf->id = QUARK_RULE_SCOPE_CONTAINER;
+		else if (!strcmp(str, "host"))
+			rf->id = QUARK_RULE_SCOPE_HOST;
+		else if (!strcmp(str, "unknown"))
+			rf->id = QUARK_RULE_SCOPE_UNKNOWN;
+		else {
+			yyerror(ctx, "bad event scope: %s", str);
+			return (-1);
+		}
+		break;
+	case QUARK_RF_POISON:
+		if (strtou64(&rf->poison_tag, str, 10) == -1) {
+			yyerror(ctx, "bad number: %s", str);
+			return (-1);
+		}
+		break;
+	default:
+		yyerror(ctx, "parser bug, bad field code %llu", code);
+		return (-1);
+	}
+
+	return (0);
+}
+
+/*
+ * Add the collected values to the current rule as one field, the values
+ * are ORed. Always empties the collected values.
+ */
+static int
+add_values(struct quark_parser_ctx *ctx, u64 code)
+{
+	struct quark_rule_field	*rfs;
+	size_t			 i;
+	int			 r;
+
+	r = -1;
+	if ((rfs = calloc(ctx->n_strs, sizeof(*rfs))) == NULL) {
+		yyerror(ctx, "%s", strerror(errno));
+		goto done;
+	}
+	for (i = 0; i < ctx->n_strs; i++) {
+		if (value_from_string(ctx, code, ctx->strs[i], &rfs[i]) == -1)
+			goto done;
+	}
+	if (quark_rule_match_field_list(ctx->cur_rule, rfs, ctx->n_strs) == -1) {
+		yyerror(ctx, "can't add match field");
+		goto done;
+	}
+	r = 0;
+done:
+	free(rfs);
+	ctx->n_strs = 0;
+
+	return (r);
+}
+
+/* If the field takes text, where * matches every value */
+static int
+is_text_field(u64 code)
+{
+	switch (code) {
+	case QUARK_RF_EXE:		/* FALLTHROUGH */
+	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
+	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
+	case QUARK_RF_CONTAINER_IMAGE:
+		return (1);
+	default:
+		return (0);
+	}
+}
+
 /* Arena allocator so we can free intermediate allocations */
 static char *
 ctx_strdup(struct quark_parser_ctx *ctx, char *s)
@@ -193,6 +495,14 @@ ctx_strdup(struct quark_parser_ctx *ctx, char *s)
 	return (ctx->allocs[ctx->n_allocs - 1]);
 }
 
+/*
+ * Each keyword is a %token in exactly one group of the grammar: word, a
+ * plain value in a value position; fieldname, which starts a field and is
+ * a value only when quoted; or ANY, which is a value only when quoted too.
+ * A keyword in no group is reserved again in value positions, and a field
+ * name in word brings back the silent forgotten value. The keyword cases
+ * of t_rule_parser() cover every keyword, add new ones there too.
+ */
 static struct keyword {
 	const char	*word;
 	int		 token;
@@ -202,6 +512,8 @@ static struct keyword {
 	{ "poison",		POISON },
 	{ "on",			ON },
 	{ "any",		ANY },
+	{ "tag",		TAG },
+	{ "except",		EXCEPT },
 	{ "process.pid",	PROCESS_PID },
 	{ "process.ppid",	PROCESS_PPID },
 	{ "process.uid",	PROCESS_UID },
@@ -242,12 +554,22 @@ int
 quark_lex(YYSTYPE *lvalp, struct quark_parser_ctx *ctx)
 {
 	char buf[4096], *ebuf, *p;
-	int c, quoted = 0, quotes = 0, escape = 0, nonkw = 0;
+	int c, quoted = 0, quotes = 0, escape = 0, nonkw = 0, split = 0;
 	unsigned long qpos = 0;
 	size_t i;
 
 	if (ctx->sentnl)
 		goto eof;
+
+	/*
+	 * A '\n' ends its line only now, so an error raised on it is at the
+	 * end of the line it ends, not at the start of the next one.
+	 */
+	if (ctx->nlpending) {
+		ctx->nlpending = 0;
+		ctx->colno = 0;
+		ctx->lineno++;
+	}
 
 	p = buf;
 	ebuf = buf + sizeof(buf);
@@ -260,16 +582,18 @@ repeat:
 	/* check for special one-character constructions */
 	switch (c) {
 		case '\n':
-			ctx->colno = 0;
-			ctx->lineno++;
+			ctx->nlpending = 1;
+			return c;
+		case '{':			/* FALLTHROUGH */
+		case '}':
+			ctx->colno++;
 			return c;
 		case '#':
 			/* skip comments; NUL is allowed; no continuation */
 			while ((c = getc(ctx->in)) != '\n')
 				if (c == EOF)
 					goto eof;
-			ctx->colno = 0;
-			ctx->lineno++;
+			ctx->nlpending = 1;
 			return c;
 		case EOF:
 			goto eof;
@@ -293,7 +617,13 @@ repeat:
 				ABORT("unterminated quotes in column %lu",
 				    qpos + 1);
 			if (escape) {
-				nonkw = 1;
+				/*
+				 * A word split by a continuation, with text
+				 * before and after it, is not a keyword. A
+				 * word that ends at the continuation, or
+				 * that follows a lone \, can still be a keyword.
+				 */
+				split = p != buf;
 				escape = 0;
 				ctx->colno = ULONG_MAX;
 				ctx->lineno++;
@@ -311,6 +641,8 @@ repeat:
 		case '#':
 		case ' ':
 		case '\t':
+		case '{':
+		case '}':
 			if (!escape && !quotes)
 				goto eow;
 			break;
@@ -329,6 +661,9 @@ repeat:
 		*p++ = c;
 		if (p == ebuf)
 			ABORT("too long line");
+		/* An escaped character, like quotes, makes a word a value */
+		if (split || escape)
+			nonkw = 1;
 		escape = 0;
 	}
 
@@ -349,8 +684,11 @@ eow:
 	}
 	if (!nonkw) {
 		for (i = 0; i < (int)nitems(keywords); i++) {
-			if (strcmp(buf, keywords[i].word) == 0)
+			if (strcmp(buf, keywords[i].word) == 0) {
+				/* Read as a value in a value position */
+				lvalp->str = keywords[i].word;
 				return keywords[i].token;
+			}
 		}
 	}
 
