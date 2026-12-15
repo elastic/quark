@@ -183,9 +183,11 @@ match:		FILE_EXEC_CHANGE {
 			ABORT("missing value before %s", $2.str);
 		} | field ANY {
 			/*
-			 * "every value" is * for a text field and no field for
-			 * a number, but there is no "any poison tag": without
-			 * the field, untagged processes match too.
+			 * The user means "any value of this field", and how
+			 * to say that depends on the field. A text field
+			 * takes the wildcard "*"; any other field is left out
+			 * of the rule. Only poison has no such form: a rule
+			 * without it also matches untagged processes.			 		
 			 */
 			if (is_text_field($1.rf.code))
 				ABORT("any matches every event only after on, "
