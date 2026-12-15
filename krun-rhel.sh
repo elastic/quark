@@ -75,9 +75,15 @@ readonly TMPDIR
 cleanup()	{ [[ -d "$TMPDIR" ]] && rm -rf "$TMPDIR"; }
 trap cleanup EXIT
 
+# Give up on a stalled mirror: no connection in 30s, or under 1KiB/s for 60s.
+# Retry failures a few times before failing the run, connection resets
+# included: plain --retry gives up on those. Downloads go to a file with
+# -o, which curl truncates before a retry; a pipe would see duplicated data.
+CURL_OPTS=(--fail --silent --show-error --location --connect-timeout 30
+    --speed-limit 1024 --speed-time 60 --retry 3 --retry-all-errors)
+
 log "Fetching package list from $URL"
-# Give up on a stalled mirror: no connection in 30s, no listing in 60s.
-RPM=$(curl -fsSL --connect-timeout 30 --max-time 60 "$URL/" |
+RPM=$(curl "${CURL_OPTS[@]}" --max-time 60 "$URL/" |
     grep -o "href=\"$KPKG[^\"]*\.rpm\"" | tail -1) ||
     die "Can't fetch package list"
 RPM=${RPM#href=\"}
@@ -98,9 +104,9 @@ log "Downloading kernel RPM: $RPM"
 log "Target vmlinuz: $VMLINUZ"
 
 cd "$TMPDIR"
-# Give up on a stalled mirror: under 1KiB/s for 60s.
-curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$RPMURL" |
-    rpm2cpio - | cpio -idm
+curl "${CURL_OPTS[@]}" "$RPMURL" -o "$TMPDIR/$RPM" ||
+    die "Can't download $RPMURL"
+rpm2cpio "$TMPDIR/$RPM" | cpio -idm
 cd -
 
 [[ -f "$VMLINUZ" ]] || die "vmlinuz not found: $VMLINUZ"
