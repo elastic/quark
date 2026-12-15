@@ -221,6 +221,11 @@ struct quark_process {
 	char	*cwd;
 	/* QUARK_F_CGROUP */
 	char	*cgroup;
+	/* QQ_RELATIONS, NULL if unknown */
+	struct quark_process	*parent;
+	struct quark_process	*group_leader;
+	struct quark_process	*session_leader;
+	struct quark_process	*entry_leader;
 };
 .Ed
 .Pp
@@ -235,13 +240,21 @@ is unset, the respective members are invalid/unknown.
 .Em proc_
 members are valid.
 .Em proc_entity_id
-is a NUL terminated string identifying the process within a host boot,
-derived from
+is a 16 character NUL terminated string identifying the process, the ECS
+.Em process.entity_id .
+It is derived from the boot id of the host,
 .Em pid
 and
-.Em proc_time_boot ;
-it is the ECS
-.Em process.entity_id .
+.Em proc_time_boot
+in clock ticks, so it is the same if the process was seen by an event or by
+.Pa /proc ,
+and does not repeat across hosts or boots, except for virtual machines restored
+from the same memory snapshot, which share the boot id.
+Two processes that get the same
+.Em pid
+within one clock tick get the same id.
+If the boot id can't be read a warning is printed, the id is then only unique
+within one host and boot.
 .It Dv QUARK_F_EXIT
 .Em exit_code
 and
@@ -271,6 +284,52 @@ is valid.
 .Em cgroup
 is valid.
 .El
+.Pp
+.Em parent ,
+.Em group_leader ,
+.Em session_leader
+and
+.Em entry_leader
+point to the parent and leaders of the process, NULL if unknown.
+A process can be its own leader.
+They require
+.Dv QQ_RELATIONS ,
+and
+.Em entry_leader
+also
+.Dv QQ_ENTRY_LEADER .
+They stay valid after the related process exits, regardless of
+.Em cache_grace_time
+in
+.Xr quark_queue_open 3 .
+Once that time has passed, the
+.Em parent ,
+leaders and
+.Em env
+of the related process itself are NULL.
+.Pp
+With
+.Dv QQ_RELATIONS ,
+.Em proc_ppid
+and
+.Em parent
+only change on fork and exec: a process whose parent exited keeps reporting
+that parent until it execs, not the process that adopted it.
+Without
+.Dv QQ_RELATIONS ,
+.Em proc_ppid
+is the current parent as of the last event of the process.
+.Em proc_pgid
+and
+.Em proc_sid
+are the group and session as of the last fork, exec, exit or id change of the
+process, as setpgid has no event.
+A parent, group leader or session leader that is unknown in one event of the
+process can be known in a later one, an unknown entry leader after the next
+exec.
+A process that only relates to an exited process after its
+.Em cache_grace_time
+has it NULL, as one that joins the group the exited process led.
 .It Em tags
 A bitmask of the tags that the tag blocks of the ruleset set on the event,
 zero if none.

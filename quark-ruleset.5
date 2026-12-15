@@ -144,6 +144,15 @@ and
 must be quoted as a value, as in
 .Ql drop on pod.name \(dqprocess.exe\(dq .
 A program that writes rules should quote every value.
+Inside the quotes it must write a
+.Sq \(dq
+as
+.Ql \e\(dq
+and a
+.Sq \e
+as
+.Ql \e\e ,
+otherwise the rule fails to load or loads with another value.
 .Ss Line continuation
 A
 .Sq \e

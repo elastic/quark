@@ -183,9 +183,11 @@ match:		FILE_EXEC_CHANGE {
 			ABORT("missing value before %s", $2.str);
 		} | field ANY {
 			/*
-			 * "every value" is * for a text field and no field for
-			 * a number, but there is no "any poison tag": without
-			 * the field, untagged processes match too.
+			 * The user means "any value of this field", and how
+			 * to say that depends on the field. A text field
+			 * takes the wildcard "*"; any other field is left out
+			 * of the rule. Only poison has no such form: a rule
+			 * without it also matches untagged processes.
 			 */
 			if (is_text_field($1.rf.code))
 				ABORT("any matches every event only after on, "
@@ -195,8 +197,8 @@ match:		FILE_EXEC_CHANGE {
 				    "poison takes a tag number or a { } list "
 				    "of them");
 			/*
-			 * except on takes no any and needs a condition.
-			 * Removing the line is no repair: an except line
+			 * "except on" takes no any and needs a condition.
+			 * Removing the line is no repair: an "except" line
 			 * that matches every event suppresses the tag of
 			 * the block, without it every event gets the tag.
 			 */
@@ -294,7 +296,7 @@ value:		word {
  * lexer sets str for keywords too. A field name, poison included, is not
  * a value unless quoted, else a forgotten value reads the next field name
  * as the value, as in "pod.name file.exec_change". any is not a value
- * unless quoted either, since process.exe any reads as every program but
+ * unless quoted either, since "process.exe any" reads as every program but
  * would match only the one named any.
  */
 word:		STRING
@@ -618,8 +620,8 @@ repeat:
 				/*
 				 * A word split by a continuation, with text
 				 * before and after it, is not a keyword. A
-				 * word that ends at the continuation, or a
-				 * lone \, may still be one.
+				 * word that ends at the continuation, or
+				 * that follows a lone \, can still be a keyword.
 				 */
 				split = p != buf;
 				escape = 0;

@@ -142,7 +142,10 @@ pass on any</pre>
     <code class="Cm">any</code> must be quoted as a value, as in
     &#x2018;<code class="Li">drop on pod.name
     &quot;process.exe&quot;</code>&#x2019;. A program that writes rules should
-    quote every value.</p>
+    quote every value. Inside the quotes it must write a &#x2018;&quot;&#x2019;
+    as &#x2018;<code class="Li">\&quot;</code>&#x2019; and a &#x2018;\&#x2019;
+    as &#x2018;<code class="Li">\\</code>&#x2019;, otherwise the rule fails to
+    load or loads with another value.</p>
 </section>
 <section class="Ss">
 <h2 class="Ss" id="Line_continuation"><a class="permalink" href="#Line_continuation">Line
@@ -439,7 +442,7 @@ drop on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 8, 2026</td>
+    <td class="foot-date">December 15, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
