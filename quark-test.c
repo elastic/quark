@@ -1953,10 +1953,13 @@ t_entity_id(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * Queues a made up process event, as if the kernel had sent it. inject_task()
- * also returns the event quark makes of it.
+ * also returns the event quark makes of it. With connector_first, a kprobe
+ * exec is queued after its connector, as when they come from the rings of two
+ * CPUs, but still sorts first by time.
  */
 static void
-queue_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime)
+queue_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime,
+    int connector_first)
 {
 	struct raw_event	*raw;
 	struct raw_task		*task;
@@ -1978,16 +1981,18 @@ queue_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime)
 		task->start_boottime = start_boottime;
 		task->ppid = 1;
 	}
+	if (task == NULL && connector_first)
+		queue_task(qq, RAW_EXEC_CONNECTOR, pid, start_boottime, 0);
 	if (raw_event_insert(qq, raw) == -1)
 		errx(1, "raw_event_insert");
-	if (task == NULL)
-		queue_task(qq, RAW_EXEC_CONNECTOR, pid, start_boottime);
+	if (task == NULL && !connector_first)
+		queue_task(qq, RAW_EXEC_CONNECTOR, pid, start_boottime, 0);
 }
 
 static const struct quark_event *
 inject_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime)
 {
-	queue_task(qq, type, pid, start_boottime);
+	queue_task(qq, type, pid, start_boottime, 0);
 
 	return (drain_for_pid(qq, pid));
 }
@@ -2110,8 +2115,7 @@ t_entity_id_reuse_getpid(const struct test *t, struct quark_queue_attr *qa)
  * the newer process as it is.
  */
 static int
-t_entity_id_pid_reuse_queued(const struct test *t,
-    struct quark_queue_attr *qa)
+entity_id_pid_reuse_queued(struct quark_queue_attr *qa, int connector_first)
 {
 	struct quark_queue		 qq;
 	const struct quark_event	*qev;
@@ -2123,8 +2127,8 @@ t_entity_id_pid_reuse_queued(const struct test *t,
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
 
-	queue_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1);
-	queue_task(&qq, RAW_EXEC, pid, start1 + 10 * tick);
+	queue_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1, 0);
+	queue_task(&qq, RAW_EXEC, pid, start1 + 10 * tick, connector_first);
 	qev = drain_for_pid(&qq, pid);
 	assert(qev->events == QUARK_EV_FORK);
 	strlcpy(first, qev->process->proc_entity_id, sizeof(first));
@@ -2134,8 +2138,8 @@ t_entity_id_pid_reuse_queued(const struct test *t,
 	strlcpy(second, qev->process->proc_entity_id, sizeof(second));
 
 	/* The older process's exit is dropped, the getpid is the newer's */
-	queue_task(&qq, RAW_EXIT_THREAD, pid, start1);
-	queue_task(&qq, RAW_GETPID, pid, start1 + 10 * tick);
+	queue_task(&qq, RAW_EXIT_THREAD, pid, start1, 0);
+	queue_task(&qq, RAW_GETPID, pid, start1 + 10 * tick, 0);
 	qev = drain_for_pid(&qq, pid);
 	assert(qev->events == QUARK_EV_GETPID);
 	assert(!strcmp(qev->process->proc_entity_id, second));
@@ -2145,6 +2149,20 @@ t_entity_id_pid_reuse_queued(const struct test *t,
 	quark_queue_close(&qq);
 
 	return (0);
+}
+
+static int
+t_entity_id_pid_reuse_queued(const struct test *t,
+    struct quark_queue_attr *qa)
+{
+	return (entity_id_pid_reuse_queued(qa, 0));
+}
+
+/* kprobe only, an EBPF exec has no connector */
+static int
+t_entity_id_connector_first(const struct test *t, struct quark_queue_attr *qa)
+{
+	return (entity_id_pid_reuse_queued(qa, 1));
 }
 
 static int
@@ -11543,6 +11561,7 @@ struct test all_tests[] = {
 	T_KPROBE(t_entity_id_reuse_getpid),
 	T_EBPF(t_entity_id_pid_reuse_queued),
 	T_KPROBE(t_entity_id_pid_reuse_queued),
+	T_KPROBE(t_entity_id_connector_first),
 	T_EBPF(t_os_release),
 	T_KPROBE(t_os_release),
 	T_EBPF(t_fork_exec_exit),
