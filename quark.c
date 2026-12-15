@@ -3406,12 +3406,6 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		args_len = src->exec_connector.args_len;
 		src->exec_connector.args = NULL;
 		src->exec_connector.args_len = 0;
-		/*
-		 * kprobe sends the ids of an exec in this event, its RAW_EXEC
-		 * has no task.
-		 */
-		process_set_ids(qq, qp, src->exec_connector.task.ppid,
-		    src->exec_connector.task.pgid, src->exec_connector.task.sid);
 		break;
 	case RAW_ID_CHANGE:
 		dst->events |= QUARK_EV_ID_CHANGE;
