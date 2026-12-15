@@ -2102,11 +2102,12 @@ t_entity_id_reuse_getpid(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * Events of two processes that had the same pid are queued together. quark
- * must not merge them into one event, and the second process gets its own
- * entity_id. Then an event of the older process arrives after we know the
- * newer one, as when a pid is reused while the queue opens. It must be dropped
- * and counted, and leave the newer process as it is.
+ * The fork of a process and the exec of the next one with its pid are queued
+ * together. quark must not merge them into one event, even though the kprobe
+ * exec has no task, and the second process gets its own entity_id. Then an
+ * event of the older process arrives after we know the newer one, as when a pid
+ * is reused while the queue opens. It must be dropped and counted, and leave
+ * the newer process as it is.
  */
 static int
 t_entity_id_pid_reuse_queued(const struct test *t,
@@ -2122,14 +2123,13 @@ t_entity_id_pid_reuse_queued(const struct test *t,
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
 
-	qev = inject_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1);
+	queue_task(&qq, RAW_WAKE_UP_NEW_TASK, pid, start1);
+	queue_task(&qq, RAW_EXEC, pid, start1 + 10 * tick);
+	qev = drain_for_pid(&qq, pid);
+	assert(qev->events == QUARK_EV_FORK);
 	strlcpy(first, qev->process->proc_entity_id, sizeof(first));
-
-	queue_task(&qq, RAW_ID_CHANGE, pid, start1);
-	queue_task(&qq, RAW_ID_CHANGE, pid, start1 + 10 * tick);
 	qev = drain_for_pid(&qq, pid);
-	assert(!strcmp(qev->process->proc_entity_id, first));
-	qev = drain_for_pid(&qq, pid);
+	assert(qev->events == QUARK_EV_EXEC);
 	assert(strcmp(qev->process->proc_entity_id, first));
 	strlcpy(second, qev->process->proc_entity_id, sizeof(second));
 

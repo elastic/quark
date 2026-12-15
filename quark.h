@@ -314,6 +314,7 @@ struct raw_exec {
 #define RAW_EXEC_F_EXT	(1 << 0)
 	int		 flags;
 	char		*filename;
+	u64		 start_boottime; /* if not RAW_EXEC_F_EXT, from connector */
 
 	/* available if RAW_EXEC_F_EXT */
 	struct {

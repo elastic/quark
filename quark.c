@@ -398,7 +398,7 @@ raw_event_expired(struct quark_queue *qq, struct raw_event *raw, u64 now)
 int
 raw_event_insert(struct quark_queue *qq, struct raw_event *raw)
 {
-	struct raw_event	*col;
+	struct raw_event	*col, *prev;
 	int			 attempts = 1000;
 
 	/*
@@ -435,6 +435,17 @@ raw_event_insert(struct quark_queue *qq, struct raw_event *raw)
 
 		return (-1);
 	}
+
+	/*
+	 * A kprobe exec has no task, so no start time to tell which process of
+	 * a reused pid it is of. Its connector, which the kernel sends right
+	 * after it, has.
+	 */
+	if (raw->type == RAW_EXEC_CONNECTOR &&
+	    (prev = RB_PREV(raw_event_by_pidtime, &qq->raw_event_by_pidtime,
+	    raw)) != NULL && prev->pid == raw->pid && prev->type == RAW_EXEC &&
+	    (prev->exec.flags & RAW_EXEC_F_EXT) == 0)
+		prev->exec.start_boottime = raw->exec_connector.task.start_boottime;
 
 	/* if (qq->min == NULL || raw_event_by_time_cmp(raw, qq->min) == -1) */
 	/* 	qq->min = raw; */
@@ -3300,25 +3311,39 @@ quark_cmdline_iter_next(struct quark_cmdline_iter *qcmdi)
 	return (arg);
 }
 
-/* The process info a raw event carries, or NULL if its type has none */
-static const struct raw_task *
-raw_event_task(const struct raw_event *src)
+/*
+ * The start time of the process of a raw event, or if it has none, as a comm, of
+ * the first event aggregated to it that has one. 0 if unknown.
+ */
+static u64
+raw_event_start(const struct raw_event *src)
 {
+	const struct raw_event	*agg;
+	u64			 start;
+
 	switch (src->type) {
 	case RAW_WAKE_UP_NEW_TASK:
 	case RAW_EXIT_THREAD:
 	case RAW_ID_CHANGE:
 	case RAW_GETPID:
-		return (&src->task);
+		start = src->task.start_boottime;
+		break;
 	case RAW_EXEC_CONNECTOR:
-		return (&src->exec_connector.task);
+		start = src->exec_connector.task.start_boottime;
+		break;
 	case RAW_EXEC:
-		if (src->exec.flags & RAW_EXEC_F_EXT)
-			return (&src->exec.ext.task);
-		/* FALLTHROUGH */
+		start = (src->exec.flags & RAW_EXEC_F_EXT) ?
+		    src->exec.ext.task.start_boottime : src->exec.start_boottime;
+		break;
 	default:
-		return (NULL);
+		start = 0;
+		break;
 	}
+	for (agg = TAILQ_FIRST(&src->agg_queue); start == 0 && agg != NULL;
+	    agg = TAILQ_NEXT(agg, agg_entry))
+		start = raw_event_start(agg);
+
+	return (start);
 }
 
 /*
@@ -3532,22 +3557,13 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 	struct quark_event	*dst;
 	struct raw_event	*agg;
 	struct quark_process	*qp;
-	const struct raw_task	*raw_task;
 	int			 start_cmp;
 
 	dst = &qq->event_storage;
 
 	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
-	/* A kprobe exec has no task, the connector aggregated to it has */
-	raw_task = raw_event_task(src);
-	for (agg = TAILQ_FIRST(&src->agg_queue); raw_task == NULL &&
-	    agg != NULL; agg = TAILQ_NEXT(agg, agg_entry))
-		raw_task = raw_event_task(agg);
-	start_cmp = 0;
-	if (raw_task != NULL)
-		start_cmp = start_boottime_cmp(qp->proc_time_boot,
-		    raw_task->start_boottime);
+	start_cmp = start_boottime_cmp(qp->proc_time_boot, raw_event_start(src));
 	/*
 	 * The event is of a process that started before the one we have for
 	 * this pid, so it is of an older process that has since exited and
@@ -5705,16 +5721,13 @@ static int
 can_aggregate(struct quark_queue *qq, struct raw_event *p, struct raw_event *c)
 {
 	quark_can_aggregate_fn	 can_agg_fn;
-	const struct raw_task	*pt, *ct;
 
 	/* Different pids can't aggregate */
 	if (p->pid != c->pid)
 		return (0);
 
 	/* Nor can two processes that had the same pid, one after the other */
-	if ((pt = raw_event_task(p)) != NULL &&
-	    (ct = raw_event_task(c)) != NULL &&
-	    start_boottime_cmp(pt->start_boottime, ct->start_boottime) != 0)
+	if (start_boottime_cmp(raw_event_start(p), raw_event_start(c)) != 0)
 		return (0);
 
 	if (p->type >= RAW_NUM_TYPES || c->type >= RAW_NUM_TYPES ||
