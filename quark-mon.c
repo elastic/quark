@@ -37,6 +37,7 @@ dump_stats(struct quark_queue *qq)
 	    "%14s"
 	    "%14s"
 	    "%14s"
+	    "%14s"
 	    "%14s",
 	    "insertions",
 	    "removals",
@@ -45,6 +46,7 @@ dump_stats(struct quark_queue *qq)
 	    "lost",
 	    "gc-cols",
 	    "retained",
+	    "stale",
 	    "stalls"
 	);
 	fputc('\n', stderr);
@@ -56,10 +58,11 @@ dump_stats(struct quark_queue *qq)
 	    "%14llu"
 	    "%14llu"
 	    "%14llu"
+	    "%14llu"
 	    "%14llu",
 	    s.insertions, s.removals, s.aggregations,
 	    s.non_aggregations, s.lost, s.garbage_collections,
-	    s.retained_processes, s.stalls);
+	    s.retained_processes, s.stale_process_events, s.stalls);
 	fputc('\n', stderr);
 }
 
