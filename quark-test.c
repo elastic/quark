@@ -1968,15 +1968,19 @@ queue_task(struct quark_queue *qq, int type, u32 pid, u64 start_boottime)
 	raw->time = ns_clock();
 	task = type == RAW_EXEC_CONNECTOR ?
 	    &raw->exec_connector.task : &raw->task;
-	/* Shares a union with task */
-	if (type != RAW_EXEC) {
+	/* Like EBPF, else like kprobe: no task, the connector after it has */
+	if (type == RAW_EXEC && (qq->flags & QQ_EBPF)) {
+		raw->exec.flags = RAW_EXEC_F_EXT;
+		task = &raw->exec.ext.task;
+	} else if (type == RAW_EXEC)
+		task = NULL;
+	if (task != NULL) {
 		task->start_boottime = start_boottime;
 		task->ppid = 1;
 	}
 	if (raw_event_insert(qq, raw) == -1)
 		errx(1, "raw_event_insert");
-	/* Like kprobe, the exec has no task, the connector after it does */
-	if (type == RAW_EXEC)
+	if (task == NULL)
 		queue_task(qq, RAW_EXEC_CONNECTOR, pid, start_boottime);
 }
 
