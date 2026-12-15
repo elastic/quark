@@ -239,37 +239,48 @@
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/linkat.2.html">linkat(2)</a>,
           also of a file opened with <code class="Dv">O_TMPFILE</code>. The
           event has the operation <code class="Dv">QUARK_FILE_OP_LINK</code>,
-          <a class="permalink" href="#path"><i class="Em" id="path">path</i></a>
-          is the new name and <i class="Em">old_path</i> the file that was
-          linked. For a file opened with <code class="Dv">O_TMPFILE</code>,
-          <i class="Em">old_path</i> is
+          <i class="Em">path</i> is the new name and <i class="Em">old_path</i>
+          the file that was linked. For a file opened with
+          <code class="Dv">O_TMPFILE</code>, <i class="Em">old_path</i> is
           <var class="Ar">dir</var>/#<var class="Ar">inode</var>, the name the
           kernel gave the file, which never showed in <var class="Ar">dir</var>.
-          It never aggregates with other file events.</dd>
+          A link is reported for a file of any type, such as a symlink, a FIFO
+          or a device.</dd>
     </dl>
-    <p class="Pp">Every class but <code class="Dv">QQ_FE_LINK</code> reports
-        operations on regular files only, a
+    <p class="Pp">The classes other than <code class="Dv">QQ_FE_LINK</code>
+        report operations on regular files only, a
         <a class="Lk" href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>
-        of a directory gives no event. A link is reported for a file of any
-        type, such as a symlink, a FIFO or a device. An event means that the
-        operation succeeded, not that it changed the file: a
+        of a directory gives no event. An event means that the operation
+        succeeded, not that it changed the file: a
         <a class="Lk" href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>
         to the mode the file already has gives an event too.</p>
-    <p class="Pp">These are the operations that give an event, not one event per
-        operation: file events on the same file close in time are aggregated
-        into one <code class="Dv">QUARK_EV_FILE</code> whose
-        <i class="Em">change_mask</i> joins them, unless
-        <code class="Dv">QQ_MIN_AGG</code> is set.</p>
+    <p class="Pp" id="inode">These are the operations that give an event, not
+        one event per operation: file events of one process on one file, close
+        in time, are aggregated into one <code class="Dv">QUARK_EV_FILE</code>,
+        unless <code class="Dv">QQ_MIN_AGG</code> is set. Events merge when they
+        have the same <i class="Em">path</i> and
+        <a class="permalink" href="#inode"><i class="Em">inode</i></a> and
+        follow each other, with no other event of the process in between. The
+        first must be a create or a modify, the others a modify or a remove. A
+        move or a link never merges, and neither does an event whose
+        <i class="Em">mode</i> differs from the first one's in whether the file
+        is executable. The merged event has the
+        <a class="permalink" href="#op_mask"><i class="Em" id="op_mask">op_mask</i></a>
+        and the <i class="Em">change_mask</i> of all of them, and every other
+        field, such as <i class="Em">mode</i>,
+        <a class="permalink" href="#size"><i class="Em" id="size">size</i></a>
+        and the times, from the last one.</p>
     <p class="Pp" id="file.exec_change"><a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>
         sets it to zero, which means <code class="Dv">QQ_FE_DEFAULT</code>:
         <code class="Dv">QQ_FE_WRITE</code>,
         <code class="Dv">QQ_FE_TRUNCATE</code>,
         <code class="Dv">QQ_FE_CHMOD</code> and
         <code class="Dv">QQ_FE_CHOWN</code>. There is no way to select no class
-        at all. <code class="Dv">QQ_FE_ALL</code> is all the classes there are.
-        <code class="Dv">QQ_FE_DRIFT</code> selects the file events for drift
-        detection: <code class="Dv">QQ_FE_OPEN_WRITE</code> instead of
-        <code class="Dv">QQ_FE_WRITE</code>, plus
+        at all. <code class="Dv">QQ_FE_ALL</code> is all the classes there are,
+        and gains the classes that later versions add. A caller that wants a
+        fixed set of events lists the classes instead.
+        <code class="Dv">QQ_FE_DRIFT</code>, for drift detection, is
+        <code class="Dv">QQ_FE_OPEN_WRITE</code>,
         <code class="Dv">QQ_FE_TRUNCATE</code>,
         <code class="Dv">QQ_FE_CHMOD</code>, <code class="Dv">QQ_FE_CHOWN</code>
         and <code class="Dv">QQ_FE_LINK</code>. Create, remove and move events
