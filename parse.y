@@ -296,7 +296,7 @@ value:		word {
  * lexer sets str for keywords too. A field name, poison included, is not
  * a value unless quoted, else a forgotten value reads the next field name
  * as the value, as in "pod.name file.exec_change". any is not a value
- * unless quoted either, since process.exe any reads as every program but
+ * unless quoted either, since "process.exe any" reads as every program but
  * would match only the one named any.
  */
 word:		STRING
