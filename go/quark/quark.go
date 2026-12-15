@@ -1206,10 +1206,10 @@ func (queue *Queue) LookupPod(uid string) (PodInfo, bool) {
 }
 
 // CreateContainer inserts a new container into the queue's container tree.
-// The containerID must be in the form the cgroup parser produces,
-// "<runtime>://<id>" as in "containerd://<id>" or "docker://<id>", otherwise
-// processes never link to it and lookups and removals by the bare id miss. If
-// podUID is non-empty the container is linked to that pod, which must already
+// The containerID is the bare hex id. A "<runtime>://" prefix as in
+// "containerd://<id>" is accepted and stripped, ContainerInfo.ContainerID is
+// always the bare id, as are the arguments to LookupContainer and
+// RemoveContainer. If podUID is non-empty the container is linked to that pod, which must already
 // exist. Returns syscall.EEXIST if a container with the same containerID is
 // already present. A container passed to RemoveContainer, or whose pod was
 // passed to RemovePod, stays present until the cache grace time ends, so
