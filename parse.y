@@ -198,7 +198,7 @@ match:		FILE_EXEC_CHANGE {
 				    "of them");
 			/*
 			 * "except on" takes no any and needs a condition.
-			 * Removing the line is no repair: an except line
+			 * Removing the line is no repair: an "except" line
 			 * that matches every event suppresses the tag of
 			 * the block, without it every event gets the tag.
 			 */
