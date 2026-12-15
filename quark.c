@@ -3311,39 +3311,24 @@ quark_cmdline_iter_next(struct quark_cmdline_iter *qcmdi)
 	return (arg);
 }
 
-/*
- * The start time of the process of a raw event, or if it has none, as a comm, of
- * the first event aggregated to it that has one. 0 if unknown.
- */
+/* The start time of the process of a raw event, 0 if unknown */
 static u64
 raw_event_start(const struct raw_event *src)
 {
-	const struct raw_event	*agg;
-	u64			 start;
-
 	switch (src->type) {
 	case RAW_WAKE_UP_NEW_TASK:
 	case RAW_EXIT_THREAD:
 	case RAW_ID_CHANGE:
 	case RAW_GETPID:
-		start = src->task.start_boottime;
-		break;
+		return (src->task.start_boottime);
 	case RAW_EXEC_CONNECTOR:
-		start = src->exec_connector.task.start_boottime;
-		break;
+		return (src->exec_connector.task.start_boottime);
 	case RAW_EXEC:
-		start = (src->exec.flags & RAW_EXEC_F_EXT) ?
-		    src->exec.ext.task.start_boottime : src->exec.start_boottime;
-		break;
+		return ((src->exec.flags & RAW_EXEC_F_EXT) ?
+		    src->exec.ext.task.start_boottime : src->exec.start_boottime);
 	default:
-		start = 0;
-		break;
+		return (0);
 	}
-	for (agg = TAILQ_FIRST(&src->agg_queue); start == 0 && agg != NULL;
-	    agg = TAILQ_NEXT(agg, agg_entry))
-		start = raw_event_start(agg);
-
-	return (start);
 }
 
 /*
@@ -3557,13 +3542,22 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 	struct quark_event	*dst;
 	struct raw_event	*agg;
 	struct quark_process	*qp;
+	u64			 start;
 	int			 start_cmp;
 
 	dst = &qq->event_storage;
 
 	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
-	start_cmp = start_boottime_cmp(qp->proc_time_boot, raw_event_start(src));
+	/*
+	 * A comm has no start time, nor has a kprobe exec queued after its
+	 * connector, take the first one aggregated to it.
+	 */
+	start = raw_event_start(src);
+	for (agg = TAILQ_FIRST(&src->agg_queue); start == 0 && agg != NULL;
+	    agg = TAILQ_NEXT(agg, agg_entry))
+		start = raw_event_start(agg);
+	start_cmp = start_boottime_cmp(qp->proc_time_boot, start);
 	/*
 	 * The event is of a process that started before the one we have for
 	 * this pid, so it is of an older process that has since exited and
