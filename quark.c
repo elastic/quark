@@ -398,7 +398,7 @@ raw_event_expired(struct quark_queue *qq, struct raw_event *raw, u64 now)
 int
 raw_event_insert(struct quark_queue *qq, struct raw_event *raw)
 {
-	struct raw_event	*col, *prev;
+	struct raw_event	*col, *exec, *conn;
 	int			 attempts = 1000;
 
 	/*
@@ -439,13 +439,20 @@ raw_event_insert(struct quark_queue *qq, struct raw_event *raw)
 	/*
 	 * A kprobe exec has no task, so no start time to tell which process of
 	 * a reused pid it is of. Its connector, which the kernel sends right
-	 * after it, has.
+	 * after it, has. Each CPU has its own ring, so if the process moved to
+	 * another CPU in between, we can read the connector first.
 	 */
-	if (raw->type == RAW_EXEC_CONNECTOR &&
-	    (prev = RB_PREV(raw_event_by_pidtime, &qq->raw_event_by_pidtime,
-	    raw)) != NULL && prev->pid == raw->pid && prev->type == RAW_EXEC &&
-	    (prev->exec.flags & RAW_EXEC_F_EXT) == 0)
-		prev->exec.start_boottime = raw->exec_connector.task.start_boottime;
+	exec = conn = raw;
+	if (raw->type == RAW_EXEC_CONNECTOR)
+		exec = RB_PREV(raw_event_by_pidtime, &qq->raw_event_by_pidtime,
+		    raw);
+	else if (raw->type == RAW_EXEC)
+		conn = RB_NEXT(raw_event_by_pidtime, &qq->raw_event_by_pidtime,
+		    raw);
+	if (exec != NULL && conn != NULL && exec->pid == conn->pid &&
+	    exec->type == RAW_EXEC && conn->type == RAW_EXEC_CONNECTOR &&
+	    (exec->exec.flags & RAW_EXEC_F_EXT) == 0)
+		exec->exec.start_boottime = conn->exec_connector.task.start_boottime;
 
 	/* if (qq->min == NULL || raw_event_by_time_cmp(raw, qq->min) == -1) */
 	/* 	qq->min = raw; */
@@ -3550,7 +3557,7 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
 	/*
-	 * A comm has no start time, nor has a kprobe exec queued after its
+	 * A comm has no start time, nor has a kprobe exec that lost its
 	 * connector, take the first one aggregated to it.
 	 */
 	start = raw_event_start(src);
