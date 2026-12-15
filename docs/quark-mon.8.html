@@ -264,7 +264,10 @@ pass on any</pre>
     after <code class="Cm">on</code>. A &#x2018;*&#x2019; matches every value of
     a text field, see below. A program that writes rules should quote every
     value, so that a new word of the language never changes the meaning of its
-    rules.</p>
+    rules. Inside the quotes it must write a &#x2018;&quot;&#x2019; as
+    &#x2018;<code class="Li">\&quot;</code>&#x2019; and a &#x2018;\&#x2019; as
+    &#x2018;<code class="Li">\\</code>&#x2019;, otherwise the rule fails to load
+    or loads with another value.</p>
 <p class="Pp">A &#x2018;\&#x2019; at the end of a line continues the rule on the
     next line. The next line is joined to the end of the line, so a blank before
     the &#x2018;\&#x2019; or at the start of the next line is needed between two
@@ -551,7 +554,7 @@ drop on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 8, 2026</td>
+    <td class="foot-date">December 15, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

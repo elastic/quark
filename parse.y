@@ -187,7 +187,7 @@ match:		FILE_EXEC_CHANGE {
 			 * to say that depends on the field. A text field
 			 * takes the wildcard "*"; any other field is left out
 			 * of the rule. Only poison has no such form: a rule
-			 * without it also matches untagged processes.			 		
+			 * without it also matches untagged processes.
 			 */
 			if (is_text_field($1.rf.code))
 				ABORT("any matches every event only after on, "
