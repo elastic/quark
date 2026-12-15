@@ -128,6 +128,14 @@
           so with this flag it is not reported for a process in a
           <a class="Xr" href="https://linux.die.net/man/2/chroot">chroot(2)</a>. EBPF backend
         only.</dd>
+      <dt id="QQ_RELATIONS"><a class="permalink" href="#QQ_RELATIONS"><code class="Dv">QQ_RELATIONS</code></a></dt>
+      <dd>Report the parent, group leader, session leader and entry leader of
+          each process, also after they exit, see
+          <a class="permalink" href="#parent"><i class="Em" id="parent">parent</i></a>
+          in
+          <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>.
+          An exited process is kept in the cache for as long as another process
+          needs it, see <i class="Em">cache_grace_time</i>.</dd>
     </dl>
   </dd>
   <dt id="max_length"><a class="permalink" href="#max_length"><i class="Em">max_length</i></a></dt>
@@ -143,6 +151,21 @@
         after <i class="Em">cache_grace_time</i>, this gives the user a small
         window where it can still query a terminated process via
         <a class="Xr" href="quark_process_lookup.3.html">quark_process_lookup(3)</a>.</p>
+    <p class="Pp" id="retained_processes">With
+        <code class="Dv">QQ_RELATIONS</code>, a process that exited is kept for
+        longer while it is the parent, group leader, session leader or entry
+        leader of another process, so these relations don't depend on
+        <i class="Em">cache_grace_time</i>, which can be zero. After
+        <i class="Em">cache_grace_time</i> such a process is only visible
+        through those relations:
+        <a class="Xr" href="quark_process_lookup.3.html">quark_process_lookup(3)</a>,
+        <a class="Xr" href="quark_process_iter.3.html">quark_process_iter(3)</a>
+        and events other than process events don't return it. It keeps no other
+        process in memory and its env is freed, so there are at most four of
+        them per other process in the cache, see
+        <a class="permalink" href="#retained_processes"><i class="Em">retained_processes</i></a>
+        in
+        <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>.</p>
   </dd>
   <dt id="hold_time"><a class="permalink" href="#hold_time"><i class="Em">hold_time</i></a></dt>
   <dd>How long to buffer (hold) an event before delivering it to the user via
@@ -188,13 +211,12 @@
           fallback missed part of the change, <i class="Em">mode</i> is then
           read after it, and a later change of the file can show in it. An
           aggregated event has the <i class="Em">mode</i> of its last event and
-          the <i class="Em">old_mode</i> of its first chmod. Events whose mode
-          differs in executable state do not aggregate, nor chmods whose
+          the <i class="Em">old_mode</i> of its first chmod. A chmod whose
           <i class="Em">old_mode</i> differs in executable state from the one of
-          the first chmod, or is unknown when the other is known, so a change of
-          an executable file is not hidden by a later chmod. ECS has no field
-          for the mode before a change: the ECS output has
-          <i class="Em">mode</i> only.</dd>
+          the first chmod, or is unknown when the other is known, does not
+          aggregate, so a change of an executable file is not hidden by a later
+          chmod. ECS has no field for the mode before a change: the ECS output
+          has <i class="Em">mode</i> only.</dd>
       <dt id="QQ_FE_CHOWN"><a class="permalink" href="#QQ_FE_CHOWN"><code class="Dv">QQ_FE_CHOWN</code></a></dt>
       <dd>Each successful
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/chown.2.html">chown(2)</a>,
@@ -216,15 +238,14 @@
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/splice.2.html">splice(2)</a>,
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/copy_file_range.2.html">copy_file_range(2)</a>,
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/fallocate.2.html">fallocate(2)</a>
-          or io_uring. It does not cover truncation:
+          or io_uring. It does not cover every truncation.
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/truncate.2.html">truncate(2)</a>
           opens no file, and an open with <code class="Dv">O_RDONLY</code> and
           <code class="Dv">O_TRUNC</code> empties the file without opening it
-          for write. Pair it with <code class="Dv">QQ_FE_TRUNCATE</code> to see
-          the truncations listed there. The open that creates the file gives the
-          create event only. An open with <code class="Dv">O_TMPFILE</code>,
-          which makes a file without a name, gives neither a create nor an open
-          for write event.</dd>
+          for write; <code class="Dv">QQ_FE_TRUNCATE</code> reports both. The
+          open that creates the file gives the create event only. An open with
+          <code class="Dv">O_TMPFILE</code>, which makes a file without a name,
+          gives neither a create nor an open for write event.</dd>
       <dt id="QQ_FE_LINK"><a class="permalink" href="#QQ_FE_LINK"><code class="Dv">QQ_FE_LINK</code></a></dt>
       <dd>A hard link made by
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/link.2.html">link(2)</a>
@@ -232,33 +253,50 @@
           <a class="Lk" href="https://man7.org/linux/man-pages/man2/linkat.2.html">linkat(2)</a>,
           also of a file opened with <code class="Dv">O_TMPFILE</code>. The
           event has the operation <code class="Dv">QUARK_FILE_OP_LINK</code>,
-          <a class="permalink" href="#path"><i class="Em" id="path">path</i></a>
-          is the new name and
-          <a class="permalink" href="#old_path"><i class="Em" id="old_path">old_path</i></a>
-          the file that was linked. It never aggregates with other file
-        events.</dd>
+          <i class="Em">path</i> is the new name and <i class="Em">old_path</i>
+          the file that was linked. For a file opened with
+          <code class="Dv">O_TMPFILE</code>, <i class="Em">old_path</i> is
+          <var class="Ar">dir</var>/#<var class="Ar">inode</var>, the name the
+          kernel gave the file, which never showed in <var class="Ar">dir</var>.
+          A link is reported for a file of any type, such as a symlink, a FIFO
+          or a device.</dd>
     </dl>
-    <p class="Pp">Every class reports operations on regular files only, a
+    <p class="Pp">The classes other than <code class="Dv">QQ_FE_LINK</code>
+        report operations on regular files only, a
         <a class="Lk" href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>
         of a directory gives no event. An event means that the operation
         succeeded, not that it changed the file: a
         <a class="Lk" href="https://man7.org/linux/man-pages/man2/chmod.2.html">chmod(2)</a>
         to the mode the file already has gives an event too.</p>
-    <p class="Pp">These are the operations that give an event, not one event per
-        operation: file events on the same file close in time are aggregated
-        into one <code class="Dv">QUARK_EV_FILE</code> whose
-        <i class="Em">change_mask</i> joins them, unless
-        <code class="Dv">QQ_MIN_AGG</code> is set.</p>
+    <p class="Pp" id="inode">These are the operations that give an event, not
+        one event per operation: file events of one process on one file, close
+        in time, are aggregated into one <code class="Dv">QUARK_EV_FILE</code>,
+        unless <code class="Dv">QQ_MIN_AGG</code> is set. Events merge when they
+        have the same <i class="Em">path</i> and
+        <a class="permalink" href="#inode"><i class="Em">inode</i></a> and
+        follow each other, with no other event of the process in between. The
+        first must be a create or a modify, the others a modify or a remove. A
+        move or a link never merges, and neither does an event whose
+        <i class="Em">mode</i> differs from the first one's in whether the file
+        is executable, or a chmod that <code class="Dv">QQ_FE_CHMOD</code> keeps
+        apart. The merged event has the
+        <a class="permalink" href="#op_mask"><i class="Em" id="op_mask">op_mask</i></a>
+        and the <i class="Em">change_mask</i> of all of them,
+        <i class="Em">old_mode</i> as <code class="Dv">QQ_FE_CHMOD</code> says,
+        and every other field, such as <i class="Em">mode</i>,
+        <a class="permalink" href="#size"><i class="Em" id="size">size</i></a>
+        and the times, from the last one.</p>
     <p class="Pp" id="file.exec_change"><a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>
         sets it to zero, which means <code class="Dv">QQ_FE_DEFAULT</code>:
         <code class="Dv">QQ_FE_WRITE</code>,
         <code class="Dv">QQ_FE_TRUNCATE</code>,
         <code class="Dv">QQ_FE_CHMOD</code> and
         <code class="Dv">QQ_FE_CHOWN</code>. There is no way to select no class
-        at all. <code class="Dv">QQ_FE_ALL</code> is all the classes there are.
-        <code class="Dv">QQ_FE_DRIFT</code> selects the file events for drift
-        detection: <code class="Dv">QQ_FE_OPEN_WRITE</code> instead of
-        <code class="Dv">QQ_FE_WRITE</code>, plus
+        at all. <code class="Dv">QQ_FE_ALL</code> is all the classes there are,
+        and gains the classes that later versions add. A caller that wants a
+        fixed set of events lists the classes instead.
+        <code class="Dv">QQ_FE_DRIFT</code>, for drift detection, is
+        <code class="Dv">QQ_FE_OPEN_WRITE</code>,
         <code class="Dv">QQ_FE_TRUNCATE</code>,
         <code class="Dv">QQ_FE_CHMOD</code>, <code class="Dv">QQ_FE_CHOWN</code>
         and <code class="Dv">QQ_FE_LINK</code>. Create, remove and move events
@@ -334,7 +372,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 4, 2026</td>
+    <td class="foot-date">December 15, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

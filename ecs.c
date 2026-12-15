@@ -109,22 +109,40 @@ bad:
 
 
 /*
- * event.action is always an array, also with one value. An event aggregates
- * operations, it lists each in lifecycle order, so that a query on one action
- * matches it:
+ * One quark event can encapsulate several operations: a process that forked,
+ * exec'd and exited within the hold time is delivered as one event, and so
+ * is a file that was created and then written.
  *
- *	FORK, EXEC, EXIT		fork, exec, end
- *	file CREATE			creation
- *	file MODIFY, open for write	open
- *	file MODIFY, any other change	modification: a write, a truncate, a
- *					chmod or a chown
- *	file MOVE			rename
- *	file LINK			link
- *	file REMOVE			deletion
+ * We emit event.action as a JSON array with one value per operation. It is
+ * always an array, even when there is only one value. This way a query for a
+ * single action, say event.action:"exec", also matches an event that
+ * aggregates exec with something else. The process and file operations have
+ * these values, always in this order:
  *
- * open is the open for write alone, so that it tells a file that may change
- * from one that did. Network events keep their names, a connection established
- * and closed lists both.
+ *	QUARK_EV_FORK			"fork"
+ *	QUARK_EV_EXEC			"exec"
+ *	QUARK_EV_EXIT			"end"
+ *	QUARK_FILE_OP_CREATE		"creation"
+ *	QUARK_FILE_OP_MODIFY		"open" and/or "modification", see below
+ *	QUARK_FILE_OP_MOVE		"rename"
+ *	QUARK_FILE_OP_LINK		"link"
+ *	QUARK_FILE_OP_REMOVE		"deletion"
+ *
+ * A MODIFY is split by its change_mask. QUARK_FILE_CH_OPEN_WRITE gives
+ * "open": the file was opened for write, so it may change, but we don't know
+ * that it did. Any other change bit (a write, a truncate, a chmod or a
+ * chown) gives "modification": the file did change. A MODIFY with no change
+ * bit at all is taken as a change too. An event with both lists both, "open"
+ * first.
+ *
+ * A connection event has one value, "connection-established" or
+ * "connection-closed". We don't aggregate the two today. If an event ever
+ * carries both, we list both, in this order. A packet event has one value,
+ * like "packet-dns-received".
+ *
+ * An operation that is not mentioned here has no value: a process event that
+ * also aggregates a QUARK_EV_SETPROCTITLE lists only its fork, exec or exit.
+ * If nothing at all matches, the array holds "unknown".
  */
 static int
 ecs_event_action(struct hanson *h, const struct quark_event *qev, int *first)
@@ -634,9 +652,23 @@ enum ecs_process_kind {
 };
 
 /*
+ * Return a related process: with QQ_RELATIONS its pointer, otherwise a lookup
+ * by pid, which finds nothing if the process is gone, or another process if a
+ * new one took the pid.
+ */
+static const struct quark_process *
+ecs_related(struct quark_queue *qq, const struct quark_process *rel, u32 pid)
+{
+	if (qq->flags & QQ_RELATIONS)
+		return (rel);
+
+	return (quark_process_lookup(qq, pid));
+}
+
+/*
  * process.* where qp is the actual process we are filling, and orig_qp is the
  * top level process, this is only relevant for session view, where we must
- * compare pids and add same_as_process: bool. Kind expresses what kind of
+ * compare them and add same_as_process: bool. Kind expresses what kind of
  * process we are dealing it, TOP_LEVEL being the top level.
  */
 static int
@@ -737,7 +769,8 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 		int				 parent_first = 1;
 		const struct quark_process	*parent;
 
-		if ((parent = quark_process_lookup(qq, qp->proc_ppid)) != NULL)
+		if ((parent = ecs_related(qq, qp->parent,
+		    qp->proc_ppid)) != NULL)
 			ecs_process(qq, h, parent,
 			    ECS_PROC_PARENT, boottime, &parent_first);
 	}
@@ -747,9 +780,9 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 	if ((qq->flags & QQ_ENTRY_LEADER) == 0)
 		return (0);
 
-	group_leader = quark_process_lookup(qq, qp->proc_pgid);
-	session_leader = quark_process_lookup(qq, qp->proc_sid);
-	entry_leader = quark_process_lookup(qq, qp->proc_entry_leader);
+	group_leader = ecs_related(qq, qp->group_leader, qp->proc_pgid);
+	session_leader = ecs_related(qq, qp->session_leader, qp->proc_sid);
+	entry_leader = ecs_related(qq, qp->entry_leader, qp->proc_entry_leader);
 
 	/* process.group_leader.* */
 	if (group_leader != NULL) {
@@ -760,7 +793,7 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 			ecs_process(qq, h, group_leader,
 			    ECS_PROC_LEADER, boottime, &group_leader_first);
 			hanson_add_key_value_bool(h, "same_as_process",
-			    group_leader->pid == qp->pid, &group_leader_first);
+			    group_leader == qp, &group_leader_first);
 		}
 		hanson_close_object(h);
 	}
@@ -773,7 +806,7 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 			ecs_process(qq, h, session_leader,
 			    ECS_PROC_LEADER, boottime, &session_leader_first);
 			hanson_add_key_value_bool(h, "same_as_process",
-			    session_leader->pid == qp->pid, &session_leader_first);
+			    session_leader == qp, &session_leader_first);
 		}
 		hanson_close_object(h);
 	}
@@ -786,7 +819,7 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 			ecs_process(qq, h, entry_leader,
 			    ECS_PROC_LEADER, boottime, &entry_leader_first);
 			hanson_add_key_value_bool(h, "same_as_process",
-			    entry_leader->pid == qp->pid, &entry_leader_first);
+			    entry_leader == qp, &entry_leader_first);
 			/* process.entry_leader.entry_meta.* */
 			hanson_add_object(h, "entry_meta", &entry_leader_first);
 			{
