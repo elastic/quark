@@ -5590,8 +5590,8 @@ quark_can_aggregate_file(struct quark_queue *qq,
 	if (pf->op_mask & (QUARK_FILE_OP_REMOVE|QUARK_FILE_OP_MOVE))
 		return (0);
 	/*
-	 * A link has two paths, and nothing to merge with. The rule below
-	 * refuses it too, this one says why.
+	 * A link never merges to keep its old_path. The check below
+	 * explicitly shows it.
 	 */
 	if ((pf->op_mask | cf->op_mask) & QUARK_FILE_OP_LINK)
 		return (0);
