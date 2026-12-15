@@ -1295,7 +1295,8 @@ bpf_attach_exit(struct bpf_probes *p)
 	char	c;
 
 	c = '1';
-	if ((fd = open("/sys/kernel/debug/kprobes/enabled", O_RDONLY)) != -1) {
+	if ((fd = open("/sys/kernel/debug/kprobes/enabled",
+	    O_RDONLY|O_CLOEXEC)) != -1) {
 		if (read(fd, &c, 1) != 1)
 			c = '1';
 		close(fd);
@@ -1391,13 +1392,14 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	bpf_program__set_autoload(p->progs.tracepoint_syscalls_sys_exit_setsid, 1);
 
 	/*
-	 * Exit is a kprobe if it can be: an fentry program is preemptible, and
-	 * the kernel skips it for any task exiting on that cpu meanwhile, as
-	 * recursion. A lost exit leaves the process cached forever. A kprobe
-	 * can't be preempted, but is skipped too while a task preempted on
-	 * that cpu is in a bpf(2) map call, which holds bpf_prog_active with
-	 * only migration disabled: much rarer, as the program doesn't cause
-	 * it. With fentry both are loaded, bpf_attach_exit() picks one.
+	 * Process exit is a kprobe if it can be: an fentry program is
+	 * preemptible, and the kernel skips it for any other task exiting on
+	 * that cpu, as recursion. A lost exit leaves the process cached until
+	 * recycle. A kprobe can't be preempted, but can still be skipped while
+	 * a task preempted on that cpu is in a bpf(2) map call: much rarer, as
+	 * our program doesn't cause it (our fentry program often causes its
+	 * own preemption when it writes to the ring). With fentry both
+	 * programs are loaded, bpf_attach_exit() picks one.
 	 */
 	bpf_program__set_autoload(p->progs.kprobe__disassociate_ctty, 1);
 	if (use_fentry) {
@@ -1820,12 +1822,19 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	}
 	cgroup2_umount_tmp(&cgroup_umount);
 
+	/*
+	 * We attach the exit probe before any other probe. Attaching a kprobe
+	 * takes tens of milliseconds, and if the fork probe is already
+	 * attached by then, we record processes whose exit we never see. Those
+	 * stay cached until recycled. An exit of a process we don't know is
+	 * harmless.
+	 */
+	if (use_fentry && bpf_attach_exit(p) == -1)
+		goto fail;
 	if (bpf_probes__attach(p) != 0) {
 		qwarn("bpf_probes__attach");
 		goto fail;
 	}
-	if (use_fentry && bpf_attach_exit(p) == -1)
-		goto fail;
 
 	bqq->ringbuf = ring_buffer__new(bpf_map__fd(p->maps.ringbuf),
 	    bpf_ringbuf_cb, qq, NULL);

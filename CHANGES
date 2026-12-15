@@ -502,8 +502,8 @@ Changes from 0.11 to 0.12
     exits on a preemptible kernel (full, lazy or rt preemption), the kernel
     skipped the fentry exit program as recursion: quark never saw those
     exits, didn't count them as lost, and kept the processes cached
-    forever. The exit is still fentry if the kprobe can't be attached, or
-    kprobes are disabled in /sys/kernel/debug/kprobes/enabled. The kprobe
-    can still be skipped, much more rarely, while a task preempted on the
-    same cpu is in a bpf(2) map call, and such an exit isn't counted as
-    lost either.
+    until pid reuse. The exit is still fentry if the kprobe can't be
+    attached, or kprobes are disabled in /sys/kernel/debug/kprobes/enabled.
+    The kprobe can still be skipped, much more rarely, while a task
+    preempted on the same cpu is in a bpf(2) map call, and such an exit
+    isn't counted as lost either.
