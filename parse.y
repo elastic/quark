@@ -620,8 +620,8 @@ repeat:
 				/*
 				 * A word split by a continuation, with text
 				 * before and after it, is not a keyword. A
-				 * word that ends at the continuation, or a
-				 * lone \, may still be one.
+				 * word that ends at the continuation, or
+				 * that follows a lone \, can still be a keyword.
 				 */
 				split = p != buf;
 				escape = 0;
