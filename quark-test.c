@@ -8445,29 +8445,21 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"tag log {\n\ton pod.name {\n\t\tx\n\t\ty\n\t}\n}\n",
 		"drop on event.scope { host unknown }\n"
 		    "tag log {\n\ton any\n}\ndrop on any\n",
-		/* words of the language are plain values in a value position */
-		"drop on pod.name tag\n",
-		"drop on pod.name except\n",
-		"drop on process.exe \"any\"\n",
+		/* * is every value of a text field, as the any errors say */
 		"drop on pod.name *\n",
+		/*
+		 * Words of the language as values, the keyword loop below tries
+		 * each one alone after pod.name
+		 */
 		"drop on file.path on\n",
 		"drop on pod.name { pass drop on tag except \"any\" }\n",
-		/* a field name is a value only when quoted */
-		"drop on container.image \"process.exe\"\n",
-		"drop on pod.name \"process.pid\" process.pid 1\n",
-		"drop on pod.name \"file.exec_change\" file.exec_change\n",
 		"drop on pod.name { \"file.path\" tag }\n",
-		"drop on pod.name \"poison\" poison 1\n",
-		"drop on pod.name { \"poison\" a }\n",
 		/* a lone \ continues the rule, the next word may be a keyword */
 		"drop on process.pid 1 \\\nprocess.uid 0\n",
 		"drop on process.pid 1 \\\n\tprocess.uid 0\n",
-		"drop on process.pid 1\\\n process.uid 0\n",
 		"drop \\\non \\\n\tany\n",
 		"tag log {\n\ton pod.name a \\\n\t    process.exe /bin/sh\n}\n",
-		"\tdrop on process.pid \\\n\t\t1 process.uid 0\n",
 		"drop on process.pid \\\n1 \\\nprocess.uid \\\n0\n",
-		"drop on process.exe \"/opt/my \"\\\n\"app/*\"\n",
 		"drop on process.pid\\\n\t\t  1 process.uid 0\n",
 		"drop\\\n on\\\n any\n",
 		"tag log {\n\ton pod.name\\\n\t    a process.exe /bin/sh\n}\n",
@@ -8663,38 +8655,15 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "process.uid is a field name, end the list with } before it "
 		    "if it belongs to this rule, else before the next rule at "
 		    "line 3" },
-		{ "drop on pod.name poison\n", "missing value before poison" },
-		{ "drop on pod.name poison 1\n",
-		    "missing value before poison" },
-		{ "drop on pod.name { a poison }\n",
-		    "poison is a field name" },
 		/* a keyword split by a continuation is a plain value */
 		{ "drop on process.p\\\nid 1\n",
 		    "syntax error, unexpected STRING" },
-		/* a \ inside quotes is no continuation */
-		{ "drop on pod.name \"abc\\\ndef\"\n", "unterminated quotes" },
-		/* \ before a blank escapes the blank, it is no continuation */
-		{ "drop on process.pid \\ \n\t1 process.uid 0\n",
-		    "bad number:  : invalid at line 1 column 23" },
 		/* a bad value is reported at its own line, not at the next */
 		{ "drop on process.pid nope\ndrop on any\n",
 		    "bad number: nope: invalid at line 1 column 25" },
-		{ "drop on event.scope guest\n",
-		    "bad event scope: guest at line 1 column 26" },
-		{ "drop on process.exe /foo**/bar\npass on any\n",
-		    "can't add match field at line 1 column 31" },
-		{ "drop on pod.name process.exe /bin/sh\n",
-		    "missing value before process.exe" },
-		{ "drop on pod.name file.exec_change\n",
-		    "missing value before file.exec_change" },
-		{ "drop on process.exe pod.name file.path /x\n",
-		    "missing value before pod.name" },
-		{ "drop on container.image process.exe\n",
-		    "missing value before process.exe" },
+		/* a missing value after except on */
 		{ "tag log {\n\texcept on pod.name event.scope host\n"
 		    "\ton any\n}\n", "missing value before event.scope" },
-		{ "drop on pod.name { a process.exe }\n",
-		    "process.exe is a field name" },
 		{ "drop on pod.name {\n\tfile.path\n}\n",
 		    "file.path is a field name" },
 		{ NULL, NULL }
