@@ -290,6 +290,58 @@ Changes from 0.11 to 0.12
     traffic is captured however it is used; only the attribution can
     lag: after fork(2) or SCM_RIGHTS passing it stays with the creating
     process until the new owner makes one of the calls above.
+  o The rule engine moved from quark.c to ruleset.c, and its structures
+    and functions from quark.h to ruleset.h, which quark.h includes.
+  o BREAKING: quark_rule{} holds conditions, quark_rule_cond{}, in place
+    of fields: fields and n_fields are now conds and n_conds. A condition
+    is one field code with one or more values, each a quark_rule_field{}
+    as before. quark_rule_match_field() adds a condition with one value.
+  o The rule DSL learned value lists. A field takes a list of values in
+    braces, which are alternatives, as in "drop on process.exe { /bin/*
+    /usr/bin/curl } process.uid { 0 1000 }". A list may span lines. The
+    new quark_rule_match_field_list() adds a condition with a list. The
+    nova backend rejects a list with more than one value.
+  o The event.scope rule field learned the host and unknown values.
+    Every event has exactly one of container, host and unknown. host is
+    an absolute cgroup under /init.scope, /system.slice or /user.slice
+    with no .. component and no container scope component. A recognized
+    container scope at the end of a path identifies a container even
+    when the path is relative to a cgroup namespace. Other paths are
+    unknown, including the root cgroup, cgroupfs and nested container
+    cgroups. Events with no process, or no or an empty cgroup, are
+    unknown too.
+    "drop on event.scope { host unknown }" keeps only container events.
+  o BREAKING, SILENTLY: A container cgroup needs the .scope suffix and
+    a container ID in lowercase hex, as in docker-<id>.scope, or the
+    process loses its container link. Host units that share a runtime
+    prefix, like crio-conmon-<id>.scope, libpod-conmon-<id>.scope or
+    crio-wipe.service, were parsed as containers before, and are not
+    containers now. This applies to event.scope and to the container
+    link of a process.
+  o The rule DSL learned tag blocks. "tag <name> {", then "except on"
+    lines, then "on" lines, one per line, then "}". A block sets its tag
+    on the event when no except line and one on line match. Blocks don't
+    end the evaluation, every matching block sets its tag, and an except
+    line only applies to its own block. The tag is log or alert. Change
+    in behavior: a drop rule no longer drops an event that has a tag, it
+    still ends the evaluation. A ruleset without tag blocks behaves as
+    before. quark_event{} got the member tags, a mask of the fixed bits
+    QUARK_TAG_LOG and QUARK_TAG_ALERT, the same in every ruleset, and
+    quark_tag_name() gives the name of a bit. New functions
+    quark_ruleset_tag_begin() and quark_ruleset_tag_end(), and new rule
+    actions QUARK_RA_TAG and QUARK_RA_EXCEPT. quark_queue_open() fails
+    with EINVAL on a ruleset with an open block. The nova backend
+    rejects tag blocks with ENOTSUP.
+  o BREAKING: A rule with an unquoted { or } in a value, or an
+    unquoted value tag or except, now fails to load. { and } are the
+    tokens of value lists, and tag and except are reserved words, like
+    pass, drop, poison, on, any and the field names. Quote such values,
+    as in drop on pod.name "tag".
+  o quark_event_dump() prints a TAGS line with the tag names of an event,
+    and go/quark has them in Event.Tags. Change in behavior:
+    Queue.GetEvent() returns a tagged event that has no process, with a
+    zero Process, so Process.Pid is 0. It still skips an untagged event
+    without a process.
   o The EBPF backend now reports process start times, proc_time_boot
     and bpf.start_time_ns, in CLOCK_BOOTTIME like event times and the
     kprobe backend. They were CLOCK_MONOTONIC, which stops during
@@ -367,6 +419,7 @@ Changes from 0.11 to 0.12
     QUARK_FILE_CH_OPEN_WRITE. It covers changes that no write(2) makes,
     like a shared mmap(2), splice(2), copy_file_range(2), fallocate(2)
     and io_uring. The open that creates a file gives the CREATE only.
+    In bypass mode it is the raw event EBPF_EVENT_FILE_OPEN_WRITE.
     The event dump shows the change mask, ECS has the action open, and
     quark-mon(8) -f takes open_write.
   o BREAKING: ECS event.action is now an array of one value per
@@ -375,7 +428,6 @@ Changes from 0.11 to 0.12
       process-forked, -executed, -exited  -> fork, exec, end
       file-created                        -> creation
       file-written                        -> modification
-      file-opened-for-write               -> open
       file-renamed                        -> rename
       file-deleted                        -> deletion
     An aggregated event lists each operation, so process-forked-executed
@@ -386,12 +438,61 @@ Changes from 0.11 to 0.12
   o On 4.18 kernels (RHEL 8) a mkdir(2), link(2), symlink(2) or
     mknod(2) no longer turns the next open of an existing file by the
     same thread into a CREATE: an open starts with no create state, and
-    the create seen by fsnotify must be the inode and the name that the
-    open returns. The open of the new name of a hard link is no longer a
+    the create seen by fsnotify must be of the inode that the open
+    returns. The open of the new name of a hard link is no longer a
     CREATE either.
   o The open probe takes a file as a memfd only when it is anonymous, not
     for any name that starts with memfd:, so the open for write of a
     regular file named memfd:something is reported.
+  o New QQ_RELATIONS flag, off by default, quark-mon -p sets it. Events
+    then have the parent, group leader, session leader and entry leader
+    of a process even after those exited: in the new quark_process{}
+    members parent, group_leader, session_leader and entry_leader, NULL
+    if unknown, in ECS process.parent and the process leaders, and in
+    Go. Without the flag these ECS fields go missing once the related
+    process exited more than cache_grace_time ago, as for a child that
+    outlives its parent, or for most processes with a cache_grace_time
+    of zero.
+  o With QQ_RELATIONS, proc_ppid and parent only change on fork and
+    exec: a process whose parent exited keeps reporting that parent
+    until it execs, and its exit reports the parent that started it, not
+    the process that adopted it.
+  o With QQ_RELATIONS, an exited process stays in memory while it is the
+    parent or a leader of another process, at most four per process in
+    the cache. After cache_grace_time it is only visible through those
+    members: quark_process_lookup(3), quark_process_iter(3) and events
+    other than process events don't return it, its own parent, leaders
+    and env are NULL, and a process that only relates to it later, as
+    one that joins the group it led, has it NULL. The new stat
+    retained_processes counts these processes, quark-mon shows it, and
+    Go has it as Stats.RetainedProcesses.
+  o With QQ_RELATIONS, ECS same_as_process is only true for the process
+    itself, not for another process that has the same pid.
+  o A process that reuses the pid of a process that exited less than
+    cache_grace_time ago no longer shows the exit status, start time and
+    entity_id of the exited one, and is no longer dropped from the cache
+    when that grace time ends. quark_process_lookup(3) returns the new
+    process.
+  o KPROBE: an exec updates proc_ppid, proc_pgid and proc_sid.
+  o KPROBE with QQ_THREAD_EVENTS: a process that starts a thread no
+    longer shows the executable and command line of its parent, and the
+    exit of a thread other than the main one no longer drops the process
+    from the cache. With QQ_RELATIONS a new thread no longer changes the
+    parent either. If the main thread exits first and another thread
+    lives on for more than cache_grace_time, the process stays in the
+    cache until its pid is reused.
+  o BREAKING: With the KPROBE backend on Linux before 3.17, proc_time_boot
+    of processes seen by events is now in nanoseconds, it was in
+    seconds. It also comes from the thread group leader, not from the
+    task that caused the event.
+  o BREAKING: quark_process.proc_entity_id is computed differently. A
+    process now gets the same id whether quark learned about it from an
+    event or from /proc, and ids no longer repeat across hosts or boots,
+    see quark_queue_get_event(3). It is still 16 characters, but every
+    id changes: a process running across the upgrade gets a new id, so
+    its events from before and after the upgrade don't share a
+    process.entity_id. If the boot id can't be read, a warning is
+    printed and ids are only unique within one host and boot.
   o QQ_FILE got hard link events, a new file operation
     QUARK_FILE_OP_LINK with the new name in path and the linked file in
     old_path, from link(2) and linkat(2), also of an O_TMPFILE file. They
