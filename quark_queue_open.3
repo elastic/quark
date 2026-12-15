@@ -133,6 +133,15 @@ under
 so with this flag it is not reported for a process in a
 .Xr chroot 2 .
 EBPF backend only.
+.It Dv QQ_RELATIONS
+Report the parent, group leader, session leader and entry leader of each
+process, also after they exit, see
+.Em parent
+in
+.Xr quark_queue_get_event 3 .
+An exited process is kept in the cache for as long as another process needs it,
+see
+.Em cache_grace_time .
 .El
 .It Em max_length
 The maximum size of the internal buffering queue in number of events.
@@ -149,6 +158,25 @@ When a process exits, it is removed from the cache, but only after
 this gives the user a small window where it can still query a terminated process
 via
 .Xr quark_process_lookup 3 .
+.Pp
+With
+.Dv QQ_RELATIONS ,
+a process that exited is kept for longer while it is the parent, group leader,
+session leader or entry leader of another process, so these relations don't
+depend on
+.Em cache_grace_time ,
+which can be zero.
+After
+.Em cache_grace_time
+such a process is only visible through those relations:
+.Xr quark_process_lookup 3 ,
+.Xr quark_process_iter 3
+and events other than process events don't return it.
+It keeps no other process in memory and its env is freed, so there are at most
+four of them per other process in the cache, see
+.Em retained_processes
+in
+.Xr quark_queue_get_stats 3 .
 .It Em hold_time
 How long to buffer (hold) an event before delivering it to the user via
 .Xr quark_queue_get_event 3 .
@@ -240,16 +268,15 @@ makes, like a shared
 .Lk https://man7.org/linux/man-pages/man2/copy_file_range.2.html copy_file_range(2) ,
 .Lk https://man7.org/linux/man-pages/man2/fallocate.2.html fallocate(2)
 or io_uring.
-It does not cover truncation:
+It does not cover every truncation.
 .Lk https://man7.org/linux/man-pages/man2/truncate.2.html truncate(2)
 opens no file, and an open with
 .Dv O_RDONLY
 and
 .Dv O_TRUNC
-empties the file without opening it for write.
-Pair it with
+empties the file without opening it for write;
 .Dv QQ_FE_TRUNCATE
-to see the truncations listed there.
+reports both.
 The open that creates the file gives the create event only.
 An open with
 .Dv O_TMPFILE ,
@@ -268,10 +295,20 @@ The event has the operation
 is the new name and
 .Em old_path
 the file that was linked.
-It never aggregates with other file events.
+For a file opened with
+.Dv O_TMPFILE ,
+.Em old_path
+is
+.Ar dir Ns /# Ns Ar inode ,
+the name the kernel gave the file, which never showed in
+.Ar dir .
+A link is reported for a file of any type, such as a symlink, a FIFO or a
+device.
 .El
 .Pp
-Every class reports operations on regular files only, a
+The classes other than
+.Dv QQ_FE_LINK
+report operations on regular files only, a
 .Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
 of a directory gives no event.
 An event means that the operation succeeded, not that it changed the file: a
@@ -279,13 +316,29 @@ An event means that the operation succeeded, not that it changed the file: a
 to the mode the file already has gives an event too.
 .Pp
 These are the operations that give an event, not one event per operation:
-file events on the same file close in time are aggregated into one
-.Dv QUARK_EV_FILE
-whose
-.Em change_mask
-joins them, unless
+file events of one process on one file, close in time, are aggregated into
+one
+.Dv QUARK_EV_FILE ,
+unless
 .Dv QQ_MIN_AGG
 is set.
+Events merge when they have the same
+.Em path
+and
+.Em inode
+and follow each other, with no other event of the process in between.
+The first must be a create or a modify, the others a modify or a remove.
+A move or a link never merges, and neither does an event whose
+.Em mode
+differs from the first one's in whether the file is executable.
+The merged event has the
+.Em op_mask
+and the
+.Em change_mask
+of all of them, and every other field, such as
+.Em mode ,
+.Em size
+and the times, from the last one.
 .Pp
 .Xr quark_queue_default_attr 3
 sets it to zero, which means
@@ -297,13 +350,11 @@ and
 .Dv QQ_FE_CHOWN .
 There is no way to select no class at all.
 .Dv QQ_FE_ALL
-is all the classes there are.
-.Dv QQ_FE_DRIFT
-selects the file events for drift detection:
-.Dv QQ_FE_OPEN_WRITE
-instead of
-.Dv QQ_FE_WRITE ,
-plus
+is all the classes there are, and gains the classes that later versions add.
+A caller that wants a fixed set of events lists the classes instead.
+.Dv QQ_FE_DRIFT ,
+for drift detection, is
+.Dv QQ_FE_OPEN_WRITE ,
 .Dv QQ_FE_TRUNCATE ,
 .Dv QQ_FE_CHMOD ,
 .Dv QQ_FE_CHOWN
