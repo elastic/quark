@@ -69,6 +69,7 @@ static int	process_collect(struct quark_queue *, struct quark_process *);
 static void	socket_cache_delete(struct quark_queue *, struct quark_socket *);
 static int	pod_delete(struct quark_queue *, struct quark_pod *);
 static void	container_delete(struct quark_queue *, struct quark_container *);
+static int	sproc_stat(struct quark_process *, int);
 
 /* For debugging */
 int	quark_verbose;
@@ -867,12 +868,21 @@ process_by_pid_cmp(struct quark_process *a, struct quark_process *b)
 	return (0);
 }
 
+/*
+ * entity_id is a short id for a process. It is the same whether we learned
+ * about the process from an event or from /proc, and is globally unique, if
+ * the system boot id can be parsed. It is a hash of the pid and start time,
+ * keyed with the boot id, see entity_key_init(). /proc only has the start time
+ * in clock ticks (usually 1/100 of a second), while events have nanoseconds,
+ * so we round down to ticks the same way the kernel does for /proc.
+ */
 static void
-process_entity_id(struct quark_process *qp)
+process_entity_id(struct quark_queue *qq, struct quark_process *qp)
 {
 	u32		pid32_le;
-	u64		ns_le;
-	u8		digest[sizeof(pid32_le) + sizeof(ns_le)];
+	u64		ticks_le;
+	u8		msg[sizeof(pid32_le) + sizeof(ticks_le)], digest[16];
+	unsigned int	hz;
 
 	/* No proc_time_boot, bail */
 	if ((qp->flags & QUARK_F_PROC) == 0)
@@ -880,15 +890,50 @@ process_entity_id(struct quark_process *qp)
 	/* Already computed, bail */
 	if (qp->proc_entity_id[0] != 0)
 		return;
+	/* No hz to divide by, bail */
+	if ((hz = quark_hz()) == 0)
+		return;
 
 	pid32_le = htole32(qp->pid);
-	ns_le = htole64(qp->proc_time_boot);
+	ticks_le = htole64(qp->proc_time_boot / (NS_PER_S / hz));
 
-	memcpy(digest, &pid32_le, sizeof(pid32_le));
-	memcpy(digest + sizeof(pid32_le), &ns_le, sizeof(ns_le));
-	if (qb64_ntop(digest, sizeof(digest), qp->proc_entity_id,
+	memcpy(msg, &pid32_le, sizeof(pid32_le));
+	memcpy(msg + sizeof(pid32_le), &ticks_le, sizeof(ticks_le));
+	siphash128(qq->entity_key, msg, sizeof(msg), digest);
+	if (qb64_ntop(digest, 12, qp->proc_entity_id,
 	    sizeof(qp->proc_entity_id)) == -1)
 		qp->proc_entity_id[0] = 0;
+}
+
+/*
+ * Parses the boot id into the 16 byte key that process_entity_id() hashes with.
+ * The boot id is a random UUID the kernel makes on each boot, read from
+ * /proc/sys/kernel/random/boot_id. Using it as the key makes ids differ across
+ * hosts and boots. If it can't be read or parsed the key is zero, and ids
+ * are only unique within this host and boot.
+ */
+static void
+entity_key_init(struct quark_queue *qq)
+{
+	const char	*p;
+	unsigned int	 byte;
+	size_t		 n;
+
+	n = 0;
+	for (p = qq->sysinfo.boot_id; p != NULL && *p != 0; p += 2) {
+		if (*p == '-')
+			p++;
+		if (n == sizeof(qq->entity_key) ||
+		    !isxdigit((unsigned char)p[0]) ||
+		    !isxdigit((unsigned char)p[1]) ||
+		    sscanf(p, "%2x", &byte) != 1)
+			break;
+		qq->entity_key[n++] = byte;
+	}
+	if (n != sizeof(qq->entity_key) || *p != 0) {
+		qwarnx("no boot id, entity_id is only unique within this boot");
+		bzero(qq->entity_key, sizeof(qq->entity_key));
+	}
 }
 
 /*
@@ -3401,7 +3446,7 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		}
 
 		/* Depends on QUARK_F_PROC, idempotent */
-		process_entity_id(qp);
+		process_entity_id(qq, qp);
 
 		comm = raw_task->comm;
 	}
@@ -3922,7 +3967,7 @@ sproc_pid(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode,
 	sproc_namespace(qp, "ns/ipc", &qp->proc_ipc_inonum, dfd);
 	sproc_namespace(qp, "ns/mnt", &qp->proc_mnt_inonum, dfd);
 	sproc_namespace(qp, "ns/net", &qp->proc_net_inonum, dfd);
-	process_entity_id(qp);
+	process_entity_id(qq, qp);
 
 	/* comm */
 	if (readlineat(dfd, "comm", qp->comm, sizeof(qp->comm)) < 1)
@@ -5283,6 +5328,15 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	}
 
 	/*
+	 * Read host info into quark_sysinfo, used for ECS and entity_id.
+	 * This comes before scraping /proc below, as scraping computes entity_ids,
+	 * which need the boot id.
+	 */
+	if (quark_sysinfo_init(&qq->sysinfo) == -1)
+		qwarn("Can't init quark_sysinfo, not fatal");
+	entity_key_init(qq);
+
+	/*
 	 * Open the ring of the selected backend, there is no fallback:
 	 * users that want one must retry with another backend themselves.
 	 */
@@ -5357,12 +5411,6 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	 */
 	if (quark_group_populate(&qq->group_by_gid) == -1)
 		qwarn("Can't build group database, not fatal");
-
-	/*
-	 * Build quark_sysinfo, really only used for ECS for now, not fatal
-	 */
-	if (quark_sysinfo_init(&qq->sysinfo) == -1)
-		qwarn("Can't init quark_sysinfo, not fatal");
 
 	/*
 	 * Pass rules on all processes, so we can have match on poison rules
