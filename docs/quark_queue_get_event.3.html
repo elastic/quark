@@ -209,6 +209,11 @@
 	char	*cwd;
 	/* QUARK_F_CGROUP */
 	char	*cgroup;
+	/* QQ_RELATIONS, NULL if unknown */
+	struct quark_process	*parent;
+	struct quark_process	*group_leader;
+	struct quark_process	*session_leader;
+	struct quark_process	*entry_leader;
 };</pre>
     </div>
     <p class="Pp"><i class="Em">flags</i> represent the fields which are known
@@ -222,11 +227,17 @@
       <dd><a class="permalink" href="#proc_"><i class="Em" id="proc_">proc_</i></a>
           members are valid.
           <a class="permalink" href="#proc_entity_id"><i class="Em" id="proc_entity_id">proc_entity_id</i></a>
-          is a NUL terminated string identifying the process within a host boot,
-          derived from
-          <a class="permalink" href="#pid"><i class="Em" id="pid">pid</i></a>
-          and <i class="Em">proc_time_boot</i>; it is the ECS
-          <a class="permalink" href="#process.entity_id"><i class="Em" id="process.entity_id">process.entity_id</i></a>.</dd>
+          is a 16 character NUL terminated string identifying the process, the
+          ECS
+          <a class="permalink" href="#process.entity_id"><i class="Em" id="process.entity_id">process.entity_id</i></a>.
+          It is derived from the boot id of the host, <i class="Em">pid</i> and
+          <i class="Em">proc_time_boot</i> in clock ticks, so it is the same if
+          the process was seen by an event or by <span class="Pa">/proc</span>,
+          and does not repeat across hosts or boots, except for virtual machines
+          restored from the same memory snapshot, which share the boot id. Two
+          processes that get the same <i class="Em">pid</i> within one clock
+          tick get the same id. If the boot id can't be read a warning is
+          printed, the id is then only unique within one host and boot.</dd>
       <dt id="QUARK_F_EXIT"><a class="permalink" href="#QUARK_F_EXIT"><code class="Dv">QUARK_F_EXIT</code></a></dt>
       <dd><a class="permalink" href="#exit_code"><i class="Em" id="exit_code">exit_code</i></a>
           and <i class="Em">exit_time_event</i> are valid.
@@ -252,6 +263,35 @@
       <dd><a class="permalink" href="#cgroup"><i class="Em" id="cgroup">cgroup</i></a>
           is valid.</dd>
     </dl>
+    <p class="Pp" id="group_leader"><i class="Em">parent</i>,
+        <a class="permalink" href="#group_leader"><i class="Em">group_leader</i></a>,
+        <a class="permalink" href="#session_leader"><i class="Em" id="session_leader">session_leader</i></a>
+        and <i class="Em">entry_leader</i> point to the parent and leaders of
+        the process, NULL if unknown. A process can be its own leader. They
+        require <code class="Dv">QQ_RELATIONS</code>, and
+        <i class="Em">entry_leader</i> also
+        <code class="Dv">QQ_ENTRY_LEADER</code>. They stay valid after the
+        related process exits, regardless of <i class="Em">cache_grace_time</i>
+        in <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.
+        Once that time has passed, the <i class="Em">parent</i>, leaders and
+        <a class="permalink" href="#env"><i class="Em" id="env">env</i></a> of
+        the related process itself are NULL.</p>
+    <p class="Pp" id="proc_pgid">With <code class="Dv">QQ_RELATIONS</code>,
+        <i class="Em">proc_ppid</i> and <i class="Em">parent</i> only change on
+        fork and exec: a process whose parent exited keeps reporting that parent
+        until it execs, not the process that adopted it. Without
+        <code class="Dv">QQ_RELATIONS</code>, <i class="Em">proc_ppid</i> is the
+        current parent as of the last event of the process.
+        <a class="permalink" href="#proc_pgid"><i class="Em">proc_pgid</i></a>
+        and
+        <a class="permalink" href="#proc_sid"><i class="Em" id="proc_sid">proc_sid</i></a>
+        are the group and session as of the last fork, exec, exit or id change
+        of the process, as setpgid has no event. A parent, group leader or
+        session leader that is unknown in one event of the process can be known
+        in a later one, an unknown entry leader after the next exec. A process
+        that only relates to an exited process after its
+        <i class="Em">cache_grace_time</i> has it NULL, as one that joins the
+        group the exited process led.</p>
   </dd>
   <dt id="tags"><a class="permalink" href="#tags"><i class="Em">tags</i></a></dt>
   <dd>A bitmask of the tags that the tag blocks of the ruleset set on the event,
@@ -326,7 +366,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 8, 2026</td>
+    <td class="foot-date">December 14, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

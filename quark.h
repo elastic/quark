@@ -174,6 +174,7 @@ char		*load_file_path_nostat(const char *, size_t *);
 int		 ipv6_supported(void);
 const char	*safe_basename(const char *);
 u64		 clock_diff(clockid_t, clockid_t);
+void		 siphash128(const u8 [16], const void *, size_t, u8 [16]);
 void		 setup_libbpf_logs(void);
 
 enum quark_verbosity_levels {
@@ -283,7 +284,7 @@ struct raw_task {
 	u64	 cap_effective;
 	u64	 cap_bset;
 	u64	 cap_ambient;
-	u64	 start_boottime;
+	u64	 start_boottime;	/* of the group leader, CLOCK_BOOTTIME ns */
 	u32	 uid;
 	u32	 gid;
 	u32	 suid;
@@ -718,6 +719,17 @@ struct quark_process {
 	char	*env;
 	size_t	 env_len;
 	enum quark_rule_scope host_scope;	/* cached host or unknown scope */
+	/*
+	 * With QQ_RELATIONS, the parent and leaders, NULL if unknown. An exited
+	 * process is kept while others point to it, so these stay valid.
+	 */
+	struct quark_process	*parent;
+	struct quark_process	*group_leader;
+	struct quark_process	*session_leader;
+	struct quark_process	*entry_leader;
+	u32	 refcnt;	/* pointers to us from other processes */
+	u32	 retained;	/* exited, kept while refcnt > 0 */
+	u64	 gc_until;	/* freed after queued events up to this time */
 };
 
 struct quark_process_iter {
@@ -898,6 +910,7 @@ struct quark_queue_stats {
 	u64	non_aggregations;
 	u64	lost;
 	u64	garbage_collections;
+	u64	retained_processes; /* exited, kept as others point to them */
 	u64	bpf_state_lost; /* discarded/rejected BPF invocation frames */
 	u64	bpf_metadata_lost; /* metadata capture failed for an operation */
 	u64	bpf_retprobe_missed; /* tracefs misses; may overlap state_lost */
@@ -932,6 +945,7 @@ struct quark_queue_attr {
 #define QQ_NOVA			(1 << 14)
 #define QQ_MPROTECT		(1 << 15)
 #define QQ_MNTNS_PATHS		(1 << 16)
+#define QQ_RELATIONS		(1 << 17)
 	int			 flags;
 	int			 max_length;
 	int			 cache_grace_time;	/* in ms */
@@ -960,6 +974,7 @@ struct quark_queue {
 	struct raw_event_by_pidtime	 raw_event_by_pidtime;
 	struct process_by_pid		 process_by_pid;
 	struct gc_queue			 event_gc;
+	struct gc_queue			 process_gc;	/* in exit order */
 	struct socket_by_src_dst	 socket_by_src_dst;
 	struct passwd_by_uid		 passwd_by_uid;
 	struct group_by_gid		 group_by_gid;
@@ -971,6 +986,7 @@ struct quark_queue {
 	struct quark_ruleset		*ruleset;
 	quark_can_aggregate_fn		 agg_matrix[RAW_NUM_TYPES][RAW_NUM_TYPES];
 	int				 flags;
+	u8				 entity_key[16];	/* boot id, see entity_key_init() */
 	int				 length;
 	int				 max_length;
 	u64				 cache_grace_time;	/* in ns */

@@ -148,6 +148,13 @@ type Process struct {
 	Cgroup    string
 	PoisonTag uint64         // Set by matching poison rules, zero if none matched
 	Container *ContainerInfo // nil if the process is not in a container
+	// The parent and leaders, with QQ_RELATIONS, nil if unknown. They are copies
+	// one level deep: their own Parent and leaders are nil. EntryLeader also
+	// needs QQ_ENTRY_LEADER.
+	Parent        *Process
+	GroupLeader   *Process
+	SessionLeader *Process
+	EntryLeader   *Process
 }
 
 // Passwd is a cached passwd(5) entry, see PasswdLookup.
@@ -285,6 +292,7 @@ type Queue struct {
 	quarkQueue *C.struct_quark_queue   // pointer to the queue structure
 	ruleset    *C.struct_quark_ruleset // active ruleset, nil if none
 	epollFd    int
+	relations  bool // the queue has QQ_RELATIONS, fill Parent and leaders
 }
 
 const (
@@ -304,6 +312,11 @@ const (
 	QQ_MODULE_LOAD   = int(C.QQ_MODULE_LOAD)
 	QQ_MPROTECT      = int(C.QQ_MPROTECT)
 	QQ_MNTNS_PATHS   = int(C.QQ_MNTNS_PATHS)
+	// QQ_RELATIONS keeps the parent and leaders of each process in the
+	// cache while the process needs them, even after they exit, and fills
+	// Process.Parent, GroupLeader, SessionLeader and EntryLeader in
+	// GetEvent, Lookup and Snapshot. Each related process is copied.
+	QQ_RELATIONS = int(C.QQ_RELATIONS)
 
 	// QueueAttr.FileEvents
 	QQ_FE_WRITE      = int(C.QQ_FE_WRITE)
@@ -391,6 +404,7 @@ type Stats struct {
 	NonAggregations       uint64
 	Lost                  uint64
 	GarbageCollections    uint64
+	RetainedProcesses     uint64 // Exited, kept as the parent or leader of others.
 	BPFStateLost          uint64
 	BPFMetadataLost       uint64
 	BPFRetprobeMissed     uint64
@@ -532,6 +546,7 @@ func OpenQueue(attr QueueAttr) (*Queue, error) {
 	}
 
 	queue.epollFd = int(C.quark_queue_get_epollfd(queue.quarkQueue))
+	queue.relations = attr.Flags&QQ_RELATIONS != 0
 
 	return &queue, nil
 }
@@ -568,6 +583,7 @@ func (queue *Queue) GetEvent() (Event, bool) {
 		event.Tags = tagsFromBits(uint64(cev.tags))
 	}
 	event.Process = processFromC(cev.process)
+	queue.relationsFromC(&event.Process, cev.process, nil)
 	if cev.socket != nil {
 		socket := socketFromC(cev.socket)
 		event.Socket = &socket
@@ -634,15 +650,19 @@ func (queue *Queue) GetEventAsECS() ([]byte, bool, error) {
 }
 
 // Lookup returns the Process associated with PID in quark's internal cache. It
-// refreshes the process link to container metadata before it returns.
+// refreshes the process link to container metadata before it returns. A process
+// that exited is found until its CacheGraceTime ends.
 func (queue *Queue) Lookup(pid int) (Process, bool) {
-	process, _ := C.quark_process_lookup(queue.quarkQueue, C.int(pid))
+	cProcess, _ := C.quark_process_lookup(queue.quarkQueue, C.int(pid))
 
-	if process == nil {
+	if cProcess == nil {
 		return Process{}, false
 	}
 
-	return processFromC(process), true
+	process := processFromC(cProcess)
+	queue.relationsFromC(&process, cProcess, nil)
+
+	return process, true
 }
 
 // SocketLookup looks up the socket identified by the local and remote
@@ -751,15 +771,20 @@ func (queue *Queue) Block() error {
 }
 
 // Snapshot returns all processes in the cache. It refreshes each process link
-// to container metadata before it copies the process into the snapshot.
+// to container metadata before it copies the process into the snapshot. It
+// skips exited processes kept only as the parent or leader of
+// others.
 func (queue *Queue) Snapshot() []Process {
 	var processes []Process
 	var iter C.struct_quark_process_iter
 	var qp *C.struct_quark_process
 
+	copies := make(map[*C.struct_quark_process]*Process)
 	C.quark_process_iter_init(&iter, queue.quarkQueue)
 	for qp = C.quark_process_iter_next(&iter); qp != nil; qp = C.quark_process_iter_next(&iter) {
-		processes = append(processes, processFromC(qp))
+		process := processFromC(qp)
+		queue.relationsFromC(&process, qp, copies)
+		processes = append(processes, process)
 	}
 
 	return processes
@@ -777,6 +802,7 @@ func (queue *Queue) Stats() Stats {
 	stats.NonAggregations = uint64(cStats.non_aggregations)
 	stats.Lost = uint64(cStats.lost)
 	stats.GarbageCollections = uint64(cStats.garbage_collections)
+	stats.RetainedProcesses = uint64(cStats.retained_processes)
 	stats.BPFStateLost = uint64(cStats.bpf_state_lost)
 	stats.BPFMetadataLost = uint64(cStats.bpf_metadata_lost)
 	stats.BPFRetprobeMissed = uint64(cStats.bpf_retprobe_missed)
@@ -924,6 +950,48 @@ func processFromC(cProcess *C.struct_quark_process) Process {
 	}
 
 	return process
+}
+
+// relationsFromC sets the Parent, GroupLeader, SessionLeader and EntryLeader of
+// process from cProcess, if the queue has QQ_RELATIONS. Each one is a copy of
+// the related process, without relations of its own.
+//
+// The copies argument maps each C process that has been copied to its copy. A
+// process that is related more than once is copied once, and its copy is
+// shared. Lookup and the event path pass nil, so only the relations of this one
+// process share copies, for example a parent that is also the session leader.
+// Snapshot passes one map for all of its processes, so processes with the same
+// parent or leader share one copy of it.
+//
+// The container metadata of a related process is linked through its C pointer.
+// A lookup by pid, as Lookup does, could find another process: a related
+// process may have exited and its pid been given to a new one.
+func (queue *Queue) relationsFromC(process *Process,
+	cProcess *C.struct_quark_process,
+	copies map[*C.struct_quark_process]*Process) {
+	if !queue.relations || cProcess == nil {
+		return
+	}
+	relation := func(c *C.struct_quark_process) *Process {
+		if c == nil {
+			return nil
+		}
+		if p, ok := copies[c]; ok {
+			return p
+		}
+		if copies == nil {
+			copies = make(map[*C.struct_quark_process]*Process)
+		}
+		C.link_container_data(queue.quarkQueue, c)
+		p := processFromC(c)
+		copies[c] = &p
+		return &p
+	}
+
+	process.Parent = relation(cProcess.parent)
+	process.GroupLeader = relation(cProcess.group_leader)
+	process.SessionLeader = relation(cProcess.session_leader)
+	process.EntryLeader = relation(cProcess.entry_leader)
 }
 
 func addrPortFromQuarkSockaddr(csa *C.struct_quark_sockaddr) netip.AddrPort {
