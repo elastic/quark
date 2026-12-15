@@ -240,8 +240,12 @@
           own <var class="Vt">quark_process</var> and id from its first fork,
           exec, exit, id change or getpid event. Two processes that get the same
           <i class="Em">pid</i> within one clock tick are not told apart and get
-          the same id. If the boot id can't be read a warning is printed, the id
-          is then only unique within one host and boot.</dd>
+          the same entity_id.
+          <a class="permalink" href="#quark"><i class="Em" id="quark">quark</i></a>
+          must run in the initial time namespace, elsewhere the start times in
+          <span class="Pa">/proc</span> differ from those of events. If the boot
+          id can't be read a warning is printed, the id is then only unique
+          within one host and boot.</dd>
       <dt id="QUARK_F_EXIT"><a class="permalink" href="#QUARK_F_EXIT"><code class="Dv">QUARK_F_EXIT</code></a></dt>
       <dd><a class="permalink" href="#exit_code"><i class="Em" id="exit_code">exit_code</i></a>
           and <i class="Em">exit_time_event</i> are valid.
@@ -370,7 +374,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 14, 2026</td>
+    <td class="foot-date">December 15, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

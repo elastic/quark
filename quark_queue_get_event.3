@@ -254,7 +254,11 @@ are told apart by their start times: the new process gets its own
 and id from its first fork, exec, exit, id change or getpid event.
 Two processes that get the same
 .Em pid
-within one clock tick are not told apart and get the same id.
+within one clock tick are not told apart and get the same entity_id.
+.Em quark
+must run in the initial time namespace, elsewhere the start times in
+.Pa /proc
+differ from those of events.
 If the boot id can't be read a warning is printed, the id is then only unique
 within one host and boot.
 .It Dv QUARK_F_EXIT

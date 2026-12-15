@@ -77,7 +77,11 @@ has one parent and three leaders.
 .It Em stale_process_events
 A counter of process events dropped because they are of a process that already
 exited and gave its pid to a newer process quark knows about.
-The two are told apart by their start times.
+The two are told apart by their start times, so
+.Em quark
+must run in the initial time namespace, where
+.Pa /proc
+and events agree on them.
 .It Em bpf_state_lost
 Discarded or rejected BPF invocation frames: bounded-depth or map exhaustion,
 missed-return recovery, task exit with pending state, or ambiguous metadata.
