@@ -265,6 +265,15 @@ A
 matches every value of a text field, see below.
 A program that writes rules should quote every value, so that a new word
 of the language never changes the meaning of its rules.
+Inside the quotes it must write a
+.Sq \(dq
+as
+.Ql \e\(dq
+and a
+.Sq \e
+as
+.Ql \e\e ,
+otherwise the rule fails to load or loads with another value.
 .Pp
 A
 .Sq \e
