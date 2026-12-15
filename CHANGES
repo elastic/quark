@@ -411,8 +411,9 @@ Changes from 0.11 to 0.12
     leaving out QQ_FE_WRITE removes the per write events. A mask
     without QQ_FE_CHMOD fails with EINVAL if a rule has
     file.exec_change, which matches the chmod that makes a file
-    executable. The Go QueueAttr got FileEvents, and quark-mon(8) got
-    -f.
+    executable. QQ_FE_ALL is every class, and gains the classes that
+    later versions add. The Go QueueAttr got FileEvents, and
+    quark-mon(8) got -f.
   o New file event class QQ_FE_OPEN_WRITE, not in QQ_FE_DEFAULT: an
     open of an existing regular file for write, also by
     open_by_handle_at(2), gives a MODIFY event with the new change
@@ -496,12 +497,11 @@ Changes from 0.11 to 0.12
   o QQ_FILE got hard link events, a new file operation
     QUARK_FILE_OP_LINK with the new name in path and the linked file in
     old_path, from link(2) and linkat(2), also of an O_TMPFILE file. They
-    are collected with the new file event class QQ_FE_LINK, which is not
-    in QQ_FE_DEFAULT, and never aggregate. ECS reports them with the
-    action link, quark-mon(8) -f takes link.
+    are collected with the new file event class QQ_FE_LINK, which is in
+    QQ_FE_ALL but not in QQ_FE_DEFAULT, and never aggregate. ECS reports
+    them with the action link, quark-mon(8) -f takes link.
   o New file event class preset QQ_FE_DRIFT, for drift detection:
-    QQ_FE_OPEN_WRITE instead of QQ_FE_WRITE, plus
-    QQ_FE_TRUNCATE, QQ_FE_CHMOD, QQ_FE_CHOWN and QQ_FE_LINK.
-    quark-mon(8) -f takes drift.
+    QQ_FE_OPEN_WRITE, QQ_FE_TRUNCATE, QQ_FE_CHMOD, QQ_FE_CHOWN and
+    QQ_FE_LINK. quark-mon(8) -f takes drift.
   o Remove, rename and link events read the symlink target of a symlink
     only: for a FIFO or a device, the inode holds another pointer there.

@@ -277,28 +277,43 @@ is
 .Ar dir Ns /# Ns Ar inode ,
 the name the kernel gave the file, which never showed in
 .Ar dir .
-It never aggregates with other file events.
+A link is reported for a file of any type, such as a symlink, a FIFO or a
+device.
 .El
 .Pp
-Every class but
+The classes other than
 .Dv QQ_FE_LINK
-reports operations on regular files only, a
+report operations on regular files only, a
 .Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
 of a directory gives no event.
-A link is reported for a file of any type,
-such as a symlink, a FIFO or a device.
 An event means that the operation succeeded, not that it changed the file: a
 .Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
 to the mode the file already has gives an event too.
 .Pp
 These are the operations that give an event, not one event per operation:
-file events on the same file close in time are aggregated into one
-.Dv QUARK_EV_FILE
-whose
-.Em change_mask
-joins them, unless
+file events of one process on one file, close in time, are aggregated into
+one
+.Dv QUARK_EV_FILE ,
+unless
 .Dv QQ_MIN_AGG
 is set.
+Events merge when they have the same
+.Em path
+and
+.Em inode
+and follow each other, with no other event of the process in between.
+The first must be a create or a modify, the others a modify or a remove.
+A move or a link never merges, and neither does an event whose
+.Em mode
+differs from the first one's in whether the file is executable.
+The merged event has the
+.Em op_mask
+and the
+.Em change_mask
+of all of them, and every other field, such as
+.Em mode ,
+.Em size
+and the times, from the last one.
 .Pp
 .Xr quark_queue_default_attr 3
 sets it to zero, which means
@@ -310,13 +325,11 @@ and
 .Dv QQ_FE_CHOWN .
 There is no way to select no class at all.
 .Dv QQ_FE_ALL
-is all the classes there are.
-.Dv QQ_FE_DRIFT
-selects the file events for drift detection:
-.Dv QQ_FE_OPEN_WRITE
-instead of
-.Dv QQ_FE_WRITE ,
-plus
+is all the classes there are, and gains the classes that later versions add.
+A caller that wants a fixed set of events lists the classes instead.
+.Dv QQ_FE_DRIFT ,
+for drift detection, is
+.Dv QQ_FE_OPEN_WRITE ,
 .Dv QQ_FE_TRUNCATE ,
 .Dv QQ_FE_CHMOD ,
 .Dv QQ_FE_CHOWN
