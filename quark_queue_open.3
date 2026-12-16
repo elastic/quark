@@ -91,6 +91,12 @@ Bitmask of:
 .It Dv QQ_EBPF
 Use the EBPF backend, this is the default of
 .Xr quark_queue_default_attr 3 .
+It attaches to kernel functions with fentry, and uses kprobes if fentry fails.
+The process exit is a kprobe either way, as the kernel skips a preempted
+fentry program for other tasks on that cpu, and a missed exit leaves the
+process cached.
+It is fentry only if the kprobe can't be attached, or kprobes are disabled in
+.Pa /sys/kernel/debug/kprobes/enabled .
 .It Dv QQ_KPROBE
 Use the KPROBE backend.
 Event times are CLOCK_MONOTONIC samples translated to CLOCK_BOOTTIME,
