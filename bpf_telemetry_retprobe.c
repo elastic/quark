@@ -59,9 +59,9 @@ struct bpf_telemetry_retprobe {
 static int
 tracefs_command(int tracefs_fd, const char *command)
 {
+	int fd, saved_errno;
 	ssize_t n;
 	size_t len = strlen(command);
-	int fd, saved_errno;
 
 	fd = openat(tracefs_fd, "kprobe_events", O_WRONLY | O_APPEND | O_CLOEXEC);
 	if (fd == -1)

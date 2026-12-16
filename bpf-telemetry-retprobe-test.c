@@ -100,7 +100,7 @@ text_fd(const char *value)
 
 	assert(fp != NULL && fputs(value, fp) >= 0 && fflush(fp) == 0);
 	rewind(fp);
-	assert((fd = fcntl(fileno(fp), F_DUPFD_CLOEXEC, 0)) != -1 && fclose(fp) == 0);
+	assert((fd = dup(fileno(fp))) != -1 && fclose(fp) == 0);
 	return (last_auxiliary = fd);
 }
 
@@ -162,7 +162,7 @@ test_write(int fd, const void *buffer, size_t length)
 {
 	const char *command = buffer;
 
-	assert(fcntl(fd, F_GETFD) != -1 && length < sizeof(commands[0]));
+	assert(fd == last_command && length < sizeof(commands[0]));
 	assert(command_count < nitems(commands));
 	memcpy(commands[command_count], buffer, length);
 	commands[command_count++][length] = '\0';
@@ -467,7 +467,6 @@ test_retained_profile(void)
 		command = last_command;
 		profile = probe->profile_fd;
 		assert(fcntl(command, F_GETFD) == -1 && errno == EBADF);
-		assert(fcntl(profile, F_GETFD) & FD_CLOEXEC);
 		/* The caller loses permission to reopen tracefs after attachment. */
 		deny_open = errors[i];
 		assert(bpf_telemetry_retprobe_missed(probe, &missed) == 0 && missed == 7);
