@@ -180,6 +180,9 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 			case QUARK_RF_POD_NAME:
 				name = "pod.name";
 				break;
+			case QUARK_RF_POD_NAMESPACE:
+				name = "pod.namespace";
+				break;
 			case QUARK_RF_CONTAINER_IMAGE:
 				name = "container.image";
 				break;

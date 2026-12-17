@@ -518,3 +518,10 @@ Changes from 0.11 to 0.12
     process.sid, file.path, poison and QUARK_RF_COMM, but a rule with
     one of them never matched there. A ruleset with one of them now
     fails to open.
+  o The rule DSL learned the pod.namespace field. It matches the
+    Kubernetes namespace of the pod of the process container, as in
+    "drop on pod.namespace kube-system". Like pod.name, it takes a value
+    list and one * wildcard. A process without a container, a container
+    without a pod and a pod without a namespace don't match. Only the
+    ebpf backend supports it, the kprobe and nova backends reject it
+    with ENOTSUP.

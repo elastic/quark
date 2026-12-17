@@ -481,6 +481,15 @@ func TestRuleText(t *testing.T) {
 	require.Equal(t, []string{"log", "alert"}, tagsFromBits(3))
 	freeRuleset(ruleset)
 
+	// pod.namespace takes a value or a list, alone or with pod.name
+	ruleset, err = rulesetFromText(
+		"pass on pod.namespace { default kube-* } pod.name web-*\n" +
+			"drop on pod.namespace prod\n" +
+			"drop on any")
+	require.NoError(t, err)
+	require.Equal(t, 3, int(ruleset.n_rules))
+	freeRuleset(ruleset)
+
 	attr := DefaultQueueAttr()
 	attr.RuleText = "this is not a valid rule"
 	_, err = OpenQueue(attr)

@@ -75,6 +75,11 @@ See
 The name of the Kubernetes pod of the process container, as given to
 .Fn quark_pod_create
 or reported by quark-kube-talker.
+.It Cm pod.namespace Ar namespace
+The Kubernetes namespace of the pod of the process container, as given to
+.Fn quark_pod_create
+or reported by quark-kube-talker, as in
+.Dq pod.namespace kube-system .
 .It Cm container.image Ar image
 The image of the process container, as given to
 .Fn quark_container_create
@@ -87,7 +92,8 @@ The process has the poison tag
 .Pp
 .Cm process.exe ,
 .Cm file.path ,
-.Cm pod.name
+.Cm pod.name ,
+.Cm pod.namespace
 and
 .Cm container.image
 accept one
@@ -515,7 +521,8 @@ The EBPF backend supports every rule.
 The kprobe backend does not report the cgroup of new processes, so it
 rejects
 .Cm event.scope ,
-.Cm pod.name
+.Cm pod.name ,
+.Cm pod.namespace
 and
 .Cm container.image .
 It has no file events, so it accepts

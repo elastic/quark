@@ -103,6 +103,11 @@ pass on any</pre>
   <dd>The name of the Kubernetes pod of the process container, as given to
       <a class="permalink" href="#quark_pod_create"><code class="Fn" id="quark_pod_create">quark_pod_create</code></a>()
       or reported by quark-kube-talker.</dd>
+  <dt id="pod.namespace"><a class="permalink" href="#pod.namespace"><code class="Cm">pod.namespace</code></a>
+    <var class="Ar">namespace</var></dt>
+  <dd>The Kubernetes namespace of the pod of the process container, as given to
+      <code class="Fn">quark_pod_create</code>() or reported by
+      quark-kube-talker, as in &#x201C;pod.namespace kube-system&#x201D;.</dd>
   <dt id="container.image"><a class="permalink" href="#container.image"><code class="Cm">container.image</code></a>
     <var class="Ar">image</var></dt>
   <dd>The image of the process container, as given to
@@ -114,7 +119,8 @@ pass on any</pre>
   <dd>The process has the poison tag <var class="Ar">N</var>.</dd>
 </dl>
 <p class="Pp"><code class="Cm">process.exe</code>,
-    <code class="Cm">file.path</code>, <code class="Cm">pod.name</code> and
+    <code class="Cm">file.path</code>, <code class="Cm">pod.name</code>,
+    <code class="Cm">pod.namespace</code> and
     <code class="Cm">container.image</code> accept one &#x2018;*&#x2019;
     wildcard at any position, it matches any text, including &#x2018;/&#x2019;.
     So &#x201C;file.path /etc/*&#x201D; matches every file under
@@ -428,7 +434,7 @@ drop on any</pre>
 <p class="Pp">The EBPF backend supports every rule.</p>
 <p class="Pp">The kprobe backend does not report the cgroup of new processes, so
     it rejects <code class="Cm">event.scope</code>,
-    <code class="Cm">pod.name</code> and
+    <code class="Cm">pod.name</code>, <code class="Cm">pod.namespace</code> and
     <code class="Cm">container.image</code>. It has no file events, so it
     accepts <code class="Cm">file.path</code> and
     <code class="Cm">file.exec_change</code>, but they never match.</p>
