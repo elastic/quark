@@ -152,6 +152,41 @@
             indicates capture loss; consult
             <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>.</p>
       </dd>
+      <dt id="QUARK_EV_FILE_ACCESS"><a class="permalink" href="#QUARK_EV_FILE_ACCESS"><code class="Dv">QUARK_EV_FILE_ACCESS</code></a></dt>
+      <dd>The
+          <a class="permalink" href="#file_access"><i class="Em" id="file_access">file_access</i></a>
+          member describes a successful file open. It contains the resolved
+          path, inode, size, mode, file owner IDs, open flags and kernel file
+          mode. The
+          <a class="permalink" href="#sym_target"><i class="Em" id="sym_target">sym_target</i></a>
+          field contains the inline symlink target when available; otherwise it
+          is <code class="Dv">NULL</code>. The <i class="Em">pid</i> field
+          always identifies the opener, including when <i class="Em">process</i>
+          is <code class="Dv">NULL</code> because the process is not in the
+          cache. The payload remains valid until the next event call or queue
+          close.
+        <p class="Pp">ECS uses the action &#x201C;open&#x201D; both here and for
+            a file event with <code class="Dv">QUARK_FILE_CH_OPEN_WRITE</code>.
+            Only a file access event has &#x201C;file.Ext.access&#x201D;, an
+            array of the applicable keywords &#x201C;read&#x201D;,
+            &#x201C;write&#x201D;, &#x201C;create&#x201D;,
+            &#x201C;truncate&#x201D;, &#x201C;append&#x201D;,
+            &#x201C;exec&#x201D; and &#x201C;path&#x201D;. They describe the
+            open flags, not subsequent reads or writes.
+            <code class="Dv">O_RDWR</code> gives both read and write;
+            <code class="Dv">O_PATH</code> gives path and neither read nor
+            write.</p>
+        <p class="Pp" id="open_flags">The raw
+            <a class="permalink" href="#open_flags"><i class="Em">open_flags</i></a>
+            use the <code class="Dv">O_*</code> values of the host architecture
+            and can include the kernel's <code class="Dv">__FMODE_EXEC</code>
+            bit (0x20) for an open for execution. The
+            <code class="Dv">FMODE_*</code> bits in
+            <a class="permalink" href="#fmode"><i class="Em" id="fmode">fmode</i></a>
+            are internal to the kernel and can change between releases. ECS
+            stores the raw values in &#x201C;file.Ext.open_flags&#x201D; and
+            &#x201C;file.Ext.fmode&#x201D;.</p>
+      </dd>
     </dl>
     <p class="Pp">It's important to note that <i class="Em">events</i> is what
         triggered the event, not what is known about the process.</p>
@@ -368,7 +403,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 14, 2026</td>
+    <td class="foot-date">December 15, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

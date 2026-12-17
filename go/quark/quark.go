@@ -798,6 +798,7 @@ func (queue *Queue) Snapshot() []Process {
 // FileEvents returns the QQ_FE_* classes that the file events of an open
 // queue collect: QueueAttr.FileEvents, or QQ_FE_DEFAULT for zero, less
 // those the kernel can't give, like QQ_FE_LINK with no link hook to probe.
+// It is zero without QQ_FILE or with a backend other than QQ_EBPF.
 func (queue *Queue) FileEvents() int {
 	return int(queue.quarkQueue.file_events)
 }
