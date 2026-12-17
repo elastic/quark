@@ -285,6 +285,12 @@ the name the kernel gave the file, which never showed in
 .Ar dir .
 A link is reported for a file of any type, such as a symlink, a FIFO or a
 device.
+On a kernel that has neither
+.Fn do_linkat
+nor
+.Fn filename_linkat
+to probe, as when the compiler inlined it, the queue opens without link
+events and logs a warning.
 .El
 .Pp
 The classes other than

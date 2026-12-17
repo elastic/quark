@@ -251,7 +251,12 @@
           <var class="Ar">dir</var>/#<var class="Ar">inode</var>, the name the
           kernel gave the file, which never showed in <var class="Ar">dir</var>.
           A link is reported for a file of any type, such as a symlink, a FIFO
-          or a device.</dd>
+          or a device. On a kernel that has neither
+          <a class="permalink" href="#do_linkat"><code class="Fn" id="do_linkat">do_linkat</code></a>()
+          nor
+          <a class="permalink" href="#filename_linkat"><code class="Fn" id="filename_linkat">filename_linkat</code></a>()
+          to probe, as when the compiler inlined it, the queue opens without
+          link events and logs a warning.</dd>
     </dl>
     <p class="Pp">The classes other than <code class="Dv">QQ_FE_LINK</code>
         report operations on regular files only, a

@@ -513,7 +513,9 @@ Changes from 0.11 to 0.12
     old_path, from link(2) and linkat(2), also of an O_TMPFILE file. They
     are collected with the new file event class QQ_FE_LINK, which is in
     QQ_FE_ALL but not in QQ_FE_DEFAULT, and never aggregate. ECS reports
-    them with the action link, quark-mon(8) -f takes link.
+    them with the action link, quark-mon(8) -f takes link. A kernel with
+    neither do_linkat nor filename_linkat to probe, in BTF and once in
+    /proc/kallsyms, gives no link events and a warning.
   o New file event class preset QQ_FE_DRIFT, for drift detection:
     QQ_FE_OPEN_WRITE, QQ_FE_TRUNCATE, QQ_FE_CHMOD, QQ_FE_CHOWN and
     QQ_FE_LINK. Like QQ_FE_ALL, it gains the classes that later versions
