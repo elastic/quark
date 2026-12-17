@@ -435,6 +435,10 @@ or
 .Dv QQ_FE_DEFAULT ,
 less those the kernel can't give, see
 .Dv QQ_FE_LINK .
+It is zero without
+.Dv QQ_FILE
+or with a backend other than
+.Dv QQ_EBPF .
 .Nm
 fails with
 .Er EINVAL
