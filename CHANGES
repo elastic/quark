@@ -331,12 +331,16 @@ Changes from 0.11 to 0.12
     quark_ruleset_tag_begin() and quark_ruleset_tag_end(), and new rule
     actions QUARK_RA_TAG and QUARK_RA_EXCEPT. quark_queue_open() fails
     with EINVAL on a ruleset with an open block. The nova backend
-    rejects tag blocks with ENOTSUP.
-  o BREAKING: A rule with an unquoted { or } in a value, or an
-    unquoted value tag or except, now fails to load. { and } are the
-    tokens of value lists, and tag and except are reserved words, like
-    pass, drop, poison, on, any and the field names. Quote such values,
-    as in drop on pod.name "tag".
+    rejects tag blocks with ENOTSUP. tag and except are new words of the
+    rule language.
+  o BREAKING: A rule with an unquoted { or } in a value now fails to
+    load, { and } are the tokens of value lists. Quote such a value, as
+    in "drop on pod.name "a{b}"", or escape the brace with \.
+  o A rule value spelled like pass, drop, on, tag or except needs no
+    quotes, as in "drop on pod.name tag". A value spelled like a field
+    name, including poison, or like the word any must still be quoted.
+    A word with a \-escaped character is a value, so \any is the same
+    as "any". See RULES in quark-mon(8).
   o quark_event_dump() prints a TAGS line with the tag names of an event,
     and go/quark has them in Event.Tags. Change in behavior:
     Queue.GetEvent() returns a tagged event that has no process, with a
@@ -494,6 +498,16 @@ Changes from 0.11 to 0.12
     its events from before and after the upgrade don't share a
     process.entity_id. If the boot id can't be read, a warning is
     printed and ids are only unique within one host and boot.
+  o The EBPF backend attaches its process exit probe as a kprobe, also when
+    fentry works, so a default queue now uses kprobes. Under bursts of
+    exits on a preemptible kernel (full, lazy or rt preemption), the kernel
+    skipped the fentry exit program as recursion: quark never saw those
+    exits, didn't count them as lost, and kept the processes cached
+    until pid reuse. The exit is still fentry if the kprobe can't be
+    attached, or kprobes are disabled in /sys/kernel/debug/kprobes/enabled.
+    The kprobe can still be skipped, much more rarely, while a task
+    preempted on the same cpu is in a bpf(2) map call, and such an exit
+    isn't counted as lost either.
   o QQ_FILE got hard link events, a new file operation
     QUARK_FILE_OP_LINK with the new name in path and the linked file in
     old_path, from link(2) and linkat(2), also of an O_TMPFILE file. They

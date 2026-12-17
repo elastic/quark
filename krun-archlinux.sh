@@ -54,6 +54,13 @@ readonly TMPDIR
 cleanup()	{ [[ -d "$TMPDIR" ]] && rm -rf "$TMPDIR"; }
 trap cleanup EXIT
 
+# Give up on a stalled mirror: no connection in 30s, or under 1KiB/s for 60s.
+# Retry failures a few times before failing the run, connection resets
+# included: plain --retry gives up on those. Downloads go to a file with
+# -o, which curl truncates before a retry; a pipe would see duplicated data.
+CURL_OPTS=(--fail --silent --show-error --location --connect-timeout 30
+    --speed-limit 1024 --speed-time 60 --retry 3 --retry-all-errors)
+
 # Download and extract the linux package from mirror $1 into directory $2,
 # which must exist, and set VMLINUZ to the kernel image found there.
 fetch_kernel()
@@ -61,8 +68,7 @@ fetch_kernel()
 	local url="$1" dir="$2" pkgurl pkg vmlinuz
 
 	log "Fetching package list from $url"
-	# Give up on a stalled mirror: no connection in 30s, no listing in 60s.
-	pkg=$(curl -fsSL --connect-timeout 30 --max-time 60 "$url/" |
+	pkg=$(curl "${CURL_OPTS[@]}" --max-time 60 "$url/" |
 	    grep -o 'href="linux-[0-9][^"]*\.pkg\.tar[^"]*"' |
 	    grep -v '\.sig"' | tail -1) || {
 		log_error "Can't fetch package list from $url"
@@ -75,9 +81,7 @@ fetch_kernel()
 	log "PKGURL: $pkgurl"
 	log "Downloading kernel package: $pkg"
 
-	# Give up on a stalled mirror: under 1KiB/s for 60s.
-	curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
-	    "$pkgurl" -o "$dir/$pkg" || {
+	curl "${CURL_OPTS[@]}" "$pkgurl" -o "$dir/$pkg" || {
 		log_error "Can't download $pkgurl"
 		return 1
 	}
