@@ -766,8 +766,8 @@ int BPF_KPROBE(kprobe__filename_renameat2)
     return r;
 }
 
-/* Same as do_unlinkat__exit(), see comment there. The 16 KiB scratch entry
- * goes too, do_renameat2__enter() sets it again. */
+/* Delete the state for the reason given at do_unlinkat__exit(), and the 16 KiB
+ * scratch entry with it: the next do_renameat2__enter() inserts a fresh one. */
 static int do_renameat2__exit()
 {
     ebpf_events_state__del(EBPF_EVENTS_STATE_RENAME);
@@ -1290,9 +1290,9 @@ int BPF_KPROBE(kprobe__vfs_link)
     return vfs_link__enter(old_dentry, new_dentry);
 }
 
-// The event is sent when the outermost vfs_link returns 0. The state stays
-// after a failure, for a retry of do_linkat (stale NFS handle, broken
-// delegation), and do_linkat__exit() deletes it in the end.
+// The event is sent when the outermost vfs_link returns 0. If it fails, keep
+// the state: do_linkat may try again in the same syscall (on ESTALE, or once a
+// delegation is broken). do_linkat__exit() deletes it when the syscall returns.
 static int vfs_link__exit(int ret)
 {
     struct ebpf_events_state *state = ebpf_events_state__get(EBPF_EVENTS_STATE_LINK);

@@ -77,6 +77,7 @@
 	int	 cache_grace_time;	/* in milliseconds */
 	int	 hold_time;		/* in milliseconds */
 	...
+	struct quark_ruleset	*ruleset;
 	int	 file_events;
 };</pre>
 </div>
@@ -86,7 +87,13 @@
     <dl class="Bl-tag">
       <dt id="QQ_EBPF"><a class="permalink" href="#QQ_EBPF"><code class="Dv">QQ_EBPF</code></a></dt>
       <dd>Use the EBPF backend, this is the default of
-          <a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>.</dd>
+          <a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>.
+          It attaches to kernel functions with fentry, and uses kprobes if
+          fentry fails. The process exit is a kprobe either way, as the kernel
+          skips a preempted fentry program for other tasks on that cpu, and a
+          missed exit leaves the process cached. It is fentry only if the kprobe
+          can't be attached, or kprobes are disabled in
+          <span class="Pa">/sys/kernel/debug/kprobes/enabled</span>.</dd>
       <dt id="QQ_KPROBE"><a class="permalink" href="#QQ_KPROBE"><code class="Dv">QQ_KPROBE</code></a></dt>
       <dd>Use the KPROBE backend. Event times are CLOCK_MONOTONIC samples
           translated to CLOCK_BOOTTIME, since perf can not stamp them with
@@ -178,6 +185,34 @@
     <p class="Pp">Details are described in
         <a class="Xr" href="quark.7.html">quark(7)</a>.</p>
   </dd>
+  <dt id="ruleset"><a class="permalink" href="#ruleset"><i class="Em">ruleset</i></a></dt>
+  <dd>The ruleset that filters and tags the events, or
+      <code class="Dv">NULL</code> for no rules, the default of
+      <a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>.
+      The rule language is described in
+      <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>. Build a
+      ruleset with
+      <a class="permalink" href="#quark_ruleset_parse"><code class="Fn" id="quark_ruleset_parse">quark_ruleset_parse</code></a>().
+    <p class="Pp" id="quark_ruleset_clear">The queue keeps a pointer to the
+        ruleset, not a copy, and does not free it. Do not free or change the
+        ruleset until
+        <a class="Xr" href="quark_queue_close.3.html">quark_queue_close(3)</a>,
+        then free it with
+        <a class="permalink" href="#quark_ruleset_clear"><code class="Fn">quark_ruleset_clear</code></a>().</p>
+    <p class="Pp"><a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>
+        describes when the ruleset is evaluated, and
+        <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>
+        its counters. A queue opened with <code class="Dv">QQ_BYPASS</code> does
+        not evaluate the ruleset.</p>
+    <p class="Pp"><code class="Nm">quark_queue_open</code> fails with
+        <code class="Er">EINVAL</code> when the ruleset has a tag block that is
+        not closed, and with <code class="Er">ENOTSUP</code> when the backend
+        does not support one of its rules, see the BACKENDS section of
+        <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>. With
+        <code class="Dv">QQ_NOVA</code>, it fails with
+        <code class="Er">EFBIG</code> when the ruleset has more rules than the
+        NOVA backend supports.</p>
+  </dd>
   <dt id="file_events"><a class="permalink" href="#file_events"><i class="Em">file_events</i></a></dt>
   <dd>Which modify and link events the file events of
       <code class="Dv">QQ_FILE</code> collect, a bitmask of:
@@ -259,7 +294,12 @@
           <var class="Ar">dir</var>/#<var class="Ar">inode</var>, the name the
           kernel gave the file, which never showed in <var class="Ar">dir</var>.
           A link is reported for a file of any type, such as a symlink, a FIFO
-          or a device.</dd>
+          or a device. On a kernel that has neither
+          <a class="permalink" href="#do_linkat"><code class="Fn" id="do_linkat">do_linkat</code></a>()
+          nor
+          <a class="permalink" href="#filename_linkat"><code class="Fn" id="filename_linkat">filename_linkat</code></a>()
+          to probe, as when the compiler inlined it, the queue opens without
+          link events and logs a warning.</dd>
     </dl>
     <p class="Pp">The classes other than <code class="Dv">QQ_FE_LINK</code>
         report operations on regular files only, a
@@ -293,16 +333,18 @@
         <code class="Dv">QQ_FE_CHMOD</code> and
         <code class="Dv">QQ_FE_CHOWN</code>. There is no way to select no class
         at all. <code class="Dv">QQ_FE_ALL</code> is all the classes there are,
-        and gains the classes that later versions add. A caller that wants a
-        fixed set of events lists the classes instead.
-        <code class="Dv">QQ_FE_DRIFT</code>, for drift detection, is
+        and gains the classes that later versions add.
+        <code class="Dv">QQ_FE_DRIFT</code>, for drift detection, is now
         <code class="Dv">QQ_FE_OPEN_WRITE</code>,
         <code class="Dv">QQ_FE_TRUNCATE</code>,
         <code class="Dv">QQ_FE_CHMOD</code>, <code class="Dv">QQ_FE_CHOWN</code>
-        and <code class="Dv">QQ_FE_LINK</code>. Create, remove and move events
-        are always collected. A class that is not selected does not load its
-        probes, except <code class="Dv">QQ_FE_OPEN_WRITE</code>, which shares a
-        probe with the create events and is turned off in it.
+        and <code class="Dv">QQ_FE_LINK</code>, and gains the classes that later
+        versions add for drift detection. Both are macros, so a program gets the
+        new classes when it is built again. A caller that wants a fixed set of
+        events lists the classes instead. Create, remove and move events are
+        always collected. A class that is not selected does not load its probes,
+        except <code class="Dv">QQ_FE_OPEN_WRITE</code>, which shares a probe
+        with the create events and is turned off in it.
         <code class="Nm">quark_queue_open</code> fails with
         <code class="Er">EINVAL</code> if <i class="Em">file_events</i> has an
         unknown bit, or if it is not zero and <code class="Dv">QQ_FILE</code> or
@@ -314,9 +356,7 @@
         leaves out <code class="Dv">QQ_FE_CHMOD</code> and a rule of
         <i class="Em">ruleset</i> has
         <a class="permalink" href="#file.exec_change"><i class="Em">file.exec_change</i></a>,
-        which matches the chmod that makes a file executable. Only the rules
-        that <i class="Em">ruleset</i> has when
-        <code class="Nm">quark_queue_open</code> is called are checked.</p>
+        which matches the chmod that makes a file executable.</p>
   </dd>
 </dl>
 <section class="Sh">
@@ -348,6 +388,7 @@
     <a class="Xr" href="quark_queue_get_epollfd.3.html">quark_queue_get_epollfd(3)</a>,
     <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>,
     <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>,
+    <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>,
     <a class="Xr" href="quark.7.html">quark(7)</a>,
     <a class="Xr" href="quark-btf.8.html">quark-btf(8)</a>,
     <a class="Xr" href="quark-mon.8.html">quark-mon(8)</a>,
@@ -356,7 +397,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 15, 2026</td>
+    <td class="foot-date">December 17, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
