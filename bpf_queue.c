@@ -1942,9 +1942,9 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry, int mknod_mode,
 				goto fail;
 		}
 		/* vfs_create(), dir, mnt_userns or idmap came before the dentry */
-		mknod_hook_autoload(p, mknod, mknod_compat, use_fentry);
 		*mknod_used = mknod;
 		if (mknod != MKNOD_HOOK_NONE) {
+			mknod_hook_autoload(p, mknod, mknod_compat, use_fentry);
 			if (relo_ret(btf, &p->rodata->ret__vfs_create__,
 			    "vfs_create") == -1)
 				goto fail;
