@@ -394,8 +394,8 @@ type QueueAttr struct {
 	// by poison rules carry the tag in Process.PoisonTag, and events
 	// matched by tag blocks carry the tag names in Event.Tags.
 	RuleText string
-	// FileEvents is a mask of QQ_FE_*, the modify events that QQ_FILE
-	// collects. Zero means QQ_FE_DEFAULT.
+	// FileEvents is a mask of QQ_FE_*, the modify and link events that
+	// QQ_FILE collects. Zero means QQ_FE_DEFAULT.
 	FileEvents int
 }
 
