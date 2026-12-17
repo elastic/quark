@@ -5289,7 +5289,10 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	qq->cache_grace_time = MS_TO_NS(qa->cache_grace_time);
 	qq->hold_time = qa->hold_time;
 	qq->max_env = qa->max_env;
-	qq->file_events = qa->file_events != 0 ? qa->file_events : QQ_FE_DEFAULT;
+	/* Only QQ_FILE on EBPF has file events, no class is collected otherwise */
+	if ((qa->flags & (QQ_FILE | QQ_EBPF)) == (QQ_FILE | QQ_EBPF))
+		qq->file_events = qa->file_events != 0 ?
+		    qa->file_events : QQ_FE_DEFAULT;
 	qq->ruleset = qa->ruleset;
 	qq->length = 0;
 	qq->epollfd = -1;

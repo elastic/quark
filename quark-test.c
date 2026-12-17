@@ -3230,6 +3230,14 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	bad.file_events = QQ_FE_WRITE;
 	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
 		errx(1, "file_events without QQ_FILE not rejected");
+	/* No file events, no class */
+	bad.file_events = 0;
+	if (quark_queue_open(&qq, &bad) != 0)
+		err(1, "quark_queue_open without QQ_FILE");
+	if (qq.file_events != 0)
+		errx(1, "queue without QQ_FILE has file_events 0x%x",
+		    qq.file_events);
+	quark_queue_close(&qq);
 	/* Classes on a backend without file events */
 	bad = *qa;
 	bad.flags &= ~QQ_EBPF;
