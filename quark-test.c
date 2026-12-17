@@ -3087,10 +3087,15 @@ file_events_mask_run(struct quark_queue_attr *qa)
 	struct iovec			 iov;
 	char				 path[] = "/tmp/quark-test.XXXXXX";
 	char				 lpath[PATH_MAX];
-	int				 fd, fd2, saw;
+	int				 fd, fd2, saw, want;
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
+	/* Every kernel we test has a link hook, so no class is cleared */
+	want = qa->file_events != 0 ? qa->file_events : QQ_FE_DEFAULT;
+	if (qq.file_events != want)
+		errx(1, "queue file_events 0x%x, want 0x%x", qq.file_events,
+		    want);
 
 	if ((fd = mkstemp(path)) == -1)
 		err(1, "mkstemp");

@@ -395,7 +395,8 @@ type QueueAttr struct {
 	// matched by tag blocks carry the tag names in Event.Tags.
 	RuleText string
 	// FileEvents is a mask of QQ_FE_*, the modify and link events that
-	// QQ_FILE collects. Zero means QQ_FE_DEFAULT.
+	// QQ_FILE collects. Zero means QQ_FE_DEFAULT. Queue.FileEvents tells
+	// which the open queue got.
 	FileEvents int
 }
 
@@ -791,6 +792,13 @@ func (queue *Queue) Snapshot() []Process {
 	}
 
 	return processes
+}
+
+// FileEvents returns the QQ_FE_* classes that the file events of an open
+// queue collect: QueueAttr.FileEvents, or QQ_FE_DEFAULT for zero, less
+// those the kernel can't give, like QQ_FE_LINK with no link hook to probe.
+func (queue *Queue) FileEvents() int {
+	return int(queue.quarkQueue.file_events)
 }
 
 // Stats returns statistics of an active queue.

@@ -1580,9 +1580,12 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 
 		if (fe & QQ_FE_LINK) {
 			link = link_hook(btf, ks);
-			if (link == LINK_HOOK_NONE)
+			if (link == LINK_HOOK_NONE) {
 				qwarnx("no do_linkat or filename_linkat to probe, "
 				    "no link events");
+				/* qwarnx() is quiet, the caller reads this */
+				qq->file_events &= ~QQ_FE_LINK;
+			}
 		}
 
 		if (use_fentry) {
