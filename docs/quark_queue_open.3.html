@@ -87,7 +87,13 @@
     <dl class="Bl-tag">
       <dt id="QQ_EBPF"><a class="permalink" href="#QQ_EBPF"><code class="Dv">QQ_EBPF</code></a></dt>
       <dd>Use the EBPF backend, this is the default of
-          <a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>.</dd>
+          <a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>.
+          It attaches to kernel functions with fentry, and uses kprobes if
+          fentry fails. The process exit is a kprobe either way, as the kernel
+          skips a preempted fentry program for other tasks on that cpu, and a
+          missed exit leaves the process cached. It is fentry only if the kprobe
+          can't be attached, or kprobes are disabled in
+          <span class="Pa">/sys/kernel/debug/kprobes/enabled</span>.</dd>
       <dt id="QQ_KPROBE"><a class="permalink" href="#QQ_KPROBE"><code class="Dv">QQ_KPROBE</code></a></dt>
       <dd>Use the KPROBE backend. Event times are CLOCK_MONOTONIC samples
           translated to CLOCK_BOOTTIME, since perf can not stamp them with
@@ -340,7 +346,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 8, 2026</td>
+    <td class="foot-date">December 15, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
