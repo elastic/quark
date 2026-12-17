@@ -23,6 +23,7 @@ enum ebpf_events_state_op {
     EBPF_EVENTS_STATE_CHOWN          = 9,
     EBPF_EVENTS_STATE_FS_CREATE      = 10,
     EBPF_EVENTS_STATE_MEMFD_CREATE   = 11,
+    EBPF_EVENTS_STATE_FILP_OPEN      = 12,
 };
 
 struct ebpf_events_key {
@@ -90,6 +91,12 @@ struct ebpf_events_fs_create_state {
     struct inode *inode;
 };
 
+// Keep the open flags from entry to return. The caller owns this memory
+// until do_filp_open() returns.
+struct ebpf_events_filp_open_state {
+    const struct open_flags *op;
+};
+
 struct ebpf_events_state {
     union {
         struct ebpf_events_unlink_state unlink;
@@ -103,6 +110,7 @@ struct ebpf_events_state {
         struct ebpf_events_chown_state chown;
         struct ebpf_events_memfd_create_state memfd;
         struct ebpf_events_fs_create_state fs_create;
+        struct ebpf_events_filp_open_state filp_open;
     };
 };
 

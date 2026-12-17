@@ -187,9 +187,10 @@
             <a class="permalink" href="#fmode"><i class="Em" id="fmode">fmode</i></a>
             are internal to the kernel and can change between releases. ECS
             stores the raw values in &#x201C;file.Ext.open_flags&#x201D; and
-            &#x201C;file.Ext.fmode&#x201D;. The kretprobe fallback reads file
-            flags after the kernel has removed <code class="Dv">O_CREAT</code>,
-            <code class="Dv">O_EXCL</code>, <code class="Dv">O_NOCTTY</code> and
+            &#x201C;file.Ext.fmode&#x201D;. If saved entry state is missing, the
+            kretprobe fallback reads file flags after the kernel has removed
+            <code class="Dv">O_CREAT</code>, <code class="Dv">O_EXCL</code>,
+            <code class="Dv">O_NOCTTY</code> and
             <code class="Dv">O_TRUNC</code>. An absent flag on that path does
             not prove that the caller omitted it.</p>
       </dd>
