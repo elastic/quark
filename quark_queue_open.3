@@ -332,15 +332,17 @@ and
 There is no way to select no class at all.
 .Dv QQ_FE_ALL
 is all the classes there are, and gains the classes that later versions add.
-A caller that wants a fixed set of events lists the classes instead.
 .Dv QQ_FE_DRIFT ,
-for drift detection, is
+for drift detection, is now
 .Dv QQ_FE_OPEN_WRITE ,
 .Dv QQ_FE_TRUNCATE ,
 .Dv QQ_FE_CHMOD ,
 .Dv QQ_FE_CHOWN
 and
-.Dv QQ_FE_LINK .
+.Dv QQ_FE_LINK ,
+and gains the classes that later versions add for drift detection.
+Both are macros, so a program gets the new classes when it is built again.
+A caller that wants a fixed set of events lists the classes instead.
 Create, remove and move events are always collected.
 A class that is not selected does not load its probes, except
 .Dv QQ_FE_OPEN_WRITE ,

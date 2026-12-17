@@ -283,16 +283,18 @@
         <code class="Dv">QQ_FE_CHMOD</code> and
         <code class="Dv">QQ_FE_CHOWN</code>. There is no way to select no class
         at all. <code class="Dv">QQ_FE_ALL</code> is all the classes there are,
-        and gains the classes that later versions add. A caller that wants a
-        fixed set of events lists the classes instead.
-        <code class="Dv">QQ_FE_DRIFT</code>, for drift detection, is
+        and gains the classes that later versions add.
+        <code class="Dv">QQ_FE_DRIFT</code>, for drift detection, is now
         <code class="Dv">QQ_FE_OPEN_WRITE</code>,
         <code class="Dv">QQ_FE_TRUNCATE</code>,
         <code class="Dv">QQ_FE_CHMOD</code>, <code class="Dv">QQ_FE_CHOWN</code>
-        and <code class="Dv">QQ_FE_LINK</code>. Create, remove and move events
-        are always collected. A class that is not selected does not load its
-        probes, except <code class="Dv">QQ_FE_OPEN_WRITE</code>, which shares a
-        probe with the create events and is turned off in it.
+        and <code class="Dv">QQ_FE_LINK</code>, and gains the classes that later
+        versions add for drift detection. Both are macros, so a program gets the
+        new classes when it is built again. A caller that wants a fixed set of
+        events lists the classes instead. Create, remove and move events are
+        always collected. A class that is not selected does not load its probes,
+        except <code class="Dv">QQ_FE_OPEN_WRITE</code>, which shares a probe
+        with the create events and is turned off in it.
         <code class="Nm">quark_queue_open</code> fails with
         <code class="Er">EINVAL</code> if <i class="Em">file_events</i> has an
         unknown bit, or if it is not zero and <code class="Dv">QQ_FILE</code> or
@@ -346,7 +348,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 15, 2026</td>
+    <td class="foot-date">December 17, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

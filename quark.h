@@ -954,7 +954,7 @@ struct quark_queue_attr {
 	size_t			 max_env;		/* max process environment in bytes */
 	int			 kubefd;		/* quark-kube-talker pipe, -1 disables */
 	struct quark_ruleset	*ruleset;		/* active ruleset */
-/* File event classes, which modify events QQ_FILE collects */
+/* File event classes, which modify and link events QQ_FILE collects */
 #define QQ_FE_WRITE		(1 << 0)	/* each write(2), writev(2) */
 #define QQ_FE_TRUNCATE		(1 << 1)
 #define QQ_FE_CHMOD		(1 << 2)
@@ -964,7 +964,7 @@ struct quark_queue_attr {
 #define QQ_FE_ALL		(QQ_FE_WRITE|QQ_FE_TRUNCATE|QQ_FE_CHMOD|QQ_FE_CHOWN|\
 				 QQ_FE_OPEN_WRITE|QQ_FE_LINK)
 #define QQ_FE_DEFAULT		(QQ_FE_WRITE|QQ_FE_TRUNCATE|QQ_FE_CHMOD|QQ_FE_CHOWN)
-/* Drift detection: an open for write instead of each write */
+/* Drift detection: an open for write instead of each write, grows like ALL */
 #define QQ_FE_DRIFT		(QQ_FE_OPEN_WRITE|QQ_FE_TRUNCATE|QQ_FE_CHMOD|\
 				 QQ_FE_CHOWN|QQ_FE_LINK)
 	int			 file_events;		/* QQ_FE_*, 0 is QQ_FE_DEFAULT */

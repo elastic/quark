@@ -591,23 +591,16 @@ ebpf_events_to_raw(struct quark_queue *qq, struct ebpf_event_header *ev)
 			}
 			break;
 		}
-		case EBPF_EVENT_FILE_RENAME: {
+		case EBPF_EVENT_FILE_RENAME:	/* FALLTHROUGH */
+		case EBPF_EVENT_FILE_LINK: {
+			/* A link has the layout of a rename */
 			struct ebpf_file_rename_event *rename =
 			    (struct ebpf_file_rename_event *)ev;
 			info = &rename->finfo;
 			vl = &rename->vl_fields;
 			raw->pid = rename->pids.tgid;
-			op_mask = QUARK_FILE_OP_MOVE;
-			break;
-		}
-		case EBPF_EVENT_FILE_LINK: {
-			/* Same layout as a rename */
-			struct ebpf_file_rename_event *link =
-			    (struct ebpf_file_rename_event *)ev;
-			info = &link->finfo;
-			vl = &link->vl_fields;
-			raw->pid = link->pids.tgid;
-			op_mask = QUARK_FILE_OP_LINK;
+			op_mask = ev->type == EBPF_EVENT_FILE_LINK ?
+			    QUARK_FILE_OP_LINK : QUARK_FILE_OP_MOVE;
 			break;
 		}
 		default:
