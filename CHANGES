@@ -519,7 +519,10 @@ Changes from 0.11 to 0.12
     QQ_FE_ALL but not in QQ_FE_DEFAULT, and never aggregate. ECS reports
     them with the action link, quark-mon(8) -f takes link. A kernel with
     neither do_linkat nor filename_linkat to probe, in BTF and once in
-    /proc/kallsyms, gives no link events and a warning.
+    /proc/kallsyms, gives no link events and a warning, and the queue
+    clears QQ_FE_LINK in its file_events. After a successful open,
+    qq->file_events has the classes the queue collects. The Go bindings
+    (go/quark) learned Queue.FileEvents(), which returns it.
   o New file event class preset QQ_FE_DRIFT, for drift detection:
     QQ_FE_OPEN_WRITE, QQ_FE_TRUNCATE, QQ_FE_CHMOD, QQ_FE_CHOWN and
     QQ_FE_LINK. Like QQ_FE_ALL, it gains the classes that later versions

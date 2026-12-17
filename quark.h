@@ -998,7 +998,7 @@ struct quark_queue {
 	u64				 cache_grace_time;	/* in ns */
 	int				 hold_time;		/* in ms */
 	size_t				 max_env;		/* max process environment in bytes */
-	int				 file_events;		/* QQ_FE_*, never 0 */
+	int				 file_events;		/* QQ_FE_* collected */
 	struct quark_kube		*qkube;			/* NULL if disabled */
 	int				 epollfd;
 	/* Backend related state */
