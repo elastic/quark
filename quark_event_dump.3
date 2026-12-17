@@ -71,6 +71,9 @@ line.
 .Sh RETURN VALUES
 Zero on success, -1 in error from
 .Xr fwrite 3 .
+An event without a
+.Vt quark_process
+also returns -1, after the lines that describe the event itself are written.
 .Sh SEE ALSO
 .Xr quark_process_lookup 3 ,
 .Xr quark_queue_block 3 ,
