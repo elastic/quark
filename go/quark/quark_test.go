@@ -535,6 +535,12 @@ func TestFileEvents(t *testing.T) {
 	attr.FileEvents = QQ_FE_CHMOD | QQ_FE_CHOWN
 	queue, err := OpenQueue(attr)
 	require.NoError(t, err)
+	require.Equal(t, QQ_FE_CHMOD|QQ_FE_CHOWN, queue.FileEvents())
+	queue.Close()
+	attr.FileEvents = 0
+	queue, err = OpenQueue(attr)
+	require.NoError(t, err)
+	require.Equal(t, QQ_FE_DEFAULT, queue.FileEvents())
 	queue.Close()
 }
 
@@ -555,6 +561,7 @@ func TestFileLink(t *testing.T) {
 	queue, err := OpenQueue(attr)
 	require.NoError(t, err)
 	defer queue.Close()
+	require.Equal(t, QQ_FE_LINK, queue.FileEvents(), "no link hook")
 
 	require.NoError(t, os.Link(path, link))
 

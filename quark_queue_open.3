@@ -352,7 +352,10 @@ On a kernel that has neither
 nor
 .Fn filename_linkat
 to probe, as when the compiler inlined it, the queue opens without link
-events and logs a warning.
+events, logs a warning and clears
+.Dv QQ_FE_LINK
+in
+.Fa qq Ns -> Ns Em file_events .
 .El
 .Pp
 The classes other than
@@ -422,6 +425,16 @@ Create, remove and move events are always collected.
 A class that is not selected does not load its probes, except
 .Dv QQ_FE_OPEN_WRITE ,
 which shares a probe with the create events and is turned off in it.
+Once
+.Nm
+succeeds,
+.Fa qq Ns -> Ns Em file_events
+has the classes the queue collects:
+.Fa qa Ns -> Ns Em file_events
+or
+.Dv QQ_FE_DEFAULT ,
+less those the kernel can't give, see
+.Dv QQ_FE_LINK .
 .Nm
 fails with
 .Er EINVAL
