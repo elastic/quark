@@ -336,7 +336,9 @@
         classes the queue collects:
         <var class="Fa">qa</var>-&gt;<i class="Em">file_events</i> or
         <code class="Dv">QQ_FE_DEFAULT</code>, less those the kernel can't give,
-        see <code class="Dv">QQ_FE_LINK</code>.
+        see <code class="Dv">QQ_FE_LINK</code>. It is zero without
+        <code class="Dv">QQ_FILE</code> or with a backend other than
+        <code class="Dv">QQ_EBPF</code>.
         <code class="Nm">quark_queue_open</code> fails with
         <code class="Er">EINVAL</code> if <i class="Em">file_events</i> has an
         unknown bit, or if it is not zero and <code class="Dv">QQ_FILE</code> or

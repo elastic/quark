@@ -542,6 +542,12 @@ func TestFileEvents(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, QQ_FE_DEFAULT, queue.FileEvents())
 	queue.Close()
+	// No file events, no class
+	attr.Flags &^= QQ_FILE
+	queue, err = OpenQueue(attr)
+	require.NoError(t, err)
+	require.Zero(t, queue.FileEvents())
+	queue.Close()
 }
 
 func TestFileLink(t *testing.T) {
