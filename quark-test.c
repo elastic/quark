@@ -3817,7 +3817,7 @@ container_mntns(const struct test *t, struct quark_queue_attr *qa)
 	    "/sys/fs/cgroup%s/cgroup.subtree_control", slice);
 	snprintf(procs_path, sizeof(procs_path),
 	    "/sys/fs/cgroup%s/cgroup.procs", cgroup);
-	snprintf(cid, sizeof(cid), "docker://%s", id);
+	snprintf(cid, sizeof(cid), "%s", id);
 
 	qa->flags |= QQ_FILE;
 	if (quark_queue_open(&qq, qa) != 0)
@@ -11191,6 +11191,19 @@ t_container_create(const struct test *t, struct quark_queue_attr *qa)
 	assert(container->pod == pod && container->linked_by_pod);
 	assert(RB_ROOT(&pod->containers) == container);
 	assert(RB_EMPTY(&other->containers));
+
+	/* A bare id has an unknown runtime, a later prefixed get fills it in. */
+	orphan = quark_container_create(&qq, "bare", NULL, NULL, NULL);
+	assert(orphan != NULL && !strcmp(orphan->runtime, "unknown"));
+	assert(quark_container_get(&qq, "containerd://bare", NULL) == orphan);
+	assert(!strcmp(orphan->runtime, "containerd"));
+	assert(quark_container_get(&qq, "docker://bare", NULL) == orphan);
+	assert(!strcmp(orphan->runtime, "containerd"));
+
+	/* An unrecognised scheme is stripped too. */
+	orphan = quark_container_create(&qq, "podman://def", NULL, NULL, NULL);
+	assert(orphan != NULL && !strcmp(orphan->container_id, "def"));
+	assert(!strcmp(orphan->runtime, "unknown"));
 
 	/* A missing pod must not cause a container to be inserted. */
 	errno = 0;

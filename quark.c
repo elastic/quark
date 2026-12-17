@@ -1108,7 +1108,8 @@ container_by_id_cmp(struct quark_container *a, struct quark_container *b)
 /*
  * Container ids come with a "<runtime>://" prefix from kubernetes. We only
  * keep the bare id and remember the runtime. Returns the bare id and sets
- * *runtime to a static string, "unknown" if there is no known prefix.
+ * *runtime to a static string, "unknown" if there is no prefix or its scheme
+ * isn't known. Any "<scheme>://" prefix is stripped.
  */
 static const char *
 container_id_split(const char *id, const char **runtime)
@@ -1122,17 +1123,20 @@ container_id_split(const char *id, const char **runtime)
 		{ "cri-o://",		8,	"cri-o" },
 		{ "containerd://",	13,	"containerd" },
 	};
-	size_t	 i;
+	const char	*sep;
+	size_t		 i;
 
+	*runtime = "unknown";
+	if ((sep = strstr(id, "://")) == NULL)
+		return (id);
 	for (i = 0; i < nitems(schemes); i++) {
 		if (!strncmp(id, schemes[i].scheme, schemes[i].len)) {
 			*runtime = schemes[i].runtime;
-			return (id + schemes[i].len);
+			break;
 		}
 	}
-	*runtime = "unknown";
 
-	return (id);
+	return (sep + 3);
 }
 
 static void
@@ -3120,6 +3124,9 @@ quark_container_get(struct quark_queue *qq, const char *container_id,
 
 	container = container_lookup(qq, container_id);
 	if (container != NULL) {
+		if (!strcmp(container->runtime, "unknown"))
+			(void)container_id_split(container_id,
+			    &container->runtime);
 		if (pod != NULL && container->pod != pod) {
 			if (container->pod != NULL)
 				return (errno = EEXIST, NULL);

@@ -127,6 +127,7 @@ type PodInfo struct {
 // It remains valid after collection or queue close.
 type ContainerInfo struct {
 	ContainerID string
+	Runtime     string // "docker", "cri-o", "containerd" or "unknown"
 	Name        string
 	Image       string
 	ImageID     string
@@ -868,6 +869,7 @@ func podInfoFromC(cp *C.struct_quark_pod) PodInfo {
 func containerInfoFromC(cc *C.struct_quark_container) ContainerInfo {
 	ci := ContainerInfo{
 		ContainerID: C.GoString(cc.container_id),
+		Runtime:     C.GoString(cc.runtime),
 		Name:        C.GoString(cc.name),
 		Image:       C.GoString(cc.image),
 		ImageID:     C.GoString(cc.image_id),
