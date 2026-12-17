@@ -9057,6 +9057,92 @@ t_ecs_file_ids(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/* key of obj is the string want, or is absent if want is NULL */
+static void
+assert_ecs_string(const cJSON *obj, const char *key, const char *want,
+    size_t i, const char *ecs)
+{
+	const cJSON	*v;
+
+	v = cJSON_GetObjectItemCaseSensitive(obj, key);
+	if (want == NULL) {
+		if (v != NULL)
+			errx(1, "case %zu: unexpected %s in:\n%s", i, key, ecs);
+	} else if (!cJSON_IsString(v) || strcmp(v->valuestring, want))
+		errx(1, "case %zu: %s is not \"%s\" in:\n%s", i, key, want, ecs);
+}
+
+/*
+ * The old path of a rename or a link is file.Ext.original.path, with its
+ * extension, and the target of a symlink is file.target_path. A file event
+ * without them has neither.
+ */
+static int
+t_ecs_file_paths(const struct test *t, struct quark_queue_attr *qa)
+{
+	const struct {
+		u32		 op_mask;
+		const char	*path;
+		const char	*old_path;
+		const char	*old_ext;
+		const char	*sym_target;
+	} cases[] = {
+		{ QUARK_FILE_OP_MOVE, "/tmp/run.sh", "/tmp/x.tmp", "tmp", NULL },
+		{ QUARK_FILE_OP_LINK, "/tmp/link", "/tmp/file", NULL, NULL },
+		{ QUARK_FILE_OP_LINK, "/tmp/s2", "/tmp/s", NULL, "/etc/hosts" },
+		{ QUARK_FILE_OP_REMOVE, "/tmp/s", NULL, NULL, "/etc/hosts" },
+		{ QUARK_FILE_OP_MODIFY, "/tmp/file", NULL, NULL, NULL },
+	};
+	size_t		 i;
+
+	for (i = 0; i < nitems(cases); i++) {
+		struct quark_queue	 qq;
+		struct quark_file	 file;
+		struct quark_event	 event;
+		cJSON			*json, *f, *ext, *original;
+		char			*ecs = NULL;
+		size_t			 ecs_len = 0;
+
+		quark_queue_init_bare(&qq);
+		bzero(&event, sizeof(event));
+		bzero(&file, sizeof(file));
+		file.op_mask = cases[i].op_mask;
+		file.path = cases[i].path;
+		file.old_path = cases[i].old_path;
+		file.sym_target = cases[i].sym_target;
+		event.events = QUARK_EV_FILE;
+		event.file = &file;
+		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+		json = cJSON_Parse(ecs);
+		assert(json != NULL);
+		f = cJSON_GetObjectItemCaseSensitive(json, "file");
+		assert(f != NULL);
+		assert_ecs_string(f, "path", cases[i].path, i, ecs);
+		assert_ecs_string(f, "target_path", cases[i].sym_target, i, ecs);
+		ext = cJSON_GetObjectItemCaseSensitive(f, "Ext");
+		if (cases[i].old_path == NULL) {
+			if (ext != NULL)
+				errx(1, "case %zu: unexpected Ext in:\n%s",
+				    i, ecs);
+		} else {
+			original = cJSON_GetObjectItemCaseSensitive(ext,
+			    "original");
+			if (original == NULL)
+				errx(1, "case %zu: no Ext.original in:\n%s",
+				    i, ecs);
+			assert_ecs_string(original, "path", cases[i].old_path,
+			    i, ecs);
+			assert_ecs_string(original, "extension",
+			    cases[i].old_ext, i, ecs);
+		}
+		cJSON_Delete(json);
+		free(ecs);
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
 /*
  * event.action is an array with one value per operation of the event. A file
  * open for write is "open", any other modify, a content change too, is
@@ -9743,6 +9829,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_ruleset	  ruleset;
 	int			  i;
+	size_t			  j;
 	char			**s;
 	char			  parser_error[1024];
 	char *good_cases[] = {
@@ -9805,6 +9892,26 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"tag log {\n\ton pod.name {\n\t\tx\n\t\ty\n\t}\n}\n",
 		"drop on event.scope { host unknown }\n"
 		    "tag log {\n\ton any\n}\ndrop on any\n",
+		/* * is every value of a text field, as the any errors say */
+		"drop on pod.name *\n",
+		/*
+		 * Words of the language as values, the keyword loop below tries
+		 * each one alone after pod.name
+		 */
+		"drop on file.path on\n",
+		"drop on pod.name { pass drop on tag except \"any\" }\n",
+		"drop on pod.name { \"file.path\" tag }\n",
+		/* a lone \ continues the rule, the next word may be a keyword */
+		"drop on process.pid 1 \\\nprocess.uid 0\n",
+		"drop on process.pid 1 \\\n\tprocess.uid 0\n",
+		"drop \\\non \\\n\tany\n",
+		"tag log {\n\ton pod.name a \\\n\t    process.exe /bin/sh\n}\n",
+		"drop on process.pid \\\n1 \\\nprocess.uid \\\n0\n",
+		"drop on process.pid\\\n\t\t  1 process.uid 0\n",
+		"drop\\\n on\\\n any\n",
+		"tag log {\n\ton pod.name\\\n\t    a process.exe /bin/sh\n}\n",
+		"tag log {\n\texcept on pod.name except\n"
+		    "\ton pod.name tag\n}\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -9851,6 +9958,11 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on event.scope { container guest }\n",
 		"poison { 1 } on any\n",
 		"drop on file.path /a{b\n",
+		/* a word of the language is still checked as a value */
+		"drop on process.pid any\n",
+		"drop on event.scope tag\n",
+		"poison on on any\n",
+		"drop on file.exec_change any\n",
 		/* tag blocks */
 		"tag log {\n}\n",
 		"tag log {\n\texcept on process.pid 1\n}\n",
@@ -9881,6 +9993,153 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"except on any\n",
 		NULL
 	};
+	struct {
+		char		*rules;
+		const char	*error;
+	} error_cases[] = {
+		{ "drop on pod.name\n", "missing value at line 1 column 17" },
+		{ "drop on pod.name", "missing value at line 1 column 17" },
+		{ "drop on pod.name\ndrop on any\n",
+		    "missing value at line 1 column 17" },
+		{ "drop on process.pid 1 process.exe\n",
+		    "missing value at line 1 column 34" },
+		{ "tag log {\n\ton pod.name\n}\n",
+		    "missing value at line 2 column 13" },
+		{ "tag log {\n\texcept on process.uid\n\ton any\n}\n",
+		    "missing value at line 2 column 23" },
+		/* an error on a '\n' is at the end of its line */
+		{ "drop on pod.name # no value\ndrop on any\n",
+		    "missing value at line 1 column 18" },
+		{ "drop on\npass on any\n", "at line 1 column 8" },
+		{ "drop on pod.name }\n", "missing value" },
+		{ "tag log {\n\ton pod.name }\n", "missing value" },
+		{ "drop on pod.name {}\n", "empty list" },
+		{ "drop on pod.name {\n}\n", "empty list" },
+		{ "drop on pod.name a b\n", "unexpected value b" },
+		{ "drop on process.pid 1 2\n", "unexpected value 2" },
+		{ "drop on process.pid 1 process.exe a b\n",
+		    "unexpected value b" },
+		{ "drop on pod.name tag except\n", "unexpected value except" },
+		{ "drop on pod.name { a } b\n", "unexpected value b" },
+		{ "drop on file.exec_change x\n",
+		    "unexpected value x, file.exec_change takes no value" },
+		{ "drop on pod.name a file.exec_change tag\n",
+		    "unexpected value tag, file.exec_change takes no value" },
+		{ "drop on file.exec_change pod.name a b\n",
+		    "unexpected value b, a field takes one value" },
+		{ "tag log {\n\ton pod.name a any\n}\n",
+		    "unexpected value any" },
+		{ "drop on pod.name a poison\n", "missing value" },
+		/* any after on is every event, after a field it is an error */
+		{ "tag alert {\n\ton process.exe any\n}\n",
+		    "any matches every event only after on, use * to match "
+		    "every value, or quote it at line 2 column 20" },
+		{ "pass on pod.name any # every pod\ndrop on any\n",
+		    "use * to match every value" },
+		{ "pass on container.image any\ndrop on any\n",
+		    "use * to match every value" },
+		{ "drop on process.uid any\n",
+		    "leave the field out to match every value, or write on any "
+		    "if it is the only field" },
+		{ "drop on event.scope any\n",
+		    "leave the field out to match every value" },
+		{ "drop on poison any\n",
+		    "any matches every event only after on, poison takes a "
+		    "tag number or a { } list of them" },
+		/* an escaped character makes a word a value, not a keyword */
+		{ "drop on \\any\n", "syntax error, unexpected STRING" },
+		{ "drop on process\\.exe /bin/sh\n",
+		    "syntax error, unexpected STRING" },
+		{ "drop on process.exe { /bin/sh any }\n",
+		    "any is not a value in a list, quote it to match the word "
+		    "any, or if the list lacks its }, end it before the next "
+		    "rule" },
+		/* quoting is no hint for a number field */
+		{ "drop on process.pid { 1 any }\n",
+		    "any is not a value in a list, if the list lacks its }, "
+		    "end it before the next rule at" },
+		/* a } after the next field of the same rule */
+		{ "drop on process.pid { 1 process.uid 0 }\n",
+		    "process.uid is a field name, end the list with } before it "
+		    "if it belongs to this rule, else before the next rule at" },
+		{ "drop on pod.name { a process.exe /bin/sh }\n",
+		    "process.exe is a field name, end the list with } before it "
+		    "if it belongs to this rule, else before the next rule, or "
+		    "quote it to use it as a "
+		    "value" },
+		{ "drop on process.pid process.exe /bin/sh\n",
+		    "missing value before process.exe at" },
+		/* except on takes no any and needs a condition */
+		{ "tag log {\n\texcept on process.uid any\n\ton any\n}\n",
+		    "any matches every event only after on, except on needs a "
+		    "condition, leave the field out only if another one "
+		    "remains at" },
+		{ "tag log {\n\texcept on pod.name a process.uid any\n"
+		    "\ton any\n}\n", "except on needs a condition" },
+		{ "tag log {\n\ton process.uid any\n}\n",
+		    "or write on any if it is the only field at" },
+		{ "drop on pod.name a any\n", "unexpected value any" },
+		{ "drop on file.exec_change any\n",
+		    "unexpected value any, file.exec_change takes no value" },
+		/* a list without its } is reported at the next rule */
+		{ "drop on pod.name {\n\ta\n\tb\ndrop on process.exe /bin/sh\n",
+		    "process.exe is a field name, end the list with } before it "
+		    "if it belongs to this rule, else before the next rule, or "
+		    "quote it to use it as a value "
+		    "at line 4" },
+		{ "drop on pod.name {\n\ta\n\tb\ndrop on any\n",
+		    "any is not a value in a list, quote it to match the word "
+		    "any, or if the list lacks its }, end it before the next "
+		    "rule at line 4" },
+		{ "tag alert {\n\ton pod.name { a b\n\ton any\n}\n}\n",
+		    "any is not a value in a list, quote it to match the word "
+		    "any, or if the list lacks its }, end it before the next "
+		    "rule at line 3" },
+		{ "drop on process.pid {\n\t1\ndrop on any\n",
+		    "any is not a value in a list, if the list lacks its }, "
+		    "end it before the next rule at line 3" },
+		{ "drop on process.pid {\n\t1\ndrop on process.uid 0\n",
+		    "process.uid is a field name, end the list with } before it "
+		    "if it belongs to this rule, else before the next rule at "
+		    "line 3" },
+		/* a keyword split by a continuation is a plain value */
+		{ "drop on process.p\\\nid 1\n",
+		    "syntax error, unexpected STRING" },
+		/* a bad value is reported at its own line, not at the next */
+		{ "drop on process.pid nope\ndrop on any\n",
+		    "bad number: nope: invalid at line 1 column 25" },
+		/* a missing value after except on */
+		{ "tag log {\n\texcept on pod.name event.scope host\n"
+		    "\ton any\n}\n", "missing value before event.scope" },
+		{ "drop on pod.name {\n\tfile.path\n}\n",
+		    "file.path is a field name" },
+		{ NULL, NULL }
+	};
+	/* v: plain value, f: field name, a: any */
+	struct {
+		const char	*word;
+		int		 kind;
+	} keyword_cases[] = {
+		{ "pass", 'v' },
+		{ "drop", 'v' },
+		{ "on", 'v' },
+		{ "tag", 'v' },
+		{ "except", 'v' },
+		{ "any", 'a' },
+		{ "poison", 'f' },
+		{ "process.pid", 'f' },
+		{ "process.ppid", 'f' },
+		{ "process.uid", 'f' },
+		{ "process.gid", 'f' },
+		{ "process.sid", 'f' },
+		{ "process.exe", 'f' },
+		{ "file.path", 'f' },
+		{ "file.exec_change", 'f' },
+		{ "event.scope", 'f' },
+		{ "pod.name", 'f' },
+		{ "container.image", 'f' },
+		{ NULL, 0 }
+	};
 
 	for (s = good_cases, i = 1; *s != NULL; s++, i++) {
 		parser_error[0] = 0;
@@ -9896,6 +10155,85 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		if (ruleset_from_string1(&ruleset, *s, NULL, 0) == 0)
 			errx(1, "rule %d should have failed: %s", i, *s);
 		quark_ruleset_clear(&ruleset);
+	}
+
+	/* Common mistakes after a field get their own error message */
+	for (j = 0; error_cases[j].rules != NULL; j++) {
+		parser_error[0] = 0;
+		quark_ruleset_init(&ruleset);
+		if (ruleset_from_string1(&ruleset, error_cases[j].rules,
+		    parser_error, sizeof(parser_error)) == 0)
+			errx(1, "error case %zu should have failed: %s",
+			    j + 1, error_cases[j].rules);
+		if (strstr(parser_error, error_cases[j].error) == NULL)
+			errx(1, "error case %zu: %s: want %s, got %s", j + 1,
+			    error_cases[j].rules, error_cases[j].error,
+			    parser_error);
+		quark_ruleset_clear(&ruleset);
+	}
+
+	/*
+	 * Every keyword of parse.y as a value: alone, in a list and
+	 * quoted. A plain value word loads, a field name and any fail,
+	 * quoted or escaped every keyword is a value. Keep in sync with
+	 * keywords[].
+	 */
+	for (j = 0; keyword_cases[j].word != NULL; j++) {
+		const char	*w = keyword_cases[j].word;
+		char		 rules[4][128];
+		const char	*want[4];
+		int		 k;
+
+		snprintf(rules[0], sizeof(rules[0]), "drop on pod.name %s\n", w);
+		snprintf(rules[1], sizeof(rules[1]),
+		    "drop on pod.name { %s }\n", w);
+		snprintf(rules[2], sizeof(rules[2]),
+		    "drop on pod.name \"%s\"\n", w);
+		snprintf(rules[3], sizeof(rules[3]),
+		    "drop on pod.name \\%s\n", w);
+		switch (keyword_cases[j].kind) {
+		case 'v':
+			want[0] = want[1] = NULL;
+			break;
+		case 'f':
+			want[0] = "missing value before";
+			want[1] = "is a field name";
+			break;
+		case 'a':
+			want[0] = "any matches every event only after on";
+			want[1] = "any is not a value";
+			break;
+		default:
+			errx(1, "bad keyword case %s", w);
+		}
+		want[2] = want[3] = NULL;
+		for (k = 0; k < 4; k++) {
+			struct quark_rule_cond *cond;
+
+			parser_error[0] = 0;
+			quark_ruleset_init(&ruleset);
+			if (ruleset_from_string1(&ruleset, rules[k],
+			    parser_error, sizeof(parser_error)) == -1) {
+				if (want[k] == NULL)
+					errx(1, "keyword %s: %s: %s", w,
+					    rules[k], parser_error);
+				if (strstr(parser_error, want[k]) == NULL)
+					errx(1, "keyword %s: %s: want %s, "
+					    "got %s", w, rules[k], want[k],
+					    parser_error);
+				quark_ruleset_clear(&ruleset);
+				continue;
+			}
+			if (want[k] != NULL)
+				errx(1, "keyword %s should have failed: %s",
+				    w, rules[k]);
+			cond = &ruleset.rules[0].conds[0];
+			if (cond->code != QUARK_RF_POD_NAME ||
+			    strcmp(cond->values[0].wild.pre, w) != 0)
+				errx(1, "keyword %s: %s: bad value", w,
+				    rules[k]);
+			quark_ruleset_clear(&ruleset);
+		}
 	}
 
 	return (0);
@@ -9981,6 +10319,82 @@ t_rule_values(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
 	assert(qp.poison_tag == 0);
 
+	quark_ruleset_clear(&ruleset);
+
+	/* A word of the language is a plain value in a value position */
+	ruleset_from_string(&ruleset,
+	    "drop on pod.name { tag except } process.exe \"any\"\n");
+	assert(ruleset.n_rules == 1);
+	rule = &ruleset.rules[0];
+	assert(rule->n_conds == 2);
+	assert(rule->conds[0].code == QUARK_RF_POD_NAME);
+	assert(rule->conds[0].n_values == 2);
+	assert(!strcmp(rule->conds[0].values[0].wild.pre, "tag"));
+	assert(!strcmp(rule->conds[0].values[1].wild.pre, "except"));
+	assert(rule->conds[1].code == QUARK_RF_EXE);
+	assert(!strcmp(rule->conds[1].values[0].wild.pre, "any"));
+	quark_ruleset_clear(&ruleset);
+
+	/* An escaped character makes a keyword a plain value */
+	ruleset_from_string(&ruleset,
+	    "drop on pod.name { \\any process\\.exe } process.exe \\poison\n");
+	assert(ruleset.n_rules == 1);
+	rule = &ruleset.rules[0];
+	assert(rule->n_conds == 2);
+	assert(rule->conds[0].code == QUARK_RF_POD_NAME);
+	assert(rule->conds[0].n_values == 2);
+	assert(!strcmp(rule->conds[0].values[0].wild.pre, "any"));
+	assert(!strcmp(rule->conds[0].values[1].wild.pre, "process.exe"));
+	assert(rule->conds[1].code == QUARK_RF_EXE);
+	assert(!strcmp(rule->conds[1].values[0].wild.pre, "poison"));
+	quark_ruleset_clear(&ruleset);
+
+	/*
+	 * A lone \ continues the rule and the next word is still a field
+	 * name, a word split by a continuation is a plain value
+	 */
+	ruleset_from_string(&ruleset,
+	    "drop on process.pid 1 \\\n\tpod.name pod\\\n.name\n");
+	assert(ruleset.n_rules == 1);
+	rule = &ruleset.rules[0];
+	assert(rule->n_conds == 2);
+	assert(rule->conds[0].code == QUARK_RF_PID);
+	assert(rule->conds[0].values[0].pid == 1);
+	assert(rule->conds[1].code == QUARK_RF_POD_NAME);
+	assert(!strcmp(rule->conds[1].values[0].wild.pre, "pod.name"));
+	quark_ruleset_clear(&ruleset);
+
+	/* A word that ends at a continuation is still a field name */
+	ruleset_from_string(&ruleset,
+	    "drop on process.pid\\\n\t1 pod.name\\\n a\n");
+	assert(ruleset.n_rules == 1);
+	rule = &ruleset.rules[0];
+	assert(rule->n_conds == 2);
+	assert(rule->conds[0].code == QUARK_RF_PID);
+	assert(rule->conds[0].values[0].pid == 1);
+	assert(rule->conds[1].code == QUARK_RF_POD_NAME);
+	assert(!strcmp(rule->conds[1].values[0].wild.pre, "a"));
+	quark_ruleset_clear(&ruleset);
+
+	/* A quoted value continued by closing and opening the quotes */
+	ruleset_from_string(&ruleset,
+	    "drop on pod.name \"my \"\\\n\"pod\"\n");
+	assert(ruleset.n_rules == 1);
+	rule = &ruleset.rules[0];
+	assert(rule->n_conds == 1);
+	assert(!strcmp(rule->conds[0].values[0].wild.pre, "my pod"));
+	quark_ruleset_clear(&ruleset);
+
+	/* A continuation after every word */
+	ruleset_from_string(&ruleset,
+	    "drop on process.pid \\\n1 \\\nprocess.uid \\\n1000\n");
+	assert(ruleset.n_rules == 1);
+	rule = &ruleset.rules[0];
+	assert(rule->n_conds == 2);
+	assert(rule->conds[0].code == QUARK_RF_PID);
+	assert(rule->conds[0].values[0].pid == 1);
+	assert(rule->conds[1].code == QUARK_RF_UID);
+	assert(rule->conds[1].values[0].pid == 1000);	/* uid is in pid */
 	quark_ruleset_clear(&ruleset);
 
 	/* The list API */
@@ -10951,16 +11365,43 @@ t_trusted_pid(const struct test *t, struct quark_queue_attr *qa)
  * type, sizes, entries and name (bpf_map_info.name is truncated to 15
  * characters, so every elastic_ebpf_events_* map shares one). A zero
  * value_size or max_entries matches any. Returns an fd and fills info.
+ * Only a map this process holds is ours: the maps of a closed queue linger in
+ * the kernel for a while, and other tools on the host load maps of the same
+ * name, both with lower ids than ours.
  */
 static int
 find_map(struct bpf_map_info *info, u32 type, u32 key_size, u32 value_size,
     u32 max_entries, const char *name)
 {
-	u32	id, len;
-	int	fd;
+	DIR		*dirp;
+	struct dirent	*d;
+	FILE		*f;
+	char		 path[PATH_MAX], line[64];
+	u32		 id, len, ours[512];
+	size_t		 i, nours;
+	int		 fd;
+
+	/* Before we open any map ourselves */
+	if ((dirp = opendir("/proc/self/fdinfo")) == NULL)
+		err(1, "opendir");
+	for (nours = 0; (d = readdir(dirp)) != NULL;) {
+		snprintf(path, sizeof(path), "/proc/self/fdinfo/%s", d->d_name);
+		if ((f = fopen(path, "r")) == NULL)
+			continue;
+		while (fgets(line, sizeof(line), f) != NULL)
+			if (sscanf(line, "map_id: %u", &id) == 1 &&
+			    nours < nitems(ours))
+				ours[nours++] = id;
+		fclose(f);
+	}
+	closedir(dirp);
 
 	id = 0;
 	while (bpf_map_get_next_id(id, &id) == 0) {
+		for (i = 0; i < nours && ours[i] != id; i++)
+			;
+		if (i == nours)
+			continue;
 		if ((fd = bpf_map_get_fd_by_id(id)) < 0) {
 			if (fd == -ENOENT)
 				continue;
@@ -12367,6 +12808,7 @@ struct test all_tests[] = {
 	T(t_ecs_date),
 	T(t_ecs_process_user),
 	T(t_ecs_file_ids),
+	T(t_ecs_file_paths),
 	T(t_ecs_action),
 	T_EBPF(t_rule_path),
 	T_EBPF(t_rule_exec_change),

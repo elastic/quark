@@ -331,17 +331,25 @@ Changes from 0.11 to 0.12
     quark_ruleset_tag_begin() and quark_ruleset_tag_end(), and new rule
     actions QUARK_RA_TAG and QUARK_RA_EXCEPT. quark_queue_open() fails
     with EINVAL on a ruleset with an open block. The nova backend
-    rejects tag blocks with ENOTSUP.
-  o BREAKING: A rule with an unquoted { or } in a value, or an
-    unquoted value tag or except, now fails to load. { and } are the
-    tokens of value lists, and tag and except are reserved words, like
-    pass, drop, poison, on, any and the field names. Quote such values,
-    as in drop on pod.name "tag".
+    rejects tag blocks with ENOTSUP. tag and except are new words of the
+    rule language.
+  o BREAKING: A rule with an unquoted { or } in a value now fails to
+    load, { and } are the tokens of value lists. Quote such a value, as
+    in "drop on pod.name "a{b}"", or escape the brace with \.
+  o A rule value spelled like pass, drop, on, tag or except needs no
+    quotes, as in "drop on pod.name tag". A value spelled like a field
+    name, including poison, or like the word any must still be quoted.
+    A word with a \-escaped character is a value, so \any is the same
+    as "any". See quark-ruleset(5).
   o quark_event_dump() prints a TAGS line with the tag names of an event,
     and go/quark has them in Event.Tags. Change in behavior:
     Queue.GetEvent() returns a tagged event that has no process, with a
     zero Process, so Process.Pid is 0. It still skips an untagged event
     without a process.
+  o The rule language moved from RULES in quark-mon(8) to the new
+    quark-ruleset(5), which also describes the evaluation order and how
+    drop and tags work together. quark_queue_open(3) documents the
+    ruleset member of quark_queue_attr{}.
   o The EBPF backend now reports process start times, proc_time_boot
     and bpf.start_time_ns, in CLOCK_BOOTTIME like event times and the
     kprobe backend. They were CLOCK_MONOTONIC, which stops during
@@ -494,17 +502,34 @@ Changes from 0.11 to 0.12
     its events from before and after the upgrade don't share a
     process.entity_id. If the boot id can't be read, a warning is
     printed and ids are only unique within one host and boot.
+  o The EBPF backend attaches its process exit probe as a kprobe, also when
+    fentry works, so a default queue now uses kprobes. Under bursts of
+    exits on a preemptible kernel (full, lazy or rt preemption), the kernel
+    skipped the fentry exit program as recursion: quark never saw those
+    exits, didn't count them as lost, and kept the processes cached
+    until pid reuse. The exit is still fentry if the kprobe can't be
+    attached, or kprobes are disabled in /sys/kernel/debug/kprobes/enabled.
+    The kprobe can still be skipped, much more rarely, while a task
+    preempted on the same cpu is in a bpf(2) map call, and such an exit
+    isn't counted as lost either.
   o QQ_FILE got hard link events, a new file operation
     QUARK_FILE_OP_LINK with the new name in path and the linked file in
     old_path, from link(2) and linkat(2), also of an O_TMPFILE file. They
     are collected with the new file event class QQ_FE_LINK, which is in
     QQ_FE_ALL but not in QQ_FE_DEFAULT, and never aggregate. ECS reports
-    them with the action link, quark-mon(8) -f takes link.
+    them with the action link, quark-mon(8) -f takes link. A kernel with
+    neither do_linkat nor filename_linkat to probe, in BTF and once in
+    /proc/kallsyms, gives no link events and a warning.
   o New file event class preset QQ_FE_DRIFT, for drift detection:
     QQ_FE_OPEN_WRITE, QQ_FE_TRUNCATE, QQ_FE_CHMOD, QQ_FE_CHOWN and
-    QQ_FE_LINK. quark-mon(8) -f takes drift.
+    QQ_FE_LINK. Like QQ_FE_ALL, it gains the classes that later versions
+    add for drift detection. quark-mon(8) -f takes drift.
   o Remove, rename and link events read the symlink target of a symlink
     only: for a FIFO or a device, the inode holds another pointer there.
+  o The ECS output of a rename or a link has the old path in
+    file.Ext.original.path, and its extension in
+    file.Ext.original.extension, as Elastic Defend has them for a rename.
+    The target of a symlink is in file.target_path.
   o QQ_FILE now reports truncate(2) by path as QUARK_FILE_OP_MODIFY with
     QUARK_FILE_CH_CONTENT, like ftruncate(2) and an open with O_TRUNC.
     It gave no event before: the EBPF backend took the path from the file

@@ -902,6 +902,29 @@ ecs_socket(struct hanson *h, const struct quark_event *qev, int *first)
 	return (0);
 }
 
+/* The extension of the last component of path, NULL if it has none */
+static const char *
+ecs_extension(const char *path)
+{
+	const char	*ext;
+
+	ext = safe_basename(path);
+	if (ext != NULL) {
+		ext = strrchr(ext, '.');
+		if (ext != NULL && ext[1] != 0)
+			ext++;
+		else
+			ext = NULL;
+	}
+
+	return (ext);
+}
+
+/*
+ * The old path of a rename or a link goes in file.Ext.original, as Elastic
+ * Defend has it for a rename, and the target of a symlink in
+ * file.target_path.
+ */
 static int
 ecs_file(struct quark_queue *qq, struct hanson *h,
     const struct quark_event *qev, int *first)
@@ -914,18 +937,32 @@ ecs_file(struct quark_queue *qq, struct hanson *h,
 
 	pw = quark_passwd_lookup(qq, file->uid);
 	gr = quark_group_lookup(qq, file->gid);
-	ext = safe_basename(file->path);
-	if (ext != NULL) {
-		ext = strrchr(ext, '.');
-		if (ext != NULL && ext[1] != 0)
-			ext++;
-		else
-			ext = NULL;
-	}
 
 	hanson_add_key_value(h, "path", file->path, first);
-	if (ext != NULL)
+	if ((ext = ecs_extension(file->path)) != NULL)
 		hanson_add_key_value(h, "extension", ext, first);
+	if (file->sym_target != NULL)
+		hanson_add_key_value(h, "target_path", file->sym_target, first);
+	if (file->old_path != NULL) {
+		ext = ecs_extension(file->old_path);
+		hanson_add_object(h, "Ext", first);
+		{
+			int	ext_first = 1;
+
+			hanson_add_object(h, "original", &ext_first);
+			{
+				int	original_first = 1;
+
+				hanson_add_key_value(h, "path", file->old_path,
+				    &original_first);
+				if (ext != NULL)
+					hanson_add_key_value(h, "extension",
+					    ext, &original_first);
+			}
+			hanson_close_object(h);
+		}
+		hanson_close_object(h);
+	}
 	ecs_add_keyword(h, "inode", file->inode, first);
 	hanson_add_key_value_int(h, "size", file->size, first);
 	ecs_add_keyword(h, "uid", file->uid, first);
