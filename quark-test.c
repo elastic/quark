@@ -8158,6 +8158,92 @@ t_ecs_file_ids(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/* key of obj is the string want, or is absent if want is NULL */
+static void
+assert_ecs_string(const cJSON *obj, const char *key, const char *want,
+    size_t i, const char *ecs)
+{
+	const cJSON	*v;
+
+	v = cJSON_GetObjectItemCaseSensitive(obj, key);
+	if (want == NULL) {
+		if (v != NULL)
+			errx(1, "case %zu: unexpected %s in:\n%s", i, key, ecs);
+	} else if (!cJSON_IsString(v) || strcmp(v->valuestring, want))
+		errx(1, "case %zu: %s is not \"%s\" in:\n%s", i, key, want, ecs);
+}
+
+/*
+ * The old path of a rename or a link is file.Ext.original.path, with its
+ * extension, and the target of a symlink is file.target_path. A file event
+ * without them has neither.
+ */
+static int
+t_ecs_file_paths(const struct test *t, struct quark_queue_attr *qa)
+{
+	const struct {
+		u32		 op_mask;
+		const char	*path;
+		const char	*old_path;
+		const char	*old_ext;
+		const char	*sym_target;
+	} cases[] = {
+		{ QUARK_FILE_OP_MOVE, "/tmp/run.sh", "/tmp/x.tmp", "tmp", NULL },
+		{ QUARK_FILE_OP_LINK, "/tmp/link", "/tmp/file", NULL, NULL },
+		{ QUARK_FILE_OP_LINK, "/tmp/s2", "/tmp/s", NULL, "/etc/hosts" },
+		{ QUARK_FILE_OP_REMOVE, "/tmp/s", NULL, NULL, "/etc/hosts" },
+		{ QUARK_FILE_OP_MODIFY, "/tmp/file", NULL, NULL, NULL },
+	};
+	size_t		 i;
+
+	for (i = 0; i < nitems(cases); i++) {
+		struct quark_queue	 qq;
+		struct quark_file	 file;
+		struct quark_event	 event;
+		cJSON			*json, *f, *ext, *original;
+		char			*ecs = NULL;
+		size_t			 ecs_len = 0;
+
+		quark_queue_init_bare(&qq);
+		bzero(&event, sizeof(event));
+		bzero(&file, sizeof(file));
+		file.op_mask = cases[i].op_mask;
+		file.path = cases[i].path;
+		file.old_path = cases[i].old_path;
+		file.sym_target = cases[i].sym_target;
+		event.events = QUARK_EV_FILE;
+		event.file = &file;
+		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+		json = cJSON_Parse(ecs);
+		assert(json != NULL);
+		f = cJSON_GetObjectItemCaseSensitive(json, "file");
+		assert(f != NULL);
+		assert_ecs_string(f, "path", cases[i].path, i, ecs);
+		assert_ecs_string(f, "target_path", cases[i].sym_target, i, ecs);
+		ext = cJSON_GetObjectItemCaseSensitive(f, "Ext");
+		if (cases[i].old_path == NULL) {
+			if (ext != NULL)
+				errx(1, "case %zu: unexpected Ext in:\n%s",
+				    i, ecs);
+		} else {
+			original = cJSON_GetObjectItemCaseSensitive(ext,
+			    "original");
+			if (original == NULL)
+				errx(1, "case %zu: no Ext.original in:\n%s",
+				    i, ecs);
+			assert_ecs_string(original, "path", cases[i].old_path,
+			    i, ecs);
+			assert_ecs_string(original, "extension",
+			    cases[i].old_ext, i, ecs);
+		}
+		cJSON_Delete(json);
+		free(ecs);
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
 /*
  * event.action is an array with one value per operation of the event. A file
  * open for write is "open", any other modify, a content change too, is
@@ -11850,6 +11936,7 @@ struct test all_tests[] = {
 	T(t_ecs_date),
 	T(t_ecs_process_user),
 	T(t_ecs_file_ids),
+	T(t_ecs_file_paths),
 	T(t_ecs_action),
 	T_EBPF(t_rule_path),
 	T_EBPF(t_rule_exec_change),

@@ -522,3 +522,7 @@ Changes from 0.11 to 0.12
     add for drift detection. quark-mon(8) -f takes drift.
   o Remove, rename and link events read the symlink target of a symlink
     only: for a FIFO or a device, the inode holds another pointer there.
+  o The ECS output of a rename or a link has the old path in
+    file.Ext.original.path, and its extension in
+    file.Ext.original.extension, as Elastic Defend has them for a rename.
+    The target of a symlink is in file.target_path.
