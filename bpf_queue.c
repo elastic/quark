@@ -712,6 +712,85 @@ ebpf_events_to_raw(struct quark_queue *qq, struct ebpf_event_header *ev)
 
 		break;
 	}
+	case EBPF_EVENT_FILE_ACCESS: {
+		struct ebpf_file_access_event	*access;
+		struct quark_file_access	*qfa;
+		const char			*path, *sym_target;
+		size_t				 path_len, sym_target_len;
+		size_t				 alloc_len, tmp_len, off;
+		u32				 dummy;
+
+		access = (struct ebpf_file_access_event *)ev;
+		if ((raw = raw_event_alloc(RAW_FILE_ACCESS)) == NULL)
+			goto bad;
+
+		raw->pid = access->pids.tgid;
+		raw->time = ev->ts;
+
+		path = sym_target = NULL;
+		path_len = sym_target_len = 0;
+
+		FOR_EACH_VARLEN_FIELD_PTR(&access->vl_fields, field, dummy) {
+			switch (field->type) {
+			case EBPF_VL_FIELD_PATH:	/* FALLTHROUGH */
+			case EBPF_VL_FIELD_SYMLINK_TARGET_PATH:
+				tmp_len = strnlen(field->data, field->size);
+				if (tmp_len == field->size) {
+					qwarnx("unterminated file access path");
+					goto bad;
+				}
+				if (tmp_len == 0)
+					break;
+				if (field->type == EBPF_VL_FIELD_PATH) {
+					path = field->data;
+					path_len = tmp_len + 1; /* with NUL */
+				} else {
+					sym_target = field->data;
+					sym_target_len = tmp_len + 1;
+				}
+				break;
+			case EBPF_VL_FIELD_PIDS_SS_CGROUP_PATH: /* ignored */
+				break;
+			default:
+				qwarnx("unhandled field type %d", field->type);
+				goto bad;
+			}
+		}
+
+		if (path == NULL) {
+			qwarnx("no path");
+			goto bad;
+		}
+
+		/* Same single block layout as quark_file */
+		alloc_len = sizeof(*raw->file_access.quark_file_access);
+		alloc_len += path_len + sym_target_len;
+		alloc_len++;			     /* extra NUL for paranoia */
+
+		raw->file_access.quark_file_access = calloc(1, alloc_len);
+		if (raw->file_access.quark_file_access == NULL)
+			goto bad;
+		qfa = raw->file_access.quark_file_access;
+		off = 0;
+		qfa->path = qfa->storage + off;
+		memcpy(qfa->storage + off, path, path_len);
+		off += path_len;
+		if (sym_target != NULL) {
+			qfa->sym_target = qfa->storage + off;
+			memcpy(qfa->storage + off, sym_target, sym_target_len);
+			off += sym_target_len;
+		}
+
+		qfa->inode = access->finfo.inode;
+		qfa->size = access->finfo.size;
+		qfa->mode = access->finfo.mode;
+		qfa->uid = access->finfo.uid;
+		qfa->gid = access->finfo.gid;
+		qfa->open_flags = access->open_flags;
+		qfa->fmode = access->fmode;
+
+		break;
+	}
 	case EBPF_EVENT_PROCESS_PTRACE: {
 		struct ebpf_process_ptrace_event *ptrace;
 		struct quark_ptrace *qptrace;
@@ -2315,16 +2394,36 @@ bpf_queue_populate(struct quark_queue *qq)
 }
 
 static int
+bpf_queue_update_retprobe_stats(struct quark_queue *qq)
+{
+	struct bpf_queue *bqq = qq->queue_be;
+	uint64_t missed, total = 0;
+	size_t i;
+
+	qq->stats.bpf_retprobe_stats_valid = 0;
+	for (i = 0; i < bqq->bpf_boundary_count; i++) {
+		if (bpf_telemetry_retprobe_missed(bqq->bpf_return[i], &missed) == -1) {
+			qwarn("BPF telemetry return-probe statistics unavailable");
+			return (-1);
+		}
+		total += missed;
+	}
+	qq->stats.bpf_retprobe_missed = total;
+	qq->stats.bpf_retprobe_stats_valid = bqq->bpf_boundary_count != 0;
+	return (0);
+}
+
+static int
 bpf_queue_update_stats(struct quark_queue *qq)
 {
 	struct bpf_queue	*bqq  = qq->queue_be;
 	struct ebpf_event_stats	*pcpu_ees;
 	u32			 zero = 0;
-	u64			 lost, state_lost, metadata_lost, total_missed;
-	uint64_t		 missed;
-	int			 i, num_cpus;
+	u64			 lost, state_lost, metadata_lost;
+	int			 i, num_cpus, retprobe_result;
 
-	qq->stats.bpf_retprobe_stats_valid = 0;
+	/* Older kernels can deny map lookups after a uid drop; tracefs is separate. */
+	retprobe_result = bpf_queue_update_retprobe_stats(qq);
 	if ((num_cpus = libbpf_num_possible_cpus()) <= 0) {
 		qwarnx("bad libbpf_num_possible_cpus: %d", num_cpus);
 		return (-1);
@@ -2345,7 +2444,7 @@ bpf_queue_update_stats(struct quark_queue *qq)
 		goto fail;
 	}
 
-	state_lost = metadata_lost = lost = total_missed = 0;
+	state_lost = metadata_lost = lost = 0;
 	for (i = 0; i < num_cpus; i++) {
 		lost += pcpu_ees[i].lost;
 		state_lost += pcpu_ees[i].bpf_state_lost;
@@ -2354,18 +2453,9 @@ bpf_queue_update_stats(struct quark_queue *qq)
 	qq->stats.lost = lost;
 	qq->stats.bpf_state_lost = state_lost;
 	qq->stats.bpf_metadata_lost = metadata_lost;
-	for (i = 0; (size_t)i < bqq->bpf_boundary_count; i++) {
-		if (bpf_telemetry_retprobe_missed(bqq->bpf_return[i], &missed) == -1) {
-			qwarn("BPF telemetry return-probe statistics unavailable");
-			goto fail;
-		}
-		total_missed += missed;
-	}
-	qq->stats.bpf_retprobe_missed = total_missed;
-	qq->stats.bpf_retprobe_stats_valid = bqq->bpf_boundary_count != 0;
 	free(pcpu_ees);
 
-	return (0);
+	return (retprobe_result);
 
 fail:
 	free(pcpu_ees);

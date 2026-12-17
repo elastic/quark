@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "quark.h"
+#include "file_access.h"
 
 #define S(_a)	#_a
 static const char *cap_to_string[64] = {
@@ -127,6 +128,7 @@ bad:
  *	QUARK_FILE_OP_MOVE		"rename"
  *	QUARK_FILE_OP_LINK		"link"
  *	QUARK_FILE_OP_REMOVE		"deletion"
+ *	QUARK_EV_FILE_ACCESS		"open"
  *
  * A MODIFY is split by its change_mask. QUARK_FILE_CH_OPEN_WRITE gives
  * "open": the file was opened for write, so it may change, but we don't know
@@ -134,6 +136,9 @@ bad:
  * chown) gives "modification": the file did change. A MODIFY with no change
  * bit at all is taken as a change too. An event with both lists both, "open"
  * first.
+ *
+ * QUARK_EV_FILE_ACCESS also gives "open", even for a read-only or O_PATH
+ * open. Only these events have file.Ext.access, the decoded open flags.
  *
  * A connection event has one value, "connection-established" or
  * "connection-closed". We don't aggregate the two today. If an event ever
@@ -199,6 +204,8 @@ ecs_event_action(struct hanson *h, const struct quark_event *qev, int *first)
 			hanson_add_string(h, "link", &action_first);
 		if (mask & QUARK_FILE_OP_REMOVE)
 			hanson_add_string(h, "deletion", &action_first);
+	} else if (ev & QUARK_EV_FILE_ACCESS) {
+		hanson_add_string(h, "open", &action_first);
 	}
 
 	if (action_first) {
@@ -902,22 +909,21 @@ ecs_socket(struct hanson *h, const struct quark_event *qev, int *first)
 	return (0);
 }
 
-/* The extension of the last component of path, NULL if it has none */
+/*
+ * The part of the last path component after its last dot, NULL if none.
+ */
 static const char *
-ecs_extension(const char *path)
+ecs_file_extension(const char *path)
 {
 	const char	*ext;
 
-	ext = safe_basename(path);
-	if (ext != NULL) {
-		ext = strrchr(ext, '.');
-		if (ext != NULL && ext[1] != 0)
-			ext++;
-		else
-			ext = NULL;
-	}
+	if ((ext = safe_basename(path)) == NULL)
+		return (NULL);
+	ext = strrchr(ext, '.');
+	if (ext == NULL || ext[1] == 0)
+		return (NULL);
 
-	return (ext);
+	return (ext + 1);
 }
 
 /*
@@ -937,14 +943,15 @@ ecs_file(struct quark_queue *qq, struct hanson *h,
 
 	pw = quark_passwd_lookup(qq, file->uid);
 	gr = quark_group_lookup(qq, file->gid);
+	ext = ecs_file_extension(file->path);
 
 	hanson_add_key_value(h, "path", file->path, first);
-	if ((ext = ecs_extension(file->path)) != NULL)
+	if (ext != NULL)
 		hanson_add_key_value(h, "extension", ext, first);
 	if (file->sym_target != NULL)
 		hanson_add_key_value(h, "target_path", file->sym_target, first);
 	if (file->old_path != NULL) {
-		ext = ecs_extension(file->old_path);
+		ext = ecs_file_extension(file->old_path);
 		hanson_add_object(h, "Ext", first);
 		{
 			int	ext_first = 1;
@@ -981,6 +988,54 @@ ecs_file(struct quark_queue *qq, struct hanson *h,
 	hanson_add_key_value(h, "mtime", buf, first);
 	ecs_date(file->atime, buf, sizeof(buf));
 	hanson_add_key_value(h, "atime", buf, first);
+
+	return (0);
+}
+
+static int
+ecs_file_access(struct quark_queue *qq, struct hanson *h,
+    const struct quark_file_access *access, int *first)
+{
+	struct quark_passwd	*pw;
+	struct quark_group	*gr;
+	char			 buf[32];
+	const char		*ext;
+	int			 ext_first = 1;
+
+	/* Fields shared with ecs_file() use the same forms. No file times. */
+	hanson_add_key_value(h, "path", access->path, first);
+	if ((ext = ecs_file_extension(access->path)) != NULL)
+		hanson_add_key_value(h, "extension", ext, first);
+	ecs_add_keyword(h, "inode", access->inode, first);
+	hanson_add_key_value_int(h, "size", access->size, first);
+	ecs_add_keyword(h, "uid", access->uid, first);
+	if ((pw = quark_passwd_lookup(qq, access->uid)) != NULL)
+		hanson_add_key_value(h, "owner", pw->name, first);
+	ecs_add_keyword(h, "gid", access->gid, first);
+	if ((gr = quark_group_lookup(qq, access->gid)) != NULL)
+		hanson_add_key_value(h, "group", gr->name, first);
+	snprintf(buf, sizeof(buf), "0%o", access->mode);
+	hanson_add_key_value(h, "mode", buf, first);
+	if (access->sym_target != NULL)
+		hanson_add_key_value(h, "target_path", access->sym_target, first);
+
+	hanson_add_object(h, "Ext", first);
+	hanson_add_key_value_int(h, "open_flags", access->open_flags, &ext_first);
+	hanson_add_key_value_int(h, "fmode", access->fmode, &ext_first);
+	hanson_add_array(h, "access", &ext_first);
+	{
+		int	access_first = 1;
+		size_t	i;
+
+		for (i = 0; i < nitems(file_access_flags); i++) {
+			if (file_access_has_flag(access->open_flags,
+			    file_access_flags[i].flag))
+				hanson_add_string(h, file_access_flags[i].name,
+				    &access_first);
+		}
+	}
+	hanson_close_array(h);
+	hanson_close_object(h);
 
 	return (0);
 }
@@ -1123,17 +1178,28 @@ quark_event_to_ecs(struct quark_queue *qq, const struct quark_event *qev,
 			    ECS_PROC_TOP_LEVEL, boottime, &process_first);
 		}
 		hanson_close_object(&h);
+	} else if (qev->file_access != NULL) {
+		int	process_first = 1;
+
+		hanson_add_object(&h, "process", &top_first);
+		hanson_add_key_value_int(&h, "pid", qev->file_access->pid,
+		    &process_first);
+		hanson_close_object(&h);
 	}
 
 	if (qev->socket != NULL)
 		ecs_socket(&h, qev, &top_first);
 
-	if (qev->file != NULL) {
+	if (qev->file != NULL || qev->file_access != NULL) {
 		hanson_add_object(&h, "file", &top_first);
 		{
 			int	file_first = 1;
 
-			ecs_file(qq, &h, qev, &file_first);
+			if (qev->file != NULL)
+				ecs_file(qq, &h, qev, &file_first);
+			else
+				ecs_file_access(qq, &h, qev->file_access,
+				    &file_first);
 		}
 		hanson_close_object(&h);
 	}
