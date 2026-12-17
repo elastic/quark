@@ -143,7 +143,8 @@ and
 .Cm any
 must be quoted as a value, as in
 .Ql drop on pod.name \(dqprocess.exe\(dq .
-A program that writes rules should quote every value.
+A program that writes rules should quote every value, so that a new word
+of the language never changes the meaning of its rules.
 Inside the quotes it must write a
 .Sq \(dq
 as
@@ -163,12 +164,26 @@ or at the start of the next line.
 A word split by a
 .Sq \e
 is a value, so a word of the language stays on one line.
-Inside quotes, a
+The
 .Sq \e
-is no continuation.
+must be the last character of the line, a
+.Sq \e
+before a blank makes the blank part of a value:
 .Bd -literal -offset indent
 drop on process.uid 0 \e
 	process.exe /usr/bin/*
+.Ed
+.Pp
+Inside quotes, a
+.Sq \e
+is no continuation.
+To continue a quoted value, close the quotes before the
+.Sq \e
+and open them again at the very start of the next line, since a blank
+there would end the value:
+.Bd -literal -offset indent
+drop on process.exe "/opt/my "\e
+"app/*"
 .Ed
 .Sh VALUE LISTS
 A field can take a list of values in braces.
@@ -213,7 +228,7 @@ or
 .Sy alert .
 The
 .Sq {
-ends the first line, and the
+follows the name, and the
 .Sq }
 has a line of its own.
 A block needs an
@@ -224,6 +239,13 @@ is an error.
 A block holds no other rule or block.
 Blocks with the same name are alternatives.
 No rule tests a tag.
+A program reads the tags of an event in its
+.Em tags
+member, see
+.Xr quark_queue_get_event 3 ,
+and
+.Xr quark_event_dump 3
+prints their names.
 .Sh EVALUATION
 Quark evaluates the ruleset once for each event, in
 .Xr quark_queue_get_event 3 .
@@ -401,6 +423,9 @@ or
 where
 .Ar id
 is the container ID in lowercase hex.
+A path relative to a cgroup namespace is a container when it ends in one
+of these scopes, such as
+.Pa /../cri-containerd-<id>.scope .
 .It Cm host
 The process cgroup is an absolute path under
 .Pa /init.scope ,
@@ -467,11 +492,16 @@ scope until its next exec or its exit.
 .Pp
 For a process that exists when quark starts, quark reads the cgroup from
 .Pa /proc ,
-relative to its own cgroup namespace.
+relative to its own cgroup namespace, even with the host PID namespace or
+a host
+.Pa /proc .
 In a cgroup namespace rooted below the hierarchy root, as in a container,
 such a host process is
 .Cm unknown
 until its next exec or its exit.
+If quark runs in a container that has its own systemd, the units of that
+container can be
+.Cm host .
 .Pp
 The field is only supported by the EBPF backend.
 .Sh BACKENDS
@@ -486,7 +516,10 @@ The NOVA backend rejects these three fields,
 .Cm file.exec_change ,
 value lists with more than one value and tag blocks.
 It also evaluates the rules in the kernel, on each fork, exec and exit
-before aggregation, and drops there an event that a rule does not pass.
+before aggregation.
+There the first rule that matches ends the evaluation, and the event is
+dropped unless that rule is
+.Cm pass .
 There only the exec has
 .Cm process.exe .
 The kprobe backend has no file events, so it accepts
@@ -525,7 +558,9 @@ any other file event gets
 .Sy log ,
 and an event without a file is dropped.
 .Sh SEE ALSO
+.Xr quark_event_dump 3 ,
 .Xr quark_process_iter 3 ,
 .Xr quark_queue_get_event 3 ,
 .Xr quark_queue_open 3 ,
-.Xr quark 7
+.Xr quark 7 ,
+.Xr quark-mon 8

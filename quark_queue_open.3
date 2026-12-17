@@ -212,17 +212,10 @@ Do not free or change the ruleset until
 then free it with
 .Fn quark_ruleset_clear .
 .Pp
-When the queue opens,
-.Nm
-runs the ruleset once for each process found in
-.Pa /proc ,
-on an event that has only the process, so that
-.Cm poison
-rules mark those processes too.
-Nothing is delivered or dropped, and tags are discarded.
-After that,
+.Xr quark-ruleset 5
+describes when the ruleset is evaluated, and
 .Xr quark_queue_get_event 3
-evaluates it on every event.
+its counters.
 A queue opened with
 .Dv QQ_BYPASS
 does not evaluate the ruleset.
@@ -235,9 +228,11 @@ when the ruleset has a tag block that is not closed, and with
 when the backend does not support one of its rules, see the BACKENDS
 section of
 .Xr quark-ruleset 5 .
-The NOVA backend fails with
+With
+.Dv QQ_NOVA ,
+it fails with
 .Er EFBIG
-when the ruleset has more rules than it supports.
+when the ruleset has more rules than the NOVA backend supports.
 .It Em file_events
 Which modify events the file events of
 .Dv QQ_FILE
@@ -367,11 +362,6 @@ and a rule of
 has
 .Em file.exec_change ,
 which matches the chmod that makes a file executable.
-Only the rules that
-.Em ruleset
-has when
-.Nm
-is called are checked.
 .El
 .Sh RETURN VALUES
 Zero on success, -1 otherwise and
