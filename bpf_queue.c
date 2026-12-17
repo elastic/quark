@@ -1721,9 +1721,9 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 		if (use_fentry && (fe & QQ_FE_OPEN_WRITE) && relo_ret(btf,
 		    &p->rodata->ret__do_file_open_root__, "do_file_open_root") == -1)
 			goto fail;
-		link_hook_autoload(p, link, use_fentry);
 		/* vfs_link(), idmap or mnt_userns moved the dentries over time */
 		if (link != LINK_HOOK_NONE) {
+			link_hook_autoload(p, link, use_fentry);
 			if (relo_ret(btf, &p->rodata->ret__vfs_link__,
 			    "vfs_link") == -1)
 				goto fail;
