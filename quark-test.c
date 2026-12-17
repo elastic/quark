@@ -7404,9 +7404,13 @@ check_nova_ruleset_errno(struct quark_queue_attr *attr)
 	assert(saved_errno == ENOTSUP);
 }
 
-/* The nova validation fails with ENOTSUP and a warning that has want. */
+/*
+ * The nova validation fails with ENOTSUP and a warning that has want. rules
+ * is the text of the ruleset in attr, or a description of it, for the errors.
+ */
 static void
-check_nova_ruleset_warning(struct quark_queue_attr *attr, const char *want)
+check_nova_ruleset_warning(struct quark_queue_attr *attr, const char *rules,
+    const char *want)
 {
 	FILE	*f;
 	char	 buf[4096];
@@ -7422,18 +7426,23 @@ check_nova_ruleset_warning(struct quark_queue_attr *attr, const char *want)
 	buf[n] = 0;
 	fclose(f);
 
-	assert(!stderr_error);
-	assert(r == -1);
-	assert(saved_errno == ENOTSUP);
+	if (stderr_error)
+		errx(1, "can't write the warnings of rules:\n%s", rules);
+	if (r != -1)
+		errx(1, "nova queue opened, want ENOTSUP, rules:\n%s", rules);
+	if (saved_errno != ENOTSUP)
+		errx(1, "nova queue failed with %s, want ENOTSUP, rules:\n%s",
+		    strerror(saved_errno), rules);
 	if (strstr(buf, want) == NULL)
-		errx(1, "no \"%s\" in the warnings:\n%s", want, buf);
+		errx(1, "no \"%s\" in the warnings:\n%srules:\n%s", want, buf,
+		    rules);
 }
 
 /*
  * The nova backend evaluates only some fields and rejects every other field
- * by name. Each of these cases is a single field with a single value outside
- * of a tag block, so that the rejection of tag blocks and value lists can't
- * hide a field that is let through.
+ * by name. Each rejected field has a case of its own, where it is alone in
+ * the rule with a single value outside of a tag block, so that the rejection
+ * of tag blocks and value lists can't hide a field that is let through.
  */
 static int
 t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
@@ -7488,7 +7497,8 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 	attr.ruleset = &ruleset;
 	for (i = 0; i < nitems(cases); i++) {
 		ruleset_from_string(&ruleset, cases[i].rules);
-		check_nova_ruleset_warning(&attr, cases[i].warning);
+		check_nova_ruleset_warning(&attr, cases[i].rules,
+		    cases[i].warning);
 		quark_ruleset_clear(&ruleset);
 	}
 
@@ -7501,6 +7511,7 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 	strlcpy(rf.comm, "sh", sizeof(rf.comm));
 	assert(quark_rule_match_field(rule, rf) == 0);
 	check_nova_ruleset_warning(&attr,
+	    "drop on QUARK_RF_COMM sh, built with quark_rule_match_field()\n",
 	    "QUARK_RF_COMM is not supported in nova backend");
 	quark_ruleset_clear(&ruleset);
 
