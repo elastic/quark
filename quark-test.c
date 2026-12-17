@@ -9922,16 +9922,43 @@ t_trusted_pid(const struct test *t, struct quark_queue_attr *qa)
  * type, sizes, entries and name (bpf_map_info.name is truncated to 15
  * characters, so every elastic_ebpf_events_* map shares one). A zero
  * value_size or max_entries matches any. Returns an fd and fills info.
+ * Only a map this process holds is ours: the maps of a closed queue linger in
+ * the kernel for a while, and other tools on the host load maps of the same
+ * name, both with lower ids than ours.
  */
 static int
 find_map(struct bpf_map_info *info, u32 type, u32 key_size, u32 value_size,
     u32 max_entries, const char *name)
 {
-	u32	id, len;
-	int	fd;
+	DIR		*dirp;
+	struct dirent	*d;
+	FILE		*f;
+	char		 path[PATH_MAX], line[64];
+	u32		 id, len, ours[512];
+	size_t		 i, nours;
+	int		 fd;
+
+	/* Before we open any map ourselves */
+	if ((dirp = opendir("/proc/self/fdinfo")) == NULL)
+		err(1, "opendir");
+	for (nours = 0; (d = readdir(dirp)) != NULL;) {
+		snprintf(path, sizeof(path), "/proc/self/fdinfo/%s", d->d_name);
+		if ((f = fopen(path, "r")) == NULL)
+			continue;
+		while (fgets(line, sizeof(line), f) != NULL)
+			if (sscanf(line, "map_id: %u", &id) == 1 &&
+			    nours < nitems(ours))
+				ours[nours++] = id;
+		fclose(f);
+	}
+	closedir(dirp);
 
 	id = 0;
 	while (bpf_map_get_next_id(id, &id) == 0) {
+		for (i = 0; i < nours && ours[i] != id; i++)
+			;
+		if (i == nours)
+			continue;
 		if ((fd = bpf_map_get_fd_by_id(id)) < 0) {
 			if (fd == -ENOENT)
 				continue;
