@@ -18,7 +18,7 @@ BIN_FILES+= quark-btf-static
 BIN_FILES+= quark-mon-static
 BIN_FILES+= quark-test-static
 endif
-TARBALL_FILES=$(BIN_FILES) quark-mon.8 quark-test.8 quark-btf.8
+TARBALL_FILES=$(BIN_FILES) quark-mon.8 quark-test.8 quark-btf.8 quark-ruleset.5
 
 # Normalize ARCH
 ifeq ($(shell uname -m), x86_64)
@@ -242,8 +242,9 @@ QUARK_GO_DEPS:= $(LIBQUARK_DEPS) $(LIBQUARK_STATIC_BIG) $(GO_FILES)
 SVGS:= $(patsubst %.dot,%.svg,$(wildcard *.dot))
 
 # DOCS_HTML, matches docs/%.html
-DOCS:= $(wildcard *.[378])
+DOCS:= $(wildcard *.[3578])
 DOCS_HTML:= $(patsubst %.3,docs/%.3.html,$(wildcard *.3))
+DOCS_HTML+= $(patsubst %.5,docs/%.5.html,$(wildcard *.5))
 DOCS_HTML+= $(patsubst %.7,docs/%.7.html,$(wildcard *.7))
 DOCS_HTML+= $(patsubst %.8,docs/%.8.html,$(wildcard *.8))
 
