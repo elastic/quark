@@ -1759,9 +1759,12 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry, int mknod_mode,
 
 		if (fe & QQ_FE_LINK) {
 			link = link_hook(btf, ks);
-			if (link == LINK_HOOK_NONE)
+			if (link == LINK_HOOK_NONE) {
 				qwarnx("no do_linkat or filename_linkat to probe, "
 				    "no link events");
+				/* qwarnx() is quiet, the caller reads this */
+				qq->file_events &= ~QQ_FE_LINK;
+			}
 		}
 
 		if (use_fentry) {
@@ -1925,9 +1928,9 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry, int mknod_mode,
 		if (use_fentry && (fe & QQ_FE_OPEN_WRITE) && relo_ret(btf,
 		    &p->rodata->ret__do_file_open_root__, "do_file_open_root") == -1)
 			goto fail;
-		link_hook_autoload(p, link, use_fentry);
 		/* vfs_link(), idmap or mnt_userns moved the dentries over time */
 		if (link != LINK_HOOK_NONE) {
+			link_hook_autoload(p, link, use_fentry);
 			if (relo_ret(btf, &p->rodata->ret__vfs_link__,
 			    "vfs_link") == -1)
 				goto fail;
@@ -1939,9 +1942,9 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry, int mknod_mode,
 				goto fail;
 		}
 		/* vfs_create(), dir, mnt_userns or idmap came before the dentry */
-		mknod_hook_autoload(p, mknod, mknod_compat, use_fentry);
 		*mknod_used = mknod;
 		if (mknod != MKNOD_HOOK_NONE) {
+			mknod_hook_autoload(p, mknod, mknod_compat, use_fentry);
 			if (relo_ret(btf, &p->rodata->ret__vfs_create__,
 			    "vfs_create") == -1)
 				goto fail;
