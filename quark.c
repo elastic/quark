@@ -51,6 +51,7 @@
 #endif
 
 #include "quark.h"
+#include "file_access.h"
 
 #define AGE(_ts, _now) 		((_ts) > (_now) ? 0 : (_now) - (_ts))
 
@@ -223,6 +224,7 @@ raw_event_alloc(int type)
 	case RAW_MODULE_LOAD:	/* caller allocates */
 	case RAW_SHM:		/* caller allocates */
 	case RAW_TTY:		/* caller allocates */
+	case RAW_FILE_ACCESS:	/* caller allocates */
 		break;
 	default:
 		qwarnx("unhandled raw_type %d", raw->type);
@@ -291,6 +293,9 @@ raw_event_free(struct raw_event *raw)
 		break;
 	case RAW_TTY:
 		free(raw->tty.quark_tty);
+		break;
+	case RAW_FILE_ACCESS:
+		free(raw->file_access.quark_file_access);
 		break;
 	default:
 		qwarnx("unhandled raw_type %d", raw->type);
@@ -510,6 +515,8 @@ event_storage_clear(struct quark_queue *qq)
 	}
 	free(qq->event_storage.tty);
 	qq->event_storage.tty = NULL;
+	free(qq->event_storage.file_access);
+	qq->event_storage.file_access = NULL;
 	qq->event_storage.id_change = 0;
 }
 
@@ -2197,6 +2204,8 @@ event_type_str(u64 event)
 		return "MPROTECT";
 	case QUARK_EV_BPF:
 		return "BPF";
+	case QUARK_EV_FILE_ACCESS:
+		return "FILE_ACCESS";
 	default:
 		return "?";
 	}
@@ -2657,6 +2666,18 @@ bpf_type_str(const struct quark_bpf *bpf, char *buf, size_t len)
 	return (s);
 }
 
+static void
+file_access_flags_str(u32 open_flags, char *buf, size_t len)
+{
+	size_t	i, n;
+
+	for (i = 0, n = 0; i < nitems(file_access_flags) && n + 1 < len; i++) {
+		if (file_access_has_flag(open_flags, file_access_flags[i].flag))
+			buf[n++] = file_access_flags[i].letter;
+	}
+	buf[n] = 0;
+}
+
 #define P(...)						\
 	do {						\
 		if (fprintf(f, __VA_ARGS__) < 0)	\
@@ -2704,6 +2725,8 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 	file = qev->file;
 
 	pid = qp != NULL ? qp->pid : 0;
+	if (qp == NULL && qev->file_access != NULL)
+		pid = qev->file_access->pid;
 	events_type_str(qev->events, buf, sizeof(buf));
 	P("->%d", pid);
 	if (qev->events)
@@ -2783,6 +2806,24 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 		    file->mode, file->uid, file->gid, file->size, file->inode);
 		PF(fl, "atime=%llu mtime=%llu ctime=%llu\n",
 		    file->atime, file->mtime, file->ctime);
+	}
+
+	if (qev->events & QUARK_EV_FILE_ACCESS) {
+		const struct quark_file_access	*qfa;
+
+		fl = "FACC";
+
+		if ((qfa = qev->file_access) == NULL)
+			return (-1);
+
+		file_access_flags_str(qfa->open_flags, buf, sizeof(buf));
+		PF(fl, "access=%s open_flags=0%o\n", buf, qfa->open_flags);
+		PF(fl, "path=%s\n", qfa->path);
+		if (qfa->sym_target != NULL)
+			PF(fl, "sym_target=%s\n", qfa->sym_target);
+		PF(fl, "mode=0%o uid=%u gid=%u size=%llu inode=%llu "
+		    "fmode=0x%x\n", qfa->mode, qfa->uid, qfa->gid,
+		    qfa->size, qfa->inode, qfa->fmode);
 	}
 
 	if (qev->events & QUARK_EV_PTRACE) {
@@ -5868,6 +5909,30 @@ raw_event_file(struct quark_queue *qq, struct raw_event *raw)
 }
 
 static struct quark_event *
+raw_event_file_access(struct quark_queue *qq, struct raw_event *raw)
+{
+	struct quark_event	*qev;
+
+	if (raw->file_access.quark_file_access == NULL) {
+		qwarnx("quark_file_access is null");
+
+		return (NULL);
+	}
+
+	qev = &qq->event_storage;
+
+	qev->events = QUARK_EV_FILE_ACCESS;
+	qev->process = quark_process_lookup(qq, raw->pid);
+
+	/* Steal the file access */
+	qev->file_access = raw->file_access.quark_file_access;
+	qev->file_access->pid = raw->pid;
+	raw->file_access.quark_file_access = NULL;
+
+	return (qev);
+}
+
+static struct quark_event *
 raw_event_ptrace(struct quark_queue *qq, struct raw_event *raw)
 {
 	struct quark_event	*qev;
@@ -6046,6 +6111,9 @@ quark_queue_get_event1(struct quark_queue *qq)
 			break;
 		case RAW_TTY:
 			qev = raw_event_tty(qq, raw);
+			break;
+		case RAW_FILE_ACCESS:
+			qev = raw_event_file_access(qq, raw);
 			break;
 		default:
 			qwarnx("unhandled raw->type: %d", raw->type);

@@ -15,6 +15,11 @@ struct bpf_telemetry_retprobe;
  * owns the resource until detach. Creation first removes all consumers' probes
  * that are not in use, which reclaims those left by a consumer that exited
  * without detach.
+ * The read-only profile descriptor stays open so stats can refresh after the
+ * caller drops privileges. Writable command descriptors close after each
+ * command, so no host-wide probe-definition authority is retained. If detach
+ * cannot reopen kprobe_events, permission-denied removal is deferred to a later
+ * privileged creation's sweep. All descriptors are close-on-exec.
  * Creation returns -1 with errno set; detach preserves errno.
  */
 int bpf_telemetry_retprobe_create(struct bpf_telemetry_retprobe **,

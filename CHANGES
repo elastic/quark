@@ -267,6 +267,8 @@ Changes from 0.10 to 0.11
 
 Changes from 0.11 to 0.12
 ~~~~~~~~~~~~~~~~~~~~~~~~~
+  o quark.h now exposes QUARK_BPF_RETPROBE_MAXACTIVE, the limit of
+    4096 concurrent instances per named BPF telemetry return probe.
   o File-backed executable mprotect() transitions use the inode generation
     on ext2, ext3, ext4, XFS and tmpfs when it is nonzero. A new file that
     reuses an inode number with a different generation is reported again.
