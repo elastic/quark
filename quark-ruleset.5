@@ -505,28 +505,41 @@ container can be
 .Pp
 The field is only supported by the EBPF backend.
 .Sh BACKENDS
+When the backend rejects a rule,
+.Xr quark_queue_open 3
+fails with
+.Er ENOTSUP .
+.Pp
 The EBPF backend supports every rule.
+.Pp
 The kprobe backend does not report the cgroup of new processes, so it
 rejects
 .Cm event.scope ,
 .Cm pod.name
 and
 .Cm container.image .
-The NOVA backend rejects these three fields,
+It has no file events, so it accepts
+.Cm file.path
+and
 .Cm file.exec_change ,
-value lists with more than one value and tag blocks.
-It also evaluates the rules in the kernel, on each fork, exec and exit
-before aggregation.
+but they never match.
+.Pp
+The NOVA backend only evaluates
+.Cm process.pid ,
+.Cm process.ppid ,
+.Cm process.uid ,
+.Cm process.gid
+and
+.Cm process.exe .
+It rejects every other field, value lists with more than one value and
+tag blocks.
+It evaluates the rules in the kernel, on each fork, exec and exit before
+aggregation.
 There the first rule that matches ends the evaluation, and the event is
 dropped unless that rule is
 .Cm pass .
 There only the exec has
 .Cm process.exe .
-The kprobe backend has no file events, so it accepts
-.Cm file.path
-and
-.Cm file.exec_change ,
-but they never match.
 .Sh EXAMPLES
 Keep only container events, tag new executables outside
 .Pa /tmp

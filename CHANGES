@@ -511,3 +511,10 @@ Changes from 0.11 to 0.12
     The kprobe can still be skipped, much more rarely, while a task
     preempted on the same cpu is in a bpf(2) map call, and such an exit
     isn't counted as lost either.
+  o BREAKING: The nova backend now rejects every rule field that it
+    can't evaluate with ENOTSUP when the queue opens, and the warning
+    names the field. It only evaluates process.pid, process.ppid,
+    process.uid, process.gid and process.exe. It used to accept
+    process.sid, file.path, poison and QUARK_RF_COMM, but a rule with
+    one of them never matched there. A ruleset with one of them now
+    fails to open.

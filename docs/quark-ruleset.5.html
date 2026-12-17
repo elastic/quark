@@ -422,18 +422,25 @@ drop on any</pre>
 </section>
 <section class="Sh">
 <h1 class="Sh" id="BACKENDS"><a class="permalink" href="#BACKENDS">BACKENDS</a></h1>
-<p class="Pp">The EBPF backend supports every rule. The kprobe backend does not
-    report the cgroup of new processes, so it rejects
-    <code class="Cm">event.scope</code>, <code class="Cm">pod.name</code> and
-    <code class="Cm">container.image</code>. The NOVA backend rejects these
-    three fields, <code class="Cm">file.exec_change</code>, value lists with
-    more than one value and tag blocks. It also evaluates the rules in the
+<p class="Pp">When the backend rejects a rule,
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a> fails
+    with <code class="Er">ENOTSUP</code>.</p>
+<p class="Pp">The EBPF backend supports every rule.</p>
+<p class="Pp">The kprobe backend does not report the cgroup of new processes, so
+    it rejects <code class="Cm">event.scope</code>,
+    <code class="Cm">pod.name</code> and
+    <code class="Cm">container.image</code>. It has no file events, so it
+    accepts <code class="Cm">file.path</code> and
+    <code class="Cm">file.exec_change</code>, but they never match.</p>
+<p class="Pp">The NOVA backend only evaluates
+    <code class="Cm">process.pid</code>, <code class="Cm">process.ppid</code>,
+    <code class="Cm">process.uid</code>, <code class="Cm">process.gid</code> and
+    <code class="Cm">process.exe</code>. It rejects every other field, value
+    lists with more than one value and tag blocks. It evaluates the rules in the
     kernel, on each fork, exec and exit before aggregation. There the first rule
     that matches ends the evaluation, and the event is dropped unless that rule
     is <code class="Cm">pass</code>. There only the exec has
-    <code class="Cm">process.exe</code>. The kprobe backend has no file events,
-    so it accepts <code class="Cm">file.path</code> and
-    <code class="Cm">file.exec_change</code>, but they never match.</p>
+    <code class="Cm">process.exe</code>.</p>
 </section>
 <section class="Sh">
 <h1 class="Sh" id="EXAMPLES"><a class="permalink" href="#EXAMPLES">EXAMPLES</a></h1>

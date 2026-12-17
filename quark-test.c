@@ -7337,14 +7337,18 @@ t_backend_flags(const struct test *t, struct quark_queue_attr *unused)
 	return (0);
 }
 
-/* A failed diagnostic write must preserve the nova validation error. */
-static void
-check_nova_ruleset_errno(struct quark_queue_attr *attr)
+/*
+ * Open a nova queue with the warnings on and stderr on fd, so that the
+ * validation error goes to fd. Returns what quark_queue_open() returns, with
+ * its errno, and sets *stderr_error if a write to stderr failed.
+ */
+static int
+nova_open_stderr(struct quark_queue_attr *attr, int fd, int *stderr_error)
 {
 	struct quark_queue	 qq;
 	char			*verbose_env;
-	int			 full_fd, stderr_fd, saved_verbose;
-	int			 r, saved_errno, stderr_error;
+	int			 stderr_fd, saved_verbose;
+	int			 r, saved_errno;
 
 	verbose_env = getenv("QUARK_VERBOSE");
 	if (verbose_env != NULL) {
@@ -7358,17 +7362,14 @@ check_nova_ruleset_errno(struct quark_queue_attr *attr)
 
 	if ((stderr_fd = dup(STDERR_FILENO)) == -1)
 		err(1, "dup stderr");
-	if ((full_fd = open("/dev/full", O_WRONLY | O_CLOEXEC)) == -1)
-		err(1, "open /dev/full");
-	if (dup2(full_fd, STDERR_FILENO) == -1)
+	if (dup2(fd, STDERR_FILENO) == -1)
 		err(1, "redirect stderr");
-	close(full_fd);
 	clearerr(stderr);
 
 	errno = 0;
 	r = quark_queue_open(&qq, attr);
 	saved_errno = errno;
-	stderr_error = ferror(stderr);
+	*stderr_error = ferror(stderr);
 
 	if (dup2(stderr_fd, STDERR_FILENO) == -1)
 		err(1, "restore stderr");
@@ -7381,39 +7382,127 @@ check_nova_ruleset_errno(struct quark_queue_attr *attr)
 		free(verbose_env);
 	}
 
+	errno = saved_errno;
+
+	return (r);
+}
+
+/* A failed diagnostic write must preserve the nova validation error. */
+static void
+check_nova_ruleset_errno(struct quark_queue_attr *attr)
+{
+	int	full_fd, r, saved_errno, stderr_error;
+
+	if ((full_fd = open("/dev/full", O_WRONLY | O_CLOEXEC)) == -1)
+		err(1, "open /dev/full");
+	r = nova_open_stderr(attr, full_fd, &stderr_error);
+	saved_errno = errno;
+	close(full_fd);
+
 	assert(stderr_error);
 	assert(r == -1);
 	assert(saved_errno == ENOTSUP);
 }
 
+/* The nova validation fails with ENOTSUP and a warning that has want. */
+static void
+check_nova_ruleset_warning(struct quark_queue_attr *attr, const char *want)
+{
+	FILE	*f;
+	char	 buf[4096];
+	size_t	 n;
+	int	 r, saved_errno, stderr_error;
+
+	if ((f = tmpfile()) == NULL)
+		err(1, "tmpfile");
+	r = nova_open_stderr(attr, fileno(f), &stderr_error);
+	saved_errno = errno;
+	rewind(f);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = 0;
+	fclose(f);
+
+	assert(!stderr_error);
+	assert(r == -1);
+	assert(saved_errno == ENOTSUP);
+	if (strstr(buf, want) == NULL)
+		errx(1, "no \"%s\" in the warnings:\n%s", want, buf);
+}
+
+/*
+ * The nova backend evaluates only some fields and rejects every other field
+ * by name. Each of these cases is a single field with a single value outside
+ * of a tag block, so that the rejection of tag blocks and value lists can't
+ * hide a field that is let through.
+ */
 static int
 t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 {
 	struct quark_queue	 qq;
 	struct quark_queue_attr	 attr;
 	struct quark_ruleset	 ruleset;
+	struct quark_rule	*rule;
+	struct quark_rule_field	 rf;
 	size_t			 i;
-	char			*policies[] = {
-		"tag log {\n on any\n}\n",
-		"drop on process.pid { 1 2 }\n",
-		"drop on file.exec_change\n",
-		"drop on event.scope container\n",
-		"drop on pod.name test\n",
-		"drop on container.image test\n",
+	struct {
+		char		*rules;
+		const char	*warning;
+	} cases[] = {
+		{ "tag log {\n on any\n}\n",
+		    "tag blocks are not supported in nova backend" },
+		{ "drop on process.pid { 1 2 }\n",
+		    "value lists are not supported in nova backend" },
+		{ "drop on process.sid 1\n",
+		    "process.sid is not supported in nova backend" },
+		{ "drop on file.path /tmp/x\n",
+		    "file.path is not supported in nova backend" },
+		{ "drop on poison 1\n",
+		    "poison is not supported in nova backend" },
+		{ "drop on file.exec_change\n",
+		    "file.exec_change is not supported in nova backend" },
+		{ "drop on event.scope container\n",
+		    "event.scope is not supported in nova backend" },
+		{ "drop on pod.name test\n",
+		    "pod.name is not supported in nova backend" },
+		{ "drop on container.image test\n",
+		    "container.image is not supported in nova backend" },
+		/* After a supported field, and in a later rule */
+		{ "drop on process.pid 1 process.sid 1\n",
+		    "process.sid is not supported in nova backend" },
+		{ "drop on process.exe /bin/sh\ndrop on file.path /tmp/x\n",
+		    "file.path is not supported in nova backend" },
+		/*
+		 * The supported fields pass, the validation only stops at the
+		 * tag block after them.
+		 */
+		{ "drop on process.pid 1 process.ppid 1 process.uid 0 "
+		    "process.gid 0 process.exe /bin/*\n"
+		    "tag log {\n on any\n}\n",
+		    "tag blocks are not supported in nova backend" },
 	};
 
 	quark_queue_default_attr(&attr);
 	attr.flags = QQ_NOVA;
 	attr.ruleset = &ruleset;
-	for (i = 0; i < nitems(policies); i++) {
-		ruleset_from_string(&ruleset, policies[i]);
-		errno = 0;
-		assert(quark_queue_open(&qq, &attr) == -1);
-		assert(errno == ENOTSUP);
+	for (i = 0; i < nitems(cases); i++) {
+		ruleset_from_string(&ruleset, cases[i].rules);
+		check_nova_ruleset_warning(&attr, cases[i].warning);
 		quark_ruleset_clear(&ruleset);
 	}
 
-	ruleset_from_string(&ruleset, policies[0]);
+	/* QUARK_RF_COMM has no word in the rule language, only the API */
+	quark_ruleset_init(&ruleset);
+	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
+	assert(rule != NULL);
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_COMM;
+	strlcpy(rf.comm, "sh", sizeof(rf.comm));
+	assert(quark_rule_match_field(rule, rf) == 0);
+	check_nova_ruleset_warning(&attr,
+	    "QUARK_RF_COMM is not supported in nova backend");
+	quark_ruleset_clear(&ruleset);
+
+	ruleset_from_string(&ruleset, cases[0].rules);
 	check_nova_ruleset_errno(&attr);
 	quark_ruleset_clear(&ruleset);
 

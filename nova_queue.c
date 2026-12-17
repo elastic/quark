@@ -117,6 +117,12 @@ alloc_path(struct nova_queue *nqq, int rule_i, struct quark_rule_field *field)
 	return (0);
 }
 
+/*
+ * Accept only the fields that the BPF program evaluates. It only ever marks
+ * pid, ppid, uid, gid and exe as present in an event, see eval_init_task()
+ * and bprm_check1(), and a rule matches only when the event has every field
+ * of the rule, see eval_loop(). A rule with another field would never match.
+ */
 static int
 validate_ruleset(const struct quark_ruleset *ruleset)
 {
@@ -146,6 +152,25 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 				return (errno = ENOTSUP, -1);
 			}
 			switch (cond->values->code) {
+			case QUARK_RF_PID:		/* FALLTHROUGH */
+			case QUARK_RF_PPID:		/* FALLTHROUGH */
+			case QUARK_RF_UID:		/* FALLTHROUGH */
+			case QUARK_RF_GID:		/* FALLTHROUGH */
+			case QUARK_RF_EXE:
+				continue;
+			case QUARK_RF_SID:
+				name = "process.sid";
+				break;
+			case QUARK_RF_COMM:
+				/* No word in the rule language, only the API */
+				name = "QUARK_RF_COMM";
+				break;
+			case QUARK_RF_FILEPATH:
+				name = "file.path";
+				break;
+			case QUARK_RF_POISON:
+				name = "poison";
+				break;
 			case QUARK_RF_FILE_EXEC_CHANGE:
 				name = "file.exec_change";
 				break;
@@ -159,7 +184,9 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 				name = "container.image";
 				break;
 			default:
-				continue;
+				qwarnx("field code %llu is not supported in "
+				    "nova backend", cond->values->code);
+				return (errno = ENOTSUP, -1);
 			}
 			qwarnx("%s is not supported in nova backend", name);
 			return (errno = ENOTSUP, -1);
