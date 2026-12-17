@@ -285,7 +285,9 @@
           nor
           <a class="permalink" href="#filename_linkat"><code class="Fn" id="filename_linkat">filename_linkat</code></a>()
           to probe, as when the compiler inlined it, the queue opens without
-          link events and logs a warning.</dd>
+          link events, logs a warning and clears
+          <code class="Dv">QQ_FE_LINK</code> in
+          <var class="Fa">qq</var>-&gt;<i class="Em">file_events</i>.</dd>
     </dl>
     <p class="Pp">The classes other than <code class="Dv">QQ_FE_LINK</code>
         report operations on regular files only, a
@@ -328,7 +330,13 @@
         events lists the classes instead. Create, remove and move events are
         always collected. A class that is not selected does not load its probes,
         except <code class="Dv">QQ_FE_OPEN_WRITE</code>, which shares a probe
-        with the create events and is turned off in it.
+        with the create events and is turned off in it. Once
+        <code class="Nm">quark_queue_open</code> succeeds,
+        <var class="Fa">qq</var>-&gt;<i class="Em">file_events</i> has the
+        classes the queue collects:
+        <var class="Fa">qa</var>-&gt;<i class="Em">file_events</i> or
+        <code class="Dv">QQ_FE_DEFAULT</code>, less those the kernel can't give,
+        see <code class="Dv">QQ_FE_LINK</code>.
         <code class="Nm">quark_queue_open</code> fails with
         <code class="Er">EINVAL</code> if <i class="Em">file_events</i> has an
         unknown bit, or if it is not zero and <code class="Dv">QQ_FILE</code> or
