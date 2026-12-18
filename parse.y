@@ -631,6 +631,8 @@ repeat:
 			}
 			goto eow;
 		case EOF:
+			if (ferror(ctx->in))
+				goto eof;
 			if (escape)
 				ABORT("unterminated escape in column %lu",
 				    ctx->colno);

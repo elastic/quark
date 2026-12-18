@@ -8671,6 +8671,12 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 	char			**s;
 	char			  parser_error[1024];
 	FILE			 *in;
+	char *partial_cases[] = {
+		"pass on an",
+		"pass on pod.name \"a",
+		"pass on pod.name a\\",
+		NULL
+	};
 	char *good_cases[] = {
 		"drop on any",
 		"pass on any\n",
@@ -9004,6 +9010,26 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 	    sizeof(parser_error)) == -1);
 	assert(strstr(parser_error, "input error reading config") != NULL);
 	fclose(in);
+
+	/* Leave the writer open so the next read fails with EAGAIN mid-word. */
+	for (s = partial_cases; *s != NULL; s++) {
+		int	pfd[2];
+
+		if (pipe2(pfd, O_NONBLOCK) == -1)
+			err(1, "pipe2");
+		if (qwrite(pfd[1], *s, strlen(*s)) == -1)
+			err(1, "qwrite");
+		if ((in = fdopen(pfd[0], "r")) == NULL)
+			err(1, "fdopen");
+		parser_error[0] = 0;
+		if (quark_ruleset_parse(&ruleset, in, parser_error,
+		    sizeof(parser_error)) != -1 ||
+		    strstr(parser_error, "input error reading config") == NULL)
+			errx(1, "expected read error after %s, got %s",
+			    *s, parser_error);
+		fclose(in);
+		close(pfd[1]);
+	}
 
 	/* Common mistakes after a field get their own error message */
 	for (j = 0; error_cases[j].rules != NULL; j++) {
