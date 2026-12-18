@@ -583,3 +583,7 @@ Changes from 0.11 to 0.12
     quark_rule_field{}. The new quark_process_interactive() returns 1, 0,
     or -1 without QUARK_F_PROC, and the ECS output uses it too. go/quark
     has it in Proc.Interactive, which is false when Proc.Valid is false.
+  o BREAKING: process.operation, process.comm, process.name and
+    process.interactive are new words of the rule language, so a value
+    spelled like one of them now fails to load unless it is quoted, as
+    in "drop on pod.name "process.comm"".
