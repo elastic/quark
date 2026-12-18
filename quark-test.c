@@ -7439,10 +7439,11 @@ check_nova_ruleset_warning(struct quark_queue_attr *attr, const char *rules,
 }
 
 /*
- * The nova backend evaluates only some fields and rejects every other field
- * by name. Each rejected field has a case of its own, where it is alone in
- * the rule with a single value outside of a tag block, so that the rejection
- * of tag blocks and value lists can't hide a field that is let through.
+ * The nova backend only evaluates pass and drop rules on some fields, and the
+ * warning names what it rejects. Each rejected field has a case of its own,
+ * where it is alone in a drop rule with a single value outside of a tag
+ * block, so that the rejection of tag blocks, poison rules and value lists
+ * can't hide a field that is let through.
  */
 static int
 t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
@@ -7467,6 +7468,9 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		    "file.path is not supported in nova backend" },
 		{ "drop on poison 1\n",
 		    "poison is not supported in nova backend" },
+		/* The poison action alone, on a supported field */
+		{ "poison 1 on process.pid 1\n",
+		    "poison rules are not supported in nova backend" },
 		{ "drop on file.exec_change\n",
 		    "file.exec_change is not supported in nova backend" },
 		{ "drop on event.scope container\n",

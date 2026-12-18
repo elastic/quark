@@ -118,11 +118,14 @@ alloc_path(struct nova_queue *nqq, int rule_i, struct quark_rule_field *field)
 }
 
 /*
- * Accept only the fields that the BPF program evaluates. It only ever marks
- * pid, ppid, uid, gid and exe as present in an event, see eval_init_task(),
- * bprm_check1() and task_alloc1(), and a rule matches only when the event
- * has every field of the rule, see eval_loop(). A rule with another field
- * would never match.
+ * Accept only the rules that the BPF program evaluates. The first rule that
+ * matches ends its loop, and the event is dropped unless that rule is a pass,
+ * see eval_run() and its callers. So only pass and drop rules work there: a
+ * poison rule would drop the event and set no tag. The program only ever
+ * marks pid, ppid, uid, gid and exe as present in an event, see
+ * eval_init_task(), bprm_check1() and task_alloc1(), and a rule matches only
+ * when the event has every field of the rule, see eval_loop(). A rule with
+ * another field would never match.
  */
 static int
 validate_ruleset(const struct quark_ruleset *ruleset)
@@ -143,6 +146,12 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 		if (rule->action == QUARK_RA_TAG ||
 		    rule->action == QUARK_RA_EXCEPT) {
 			qwarnx("tag blocks are not supported in nova backend");
+			return (errno = ENOTSUP, -1);
+		}
+		/* Poison tags the process and goes on, the BPF loop can't. */
+		if (rule->action == QUARK_RA_POISON) {
+			qwarnx("poison rules are not supported "
+			    "in nova backend");
 			return (errno = ENOTSUP, -1);
 		}
 		for (j = 0; j < rule->n_conds; j++) {

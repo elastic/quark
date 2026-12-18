@@ -262,6 +262,8 @@ A queue opened with
 .Dv QQ_BYPASS
 does not evaluate the ruleset, see
 .Xr quark_queue_open 3 .
+The NOVA backend evaluates the rules in the kernel instead, see
+.Sx BACKENDS .
 .Ss Order
 The rules are evaluated from top to bottom, and a tag block where it
 stands.
@@ -282,6 +284,10 @@ It keeps the tag for its later events, and the processes that it forks
 later inherit it.
 The evaluation goes on.
 An event without a process gets no poison tag.
+The NOVA backend rejects
+.Cm poison
+rules, see
+.Sx BACKENDS .
 .It a tag block
 The block may set its tag, and the evaluation goes on with the rule after
 the block.
@@ -531,20 +537,29 @@ and
 .Cm file.exec_change ,
 but they never match.
 .Pp
-The NOVA backend only evaluates
+The NOVA backend evaluates the rules in the kernel, on each fork, exec and
+exit before aggregation.
+There the first rule that matches ends the evaluation: a
+.Cm pass
+rule passes the event on to user space, and a
+.Cm drop
+rule drops it in the kernel.
+When no rule matches, the event is passed on.
+NOVA can't set a tag and go on with the next rule, so it rejects tag
+blocks and
+.Cm poison
+rules.
+It keeps no poison tags either, so it also rejects the
+.Cm poison
+field.
+It only evaluates
 .Cm process.pid ,
 .Cm process.ppid ,
 .Cm process.uid ,
 .Cm process.gid
 and
-.Cm process.exe .
-It rejects every other field, value lists with more than one value and
-tag blocks.
-It evaluates the rules in the kernel, on each fork, exec and exit before
-aggregation.
-There the first rule that matches ends the evaluation, and the event is
-dropped unless that rule is
-.Cm pass .
+.Cm process.exe ,
+and rejects every other field and value lists with more than one value.
 There only the exec has
 .Cm process.exe .
 .Sh EXAMPLES

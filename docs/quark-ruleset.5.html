@@ -227,7 +227,9 @@ pass on any</pre>
     process can be one event, see
     <a class="Xr" href="quark.7.html">quark(7)</a>. A queue opened with
     <code class="Dv">QQ_BYPASS</code> does not evaluate the ruleset, see
-    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.</p>
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>. The
+    NOVA backend evaluates the rules in the kernel instead, see
+    <a class="Sx" href="#BACKENDS">BACKENDS</a>.</p>
 <section class="Ss">
 <h2 class="Ss" id="Order"><a class="permalink" href="#Order">Order</a></h2>
 <p class="Pp">The rules are evaluated from top to bottom, and a tag block where
@@ -243,8 +245,9 @@ pass on any</pre>
   <dd>The process of the event gets the poison tag <var class="Ar">N</var>,
       which the <code class="Cm">poison</code> field matches. It keeps the tag
       for its later events, and the processes that it forks later inherit it.
-      The evaluation goes on. An event without a process gets no poison
-    tag.</dd>
+      The evaluation goes on. An event without a process gets no poison tag. The
+      NOVA backend rejects <code class="Cm">poison</code> rules, see
+      <a class="Sx" href="#BACKENDS">BACKENDS</a>.</dd>
   <dt>a tag block</dt>
   <dd>The block may set its tag, and the evaluation goes on with the rule after
       the block.</dd>
@@ -438,14 +441,18 @@ drop on any</pre>
     <code class="Cm">container.image</code>. It has no file events, so it
     accepts <code class="Cm">file.path</code> and
     <code class="Cm">file.exec_change</code>, but they never match.</p>
-<p class="Pp">The NOVA backend only evaluates
+<p class="Pp">The NOVA backend evaluates the rules in the kernel, on each fork,
+    exec and exit before aggregation. There the first rule that matches ends the
+    evaluation: a <code class="Cm">pass</code> rule passes the event on to user
+    space, and a <code class="Cm">drop</code> rule drops it in the kernel. When
+    no rule matches, the event is passed on. NOVA can't set a tag and go on with
+    the next rule, so it rejects tag blocks and <code class="Cm">poison</code>
+    rules. It keeps no poison tags either, so it also rejects the
+    <code class="Cm">poison</code> field. It only evaluates
     <code class="Cm">process.pid</code>, <code class="Cm">process.ppid</code>,
     <code class="Cm">process.uid</code>, <code class="Cm">process.gid</code> and
-    <code class="Cm">process.exe</code>. It rejects every other field, value
-    lists with more than one value and tag blocks. It evaluates the rules in the
-    kernel, on each fork, exec and exit before aggregation. There the first rule
-    that matches ends the evaluation, and the event is dropped unless that rule
-    is <code class="Cm">pass</code>. There only the exec has
+    <code class="Cm">process.exe</code>, and rejects every other field and value
+    lists with more than one value. There only the exec has
     <code class="Cm">process.exe</code>.</p>
 </section>
 <section class="Sh">
@@ -482,7 +489,7 @@ drop on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 17, 2026</td>
+    <td class="foot-date">December 18, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
