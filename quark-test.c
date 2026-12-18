@@ -9357,6 +9357,8 @@ struct test all_tests[] = {
 	T_KPROBE(t_rule_process_events),
 	T(t_rule_process_comm),
 	T(t_rule_process_name),
+	T_EBPF(t_rule_process_name_deleted),
+	T_KPROBE(t_rule_process_name_deleted),
 	T(t_rule_process_interactive),
 	T_EBPF(t_rule_process_tty),
 	T_KPROBE(t_rule_process_tty),

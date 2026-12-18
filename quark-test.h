@@ -59,6 +59,8 @@ int t_rule_process_operation(const struct test *, struct quark_queue_attr *);
 int t_rule_process_events(const struct test *, struct quark_queue_attr *);
 int t_rule_process_comm(const struct test *, struct quark_queue_attr *);
 int t_rule_process_name(const struct test *, struct quark_queue_attr *);
+int t_rule_process_name_deleted(const struct test *,
+    struct quark_queue_attr *);
 int t_rule_process_interactive(const struct test *,
     struct quark_queue_attr *);
 int t_rule_process_tty(const struct test *, struct quark_queue_attr *);

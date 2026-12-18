@@ -3868,6 +3868,86 @@ t_rule_process_name(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
+ * A process that runs a removed file, read from /proc when the queue
+ * opens: the kernel ends its exe with " (deleted)", and process.name
+ * matches the file name without it.
+ */
+int
+t_rule_process_name_deleted(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct quark_event		 qev;
+	const struct quark_process	*qp;
+	char				 path[] = "/tmp/quark-test-gone.XXXXXX";
+	char				 link[64], target[PATH_MAX];
+	char *const			 argv[] = { "sleep", "30", NULL };
+	const char			*name;
+	void				*bin;
+	size_t				 size;
+	ssize_t				 n;
+	pid_t				 child;
+	int				 fd, i, status;
+
+	bin = load_file_path_nostat("/usr/bin/sleep", &size);
+	if (bin == NULL)
+		bin = load_file_path_nostat("/bin/sleep", &size);
+	if (bin == NULL)
+		errx(1, "can't find sleep binary");
+	if ((fd = mkstemp(path)) == -1)
+		err(1, "mkstemp");
+	if (qwrite(fd, bin, size) == -1 || fchmod(fd, 0755) == -1)
+		err(1, "copy sleep");
+	close(fd);
+	free(bin);
+	name = strrchr(path, '/') + 1;
+
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		execv(path, argv);
+		err(1, "execv");
+	}
+	/* Remove the file once the child runs it */
+	snprintf(link, sizeof(link), "/proc/%d/exe", child);
+	for (i = 0; i < 5000; i++) {
+		n = readlink(link, target, sizeof(target) - 1);
+		if (n > 0) {
+			target[n] = 0;
+			if (!strcmp(target, path))
+				break;
+		}
+		msleep(1);
+	}
+	if (i == 5000)
+		errx(1, "child didn't run %s", path);
+	if (unlink(path) == -1)
+		err(1, "unlink");
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	qp = quark_process_lookup(&qq, child);
+	if (qp == NULL || qp->exe == NULL)
+		errx(1, "no exe for pid %d", child);
+	snprintf(target, sizeof(target), "%s (deleted)", path);
+	if (strcmp(qp->exe, target))
+		errx(1, "exe is \"%s\", not \"%s\"", qp->exe, target);
+	bzero(&qev, sizeof(qev));
+	qev.process = qp;
+	expect_rule("removed", &qev, 1, "process.name %s", name);
+	expect_rule("removed", &qev, 0, "process.name \"%s (deleted)\"", name);
+	expect_rule("removed", &qev, 1, "process.exe \"%s\"", target);
+	expect_rule("removed", &qev, 0, "process.exe %s", path);
+	quark_queue_close(&qq);
+
+	if (kill(child, SIGKILL) == -1)
+		err(1, "kill");
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+
+	return (0);
+}
+
+/*
  * process.interactive matches the terminal that quark_process_interactive()
  * reads, the one of ECS process.interactive: a pseudo terminal, a virtual
  * console or a serial line. Without QUARK_F_PROC neither value matches.
