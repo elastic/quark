@@ -15,5 +15,7 @@ fi
 download quark-test .
 chmod +x quark-test
 
-sudo ./quark-test
+# The agent kernel loads the overlay module on demand, the kernel test
+# guests have no modules and skip the overlayfs tests.
+sudo env QUARK_TEST_OVERLAY_REQUIRED=1 ./quark-test
 exit $?

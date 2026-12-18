@@ -96,6 +96,12 @@ Changes to the copy do not change the source image.
 If set, failure to set up the test filesystem is an error.
 Otherwise, tests that require it print an explicit skip message.
 Set this variable for kernel runs which must exercise inode reuse.
+.It Ev QUARK_TEST_OVERLAY_REQUIRED
+If set, failure to mount the test overlayfs is an error.
+Otherwise, tests that require it print an explicit skip message.
+Set this variable on hosts that can mount overlayfs.
+The kernel test guests load no modules,
+so they can't mount it when the kernel has it as a module.
 .El
 .Sh EXIT STATUS
 .Nm
