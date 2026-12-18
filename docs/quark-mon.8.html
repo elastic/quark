@@ -102,11 +102,11 @@ The <code class="Nm">quark-mon</code> program listens to all incoming
       has the name busybox, and a script has the name of its interpreter. With
       the kprobe backend <i class="Em">process.executable</i> of an exec is the
       path given to <a class="Xr" href="https://linux.die.net/man/2/execve">execve(2)</a>, so the
-      name is sh, and the name of the script for a script. When the file of a
-      process was removed before quark read it from
-      <span class="Pa">/proc</span>, <i class="Em">process.executable</i> ends
-      in &#x201C; (deleted)&#x201D; and <i class="Em">process.name</i> leaves it
-      out. The tags of a ruleset, see <code class="Fl">-r</code>, still affect
+      name is sh, and the name of the script for a script. For a process read
+      from <span class="Pa">/proc</span> whose file was removed, or a fork of
+      one before an exec, <i class="Em">process.executable</i> can end in
+      &#x201C; (deleted)&#x201D;, but <i class="Em">process.name</i> never has
+      it. The tags of a ruleset, see <code class="Fl">-r</code>, still affect
       event delivery, and the ECS JSON omits them.</dd>
   <dt id="e"><a class="permalink" href="#e"><code class="Fl">-e</code></a></dt>
   <dd>Include

@@ -346,8 +346,8 @@ is valid.
 .Em filename
 is valid.
 For a process read from
-.Pa /proc
-it ends in
+.Pa /proc ,
+or a fork of one before an exec, it can end in
 .Dq " (deleted)"
 when the file was removed after the process started.
 ECS
@@ -356,7 +356,7 @@ and the
 .Cm process.name
 field of
 .Xr quark-ruleset 5
-leave it out.
+never have it.
 .It Dv QUARK_F_CMDLINE
 .Em cmdline
 and

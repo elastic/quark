@@ -120,9 +120,9 @@ of a process read from
 .Pa /proc ,
 see
 .Sx The existing processes ,
-ends in
+or of a fork of one before an exec, can end in
 .Dq " (deleted)" ,
-and the name leaves it out:
+and the name never has it:
 .Dq process.name sshd
 matches
 .Pa "/usr/sbin/sshd (deleted)" .

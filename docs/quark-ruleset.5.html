@@ -127,11 +127,11 @@ pass on any</pre>
       process started, as by an upgrade, <code class="Cm">process.exe</code> of
       a process read from <span class="Pa">/proc</span>, see
       <a class="Sx" href="#The_existing_processes">The existing processes</a>,
-      ends in &#x201C; (deleted)&#x201D;, and the name leaves it out:
-      &#x201C;process.name sshd&#x201D; matches <span class="Pa">/usr/sbin/sshd
-      (deleted)</span>. A file whose name really ends in &#x201C;
-      (deleted)&#x201D; loses it in the name too. A process without an
-      executable, like a kernel thread, has no name.</dd>
+      or of a fork of one before an exec, can end in &#x201C; (deleted)&#x201D;,
+      and the name never has it: &#x201C;process.name sshd&#x201D; matches
+      <span class="Pa">/usr/sbin/sshd (deleted)</span>. A file whose name really
+      ends in &#x201C; (deleted)&#x201D; loses it in the name too. A process
+      without an executable, like a kernel thread, has no name.</dd>
   <dt id="process.interactive"><a class="permalink" href="#process.interactive"><code class="Cm">process.interactive</code></a>
     <var class="Ar">true</var> | <var class="Ar">false</var></dt>
   <dd>Whether the controlling terminal of the process is a pseudo terminal, a

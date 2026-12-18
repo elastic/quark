@@ -84,14 +84,15 @@ With the kprobe backend
 of an exec is the path given to
 .Xr execve 2 ,
 so the name is sh, and the name of the script for a script.
-When the file of a process was removed before quark read it from
-.Pa /proc ,
+For a process read from
+.Pa /proc
+whose file was removed, or a fork of one before an exec,
 .Em process.executable
-ends in
-.Dq " (deleted)"
-and
+can end in
+.Dq " (deleted)" ,
+but
 .Em process.name
-leaves it out.
+never has it.
 The tags of a ruleset, see
 .Fl r ,
 still affect event delivery, and the ECS JSON omits them.

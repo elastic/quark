@@ -566,12 +566,12 @@ Changes from 0.11 to 0.12
     process.exe of an exec is the path given to execve(2), so the name
     is sh there, and the name of the script for a script. The value is
     compared with the file name only, so "process.name /bin/busybox"
-    never matches. The name leaves out the " (deleted)" that ends
-    process.exe of a process read from /proc whose file was removed, so
-    "process.name sshd" matches "/usr/sbin/sshd (deleted)". A process
-    without an executable, like a kernel thread, has no name and
-    matches no value. The ebpf and kprobe backends support it, nova
-    rejects it with ENOTSUP.
+    never matches. process.exe can end in " (deleted)" for a process
+    read from /proc whose file was removed, or a fork of one before an
+    exec, and the name never has it: "process.name sshd" matches
+    "/usr/sbin/sshd (deleted)". A process without an executable, like a
+    kernel thread, has no name and matches no value. The ebpf and kprobe
+    backends support it, nova rejects it with ENOTSUP.
   o BREAKING: ECS process.name is now the file name of the executable,
     the last component of process.executable, and no longer the task
     name, which is cut at 15 bytes: systemd-journald was
@@ -580,8 +580,9 @@ Changes from 0.11 to 0.12
     "busybox", and a script now has the name of its interpreter. With
     the kprobe backend process.executable of an exec is the path given
     to execve(2), so these keep the name of the link or of the script.
-    When process.executable ends in " (deleted)", for a process read
-    from /proc whose file was removed, process.name leaves it out.
+    process.executable can end in " (deleted)" for a process read from
+    /proc whose file was removed, or a fork of one before an exec, and
+    process.name never has it.
     A process without an executable, like a kernel thread, now has no
     process.name, where it had its task name, as in "kworker/0:1". The
     same goes for process.parent and the process leaders. The task name

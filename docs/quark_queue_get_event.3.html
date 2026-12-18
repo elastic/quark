@@ -299,13 +299,13 @@
           is valid.</dd>
       <dt id="QUARK_F_FILENAME"><a class="permalink" href="#QUARK_F_FILENAME"><code class="Dv">QUARK_F_FILENAME</code></a></dt>
       <dd><a class="permalink" href="#filename"><i class="Em" id="filename">filename</i></a>
-          is valid. For a process read from <span class="Pa">/proc</span> it
-          ends in &#x201C; (deleted)&#x201D; when the file was removed after the
-          process started. ECS
+          is valid. For a process read from <span class="Pa">/proc</span>, or a
+          fork of one before an exec, it can end in &#x201C; (deleted)&#x201D;
+          when the file was removed after the process started. ECS
           <a class="permalink" href="#process.name"><i class="Em" id="process.name">process.name</i></a>
           and the <code class="Cm">process.name</code> field of
-          <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a> leave
-          it out.</dd>
+          <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a> never
+          have it.</dd>
       <dt id="QUARK_F_CMDLINE"><a class="permalink" href="#QUARK_F_CMDLINE"><code class="Dv">QUARK_F_CMDLINE</code></a></dt>
       <dd><a class="permalink" href="#cmdline"><i class="Em" id="cmdline">cmdline</i></a>
           and
