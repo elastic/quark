@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/ptrace.h>
 #include <sys/resource.h>
 #include <sys/select.h>
 #include <sys/shm.h>
@@ -1947,6 +1948,65 @@ t_entity_id(const struct test *t, struct quark_queue_attr *qa)
 		err(1, "waitpid");
 
 	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * The executable has a literal " (deleted)" in its name. Unlinking it
+ * adds a second one to /proc/pid/exe. Only that one should be removed.
+ */
+static int
+t_proc_exe_deleted(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_process	*qp;
+	char				 path[] = "/tmp/quark-XXXXXX (deleted)";
+	char				*bin;
+	size_t				 size;
+	int				 fd, status, i;
+	pid_t				 child;
+
+	bin = load_file_path_nostat("/usr/bin/true", &size);
+	if (bin == NULL)
+		bin = load_file_path_nostat("/bin/true", &size);
+	if (bin == NULL)
+		errx(1, "can't find true binary");
+	if ((fd = mkstemps(path, strlen(" (deleted)"))) == -1)
+		err(1, "mkstemps");
+	if (fchmod(fd, 0700) == -1 || qwrite(fd, bin, size) == -1)
+		err(1, "copy true");
+	close(fd);
+	free(bin);
+
+	/* Stop at exec so both queue opens see the same running image. */
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) == -1)
+			err(1, "ptrace");
+		execl(path, "true", (char *)NULL);
+		err(1, "execl");
+	}
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	assert(WIFSTOPPED(status) && WSTOPSIG(status) == SIGTRAP);
+
+	for (i = 0; i < 2; i++) {
+		if (i == 1 && unlink(path) == -1)
+			err(1, "unlink");
+		if (quark_queue_open(&qq, qa) == -1)
+			err(1, "quark_queue_open");
+		qp = quark_process_lookup(&qq, child);
+		assert(qp != NULL && qp->exe != NULL);
+		assert(!strcmp(qp->exe, path));
+		quark_queue_close(&qq);
+	}
+	if (ptrace(PTRACE_DETACH, child, NULL, NULL) == -1)
+		err(1, "ptrace");
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
 	return (0);
 }
@@ -11591,6 +11651,8 @@ struct test all_tests[] = {
 	T_KPROBE(t_entity_id_connector_first),
 	T_EBPF(t_os_release),
 	T_KPROBE(t_os_release),
+	T_EBPF(t_proc_exe_deleted),
+	T_KPROBE(t_proc_exe_deleted),
 	T_EBPF(t_fork_exec_exit),
 	T_KPROBE(t_fork_exec_exit),
 	T_EBPF(t_fork_exec_exit_rel),

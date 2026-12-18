@@ -499,6 +499,10 @@ Changes from 0.11 to 0.12
     entity_id of the exited one, and is no longer dropped from the cache
     when that grace time ends. quark_process_lookup(3) returns the new
     process.
+  o For a process found in /proc when the queue opens, quark_process.exe
+    no longer includes the kernel's " (deleted)" suffix if the executable
+    has no links left. This also applies to process.exe rules and ECS
+    process.executable.
   o KPROBE: an exec updates proc_ppid, proc_pgid and proc_sid.
   o KPROBE with QQ_THREAD_EVENTS: a process that starts a thread no
     longer shows the executable and command line of its parent, and the
