@@ -4,6 +4,8 @@
 #ifndef QUARK_TEST_H
 #define QUARK_TEST_H
 
+#include <unistd.h>
+
 #include "compat.h"
 
 #define msleep(_x)	usleep((uint64_t)_x * 1000ULL)
