@@ -3805,18 +3805,23 @@ t_rule_process_name(const struct test *t, struct quark_queue_attr *qa)
 /*
  * A process that runs a removed file, read from /proc when the queue
  * opens: the kernel ends its exe with " (deleted)", and process.name
- * matches the file name without it.
+ * matches the file name without it. The copy keeps a second name until
+ * the queue has read it, so it still has a link, like a removed file with
+ * another hard link or one removed from a lower layer of an overlay.
  */
 int
 t_rule_process_name_deleted(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue		 qq;
 	struct quark_event		 qev;
+	struct stat			 st;
 	const struct quark_process	*qp;
-	char				 path[] = "/tmp/quark-test-gone.XXXXXX";
-	char				 link[64], target[PATH_MAX];
+	char				 dir[] = "/tmp/quark-test-gone.XXXXXX";
+	char				 path[sizeof(dir) + 5];
+	char				 keep[sizeof(dir) + 5];
+	char				 exe_link[64], target[PATH_MAX];
 	char *const			 argv[] = { "sleep", "30", NULL };
-	const char			*name;
+	const char			*name = "gone";
 	void				*bin;
 	size_t				 size;
 	ssize_t				 n;
@@ -3828,24 +3833,34 @@ t_rule_process_name_deleted(const struct test *t, struct quark_queue_attr *qa)
 		bin = load_file_path_nostat("/bin/sleep", &size);
 	if (bin == NULL)
 		errx(1, "can't find sleep binary");
-	if ((fd = mkstemp(path)) == -1)
-		err(1, "mkstemp");
-	if (qwrite(fd, bin, size) == -1 || fchmod(fd, 0755) == -1)
+	if (mkdtemp(dir) == NULL)
+		err(1, "mkdtemp");
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	snprintf(keep, sizeof(keep), "%s/keep", dir);
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0755)) == -1)
+		err(1, "open %s", path);
+	if (qwrite(fd, bin, size) == -1)
 		err(1, "copy sleep");
 	close(fd);
 	free(bin);
-	name = strrchr(path, '/') + 1;
+	if (link(path, keep) == -1)
+		err(1, "link");
 
 	if ((child = fork()) == -1)
 		err(1, "fork");
 	if (child == 0) {
+		/* Die with the test, else sleep lingers when it fails */
+		if (prctl(PR_SET_PDEATHSIG, SIGKILL) == -1)
+			_exit(1);
+		if (getppid() == 1)
+			_exit(1);
 		execv(path, argv);
 		err(1, "execv");
 	}
-	/* Remove the file once the child runs it */
-	snprintf(link, sizeof(link), "/proc/%d/exe", child);
+	/* Remove the name it runs from once the child runs it */
+	snprintf(exe_link, sizeof(exe_link), "/proc/%d/exe", child);
 	for (i = 0; i < 5000; i++) {
-		n = readlink(link, target, sizeof(target) - 1);
+		n = readlink(exe_link, target, sizeof(target) - 1);
 		if (n > 0) {
 			target[n] = 0;
 			if (!strcmp(target, path))
@@ -3853,13 +3868,25 @@ t_rule_process_name_deleted(const struct test *t, struct quark_queue_attr *qa)
 		}
 		msleep(1);
 	}
-	if (i == 5000)
+	if (i == 5000) {
+		(void)unlink(path);
+		(void)unlink(keep);
+		(void)rmdir(dir);
 		errx(1, "child didn't run %s", path);
+	}
 	if (unlink(path) == -1)
 		err(1, "unlink");
+	/* The kernel adds the suffix though the file still has a link */
+	if (stat(exe_link, &st) == -1)
+		err(1, "stat %s", exe_link);
+	if (st.st_nlink == 0)
+		errx(1, "%s has no link left", exe_link);
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
+	/* The queue has read the process, remove the last name of the copy */
+	if (unlink(keep) == -1 || rmdir(dir) == -1)
+		err(1, "remove %s", keep);
 	qp = quark_process_lookup(&qq, child);
 	if (qp == NULL || qp->exe == NULL)
 		errx(1, "no exe for pid %d", child);
