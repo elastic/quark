@@ -1543,6 +1543,17 @@ out:
  * truncate(2) by path. vfs_truncate() calls do_truncate() without a file, so
  * the do_truncate() probes can't build the path. The result is read as int:
  * 0 and -errno are in the low 32 bits on little-endian (x86_64, arm64).
+ *
+ * Known gap of the kprobe fallback: the state has one slot per thread, so a
+ * vfs_truncate() inside a truncate of the same thread loses the outer event.
+ * cachefiles does that when a network filesystem with fscache (9p, afs, cifs)
+ * shrinks a file: its setattr calls fscache_resize_cookie(), and
+ * cachefiles_shorten_object() truncates the cache file with vfs_truncate().
+ * That call overwrites the VFS_TRUNCATE state of a truncate(2), and its
+ * do_truncate() without a file deletes the TRUNCATE state of an ftruncate(2).
+ * Only the cache file is reported, fentry reports both. A depth count as for
+ * link would need a probe at the syscall exit to reset it: after a missed
+ * kretprobe it would stay up and lose every later truncate(2) of the thread.
  */
 SEC("kprobe/vfs_truncate")
 int BPF_KPROBE(kprobe__vfs_truncate)
