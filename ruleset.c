@@ -30,6 +30,13 @@ static const struct rule_field_word operation_words[] = {
 	{ NULL,		0 }
 };
 
+/* The values of process.interactive, see quark_process_interactive() */
+static const struct rule_field_word interactive_words[] = {
+	{ "true",	1 },
+	{ "false",	0 },
+	{ NULL,		0 }
+};
+
 /*
  * The fields of a rule, one entry per QUARK_RF_* code. The parser, the
  * checks of a value and the checks of the backends at queue open read the
@@ -82,6 +89,8 @@ const struct rule_field_def rule_field_defs[] = {
 	    RFF_KPROBE | RFF_COMM, NULL },
 	{ QUARK_RF_PROCESS_NAME,	"process.name",		RFK_WILD,
 	    RFF_KPROBE, NULL },
+	{ QUARK_RF_PROCESS_INTERACTIVE,	"process.interactive",	RFK_WORD,
+	    RFF_KPROBE, interactive_words },
 	{ 0 }
 };
 
@@ -319,6 +328,9 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		if (qp != NULL && (name = process_name(qp)) != NULL)
 			return (path_match(field, name));
 		break;
+	case QUARK_RF_PROCESS_INTERACTIVE:
+		/* -1 without QUARK_F_PROC matches neither value */
+		return (quark_process_interactive(qp) == (int)field->id);
 	case QUARK_RF_FILEPATH:
 		if (qev->file != NULL)
 			return (path_match(field, qev->file->path));

@@ -111,6 +111,21 @@ from the path given to
 as for
 .Cm process.exe .
 A process without an executable, like a kernel thread, has no name.
+.It Cm process.interactive Ar true | false
+Whether the controlling terminal of the process is a pseudo terminal, a
+virtual console or a serial line, as in ECS
+.Em process.interactive ,
+see
+.Fn quark_process_interactive
+in
+.Xr quark_queue_get_event 3 .
+A process without a terminal is
+.Cm false ,
+as in
+.Dq drop on process.interactive false .
+Without the process data,
+.Dv QUARK_F_PROC ,
+neither value matches.
 .It Cm file.path Ar path
 The path of the file of a file event.
 .It Cm file.exec_change

@@ -34,7 +34,7 @@ struct quark_wild {
  * QUARK_RF_CONTAINER_IMAGE, where one * is a wildcard; text for
  * QUARK_RF_POD_NAMESPACE, which matches the whole text, * included.
  * QUARK_RF_PROCESS_OPERATION takes one of QUARK_EV_FORK, QUARK_EV_EXEC
- * and QUARK_EV_EXIT in id.
+ * and QUARK_EV_EXIT in id, QUARK_RF_PROCESS_INTERACTIVE 1 or 0.
  */
 struct quark_rule_field {
 	u64		 code;

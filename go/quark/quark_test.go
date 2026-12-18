@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 )
@@ -451,6 +452,99 @@ func TestQuark(t *testing.T) {
 		_, ok = queue.GroupLookup(4294967290)
 		require.False(t, ok)
 	})
+
+	t.Run("RuleInteractive", func(t *testing.T) {
+		// A shell in the session of a pseudo terminal and one in a
+		// session without a terminal each run true in a child of
+		// their own. The tags say which value of process.interactive
+		// matched, they must agree with Proc.Interactive.
+		attr := DefaultQueueAttr()
+		attr.HoldTime = 25
+		attr.RuleText = "tag alert {\n" +
+			"\ton process.interactive true\n" +
+			"}\n" +
+			"tag log {\n" +
+			"\ton process.interactive false\n" +
+			"}\n"
+
+		queue, err := OpenQueue(attr)
+		require.NoError(t, err)
+
+		defer queue.Close()
+
+		ptmx, pts := openPty(t)
+		defer ptmx.Close()
+		defer pts.Close()
+
+		withTty := exec.Command("/bin/sh", "-c", "/bin/true; exit 0")
+		withTty.Stdin = pts
+		withTty.SysProcAttr = &syscall.SysProcAttr{
+			Setsid:  true,
+			Setctty: true,
+			Ctty:    0,
+		}
+		require.NoError(t, withTty.Run())
+		noTty := exec.Command("/bin/sh", "-c", "/bin/true; exit 0")
+		noTty.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		require.NoError(t, noTty.Run())
+
+		qevs, err := drainFor(queue, 200*time.Millisecond)
+		require.NoError(t, err)
+
+		var ttyExit, ttyChild, noTtyChild bool
+		for _, qev := range qevs {
+			proc := qev.Process.Proc
+			switch {
+			case !proc.Valid:
+				// No process data, neither value matches
+				require.Empty(t, qev.Tags)
+			case proc.Interactive:
+				require.Equal(t, []string{"alert"}, qev.Tags)
+			default:
+				require.Equal(t, []string{"log"}, qev.Tags)
+			}
+			if !proc.Valid {
+				continue
+			}
+			if qev.Process.Pid == uint32(withTty.Process.Pid) &&
+				qev.Events&QUARK_EV_EXIT != 0 {
+				require.True(t, proc.Interactive)
+				ttyExit = true
+			}
+			if proc.Ppid == uint32(withTty.Process.Pid) {
+				require.True(t, proc.Interactive)
+				ttyChild = true
+			}
+			if proc.Ppid == uint32(noTty.Process.Pid) {
+				require.False(t, proc.Interactive)
+				noTtyChild = true
+			}
+		}
+		require.True(t, ttyExit)
+		require.True(t, ttyChild)
+		require.True(t, noTtyChild)
+	})
+}
+
+// openPty opens a new pseudo terminal, returns its master and its slave.
+func openPty(t *testing.T) (*os.File, *os.File) {
+	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	require.NoError(t, err)
+
+	var unlock int32
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(),
+		syscall.TIOCSPTLCK, uintptr(unsafe.Pointer(&unlock)))
+	require.Zero(t, errno)
+	var n uint32
+	_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(),
+		syscall.TIOCGPTN, uintptr(unsafe.Pointer(&n)))
+	require.Zero(t, errno)
+
+	pts, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n),
+		os.O_RDWR|syscall.O_NOCTTY, 0)
+	require.NoError(t, err)
+
+	return ptmx, pts
 }
 
 // TestRuleText tests ruleset parsing, which happens before any
@@ -490,6 +584,19 @@ func TestRuleText(t *testing.T) {
 	require.Equal(t, 3, int(ruleset.n_rules))
 	freeRuleset(ruleset)
 
+	// The process fields take a word, a wildcard or a list
+	ruleset, err = rulesetFromText(
+		"pass on process.operation { fork exec } " +
+			"process.name busybox\n" +
+			"tag log {\n" +
+			"\texcept on process.comm kworker/*\n" +
+			"\ton process.interactive true\n" +
+			"}\n" +
+			"drop on process.interactive false\n")
+	require.NoError(t, err)
+	require.Equal(t, 4, int(ruleset.n_rules))
+	freeRuleset(ruleset)
+
 	attr := DefaultQueueAttr()
 	attr.RuleText = "this is not a valid rule"
 	_, err = OpenQueue(attr)
@@ -502,6 +609,11 @@ func TestRuleText(t *testing.T) {
 	attr.RuleText = "tag child {\n\ton any\n}\n"
 	_, err = OpenQueue(attr)
 	require.ErrorContains(t, err, "only log and alert are supported")
+
+	attr.RuleText = "drop on process.comm 1234567890123456\n"
+	_, err = OpenQueue(attr)
+	require.ErrorContains(t, err, "bad process comm: 1234567890123456: "+
+		"a task name has at most 15 bytes")
 }
 
 // relationsFromC leaves the relations unset when it has no process.

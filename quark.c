@@ -3034,6 +3034,25 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 #undef PF
 #undef P
 
+/*
+ * 1 if the controlling terminal of the process is a pseudo terminal, major
+ * 136 to 143, or a virtual console, major 4 minor 0 to 63, or a serial
+ * line, major 4 minor 64 to 255. 0 if not or without a terminal, -1 without
+ * QUARK_F_PROC. ECS process.interactive and the rule field use it.
+ */
+int
+quark_process_interactive(const struct quark_process *qp)
+{
+	if (qp == NULL || !(qp->flags & QUARK_F_PROC))
+		return (-1);
+	if (qp->proc_tty_major >= 136 && qp->proc_tty_major <= 143)
+		return (1);
+	if (qp->proc_tty_major == 4 && qp->proc_tty_minor <= 255)
+		return (1);
+
+	return (0);
+}
+
 /* User facing version of process_cache_lookup() */
 const struct quark_process *
 quark_process_lookup(struct quark_queue *qq, int pid)

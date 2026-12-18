@@ -311,6 +311,23 @@ Two processes that get the same
 within one clock tick get the same id.
 If the boot id can't be read a warning is printed, the id is then only unique
 within one host and boot.
+.Pp
+.Fn quark_process_interactive "qp"
+returns 1 if the controlling terminal of
+.Fa qp ,
+in
+.Em proc_tty_major
+and
+.Em proc_tty_minor ,
+is a pseudo terminal, major 136 to 143, or a virtual console or serial
+line, major 4 and minor 0 to 255, the ECS
+.Em process.interactive .
+It returns 0 for another terminal or none, and \-1 if
+.Fa qp
+is
+.Dv NULL
+or has no
+.Dv QUARK_F_PROC .
 .It Dv QUARK_F_EXIT
 .Em exit_code
 and

@@ -42,6 +42,7 @@
 #define QUARK_RF_PROCESS_OPERATION (1ULL << 14)
 #define QUARK_RF_PROCESS_COMM (1ULL << 15)
 #define QUARK_RF_PROCESS_NAME (1ULL << 16)
+#define QUARK_RF_PROCESS_INTERACTIVE (1ULL << 17)
 
 /*
  * event.scope, every event has exactly one of the valid values.

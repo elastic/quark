@@ -124,6 +124,17 @@ pass on any</pre>
       <a class="Xr" href="https://linux.die.net/man/2/execve">execve(2)</a>, as for
       <code class="Cm">process.exe</code>. A process without an executable, like
       a kernel thread, has no name.</dd>
+  <dt id="process.interactive"><a class="permalink" href="#process.interactive"><code class="Cm">process.interactive</code></a>
+    <var class="Ar">true</var> | <var class="Ar">false</var></dt>
+  <dd>Whether the controlling terminal of the process is a pseudo terminal, a
+      virtual console or a serial line, as in ECS
+      <i class="Em">process.interactive</i>, see
+      <a class="permalink" href="#quark_process_interactive"><code class="Fn" id="quark_process_interactive">quark_process_interactive</code></a>()
+      in
+      <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>.
+      A process without a terminal is <code class="Cm">false</code>, as in
+      &#x201C;drop on process.interactive false&#x201D;. Without the process
+      data, <code class="Dv">QUARK_F_PROC</code>, neither value matches.</dd>
   <dt id="file.path"><a class="permalink" href="#file.path"><code class="Cm">file.path</code></a>
     <var class="Ar">path</var></dt>
   <dd>The path of the file of a file event.</dd>

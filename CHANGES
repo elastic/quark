@@ -567,3 +567,13 @@ Changes from 0.11 to 0.12
     had its task name, as in "kworker/0:1". The same goes for
     process.parent and the process leaders. The task name is no longer
     in the ECS output, quark_process.comm still has it.
+  o The rule DSL learned the process.interactive field, true or false,
+    as in "drop on process.interactive false". A process is interactive
+    when its controlling terminal is a pseudo terminal, a virtual
+    console or a serial line, as for ECS process.interactive. Without
+    QUARK_F_PROC neither value matches. The ebpf and kprobe backends
+    support it, nova rejects it with ENOTSUP. It takes the bit
+    QUARK_RF_PROCESS_INTERACTIVE, and 1 or 0 in the id member of
+    quark_rule_field{}. The new quark_process_interactive() returns 1, 0,
+    or -1 without QUARK_F_PROC, and the ECS output uses it too. go/quark
+    has it in Proc.Interactive, which is false when Proc.Valid is false.

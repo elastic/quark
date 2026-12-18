@@ -2,6 +2,7 @@
 /* Copyright (c) 2025-2026 Elastic NV */
 
 /* The tests of the rule engine, all_tests[] of quark-test.c runs them */
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -19,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -202,6 +204,8 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		    "process.comm is not supported in nova backend" },
 		{ "drop on process.name sh\n",
 		    "process.name is not supported in nova backend" },
+		{ "drop on process.interactive true\n",
+		    "process.interactive is not supported in nova backend" },
 		/* After a supported field, and in a later rule */
 		{ "drop on process.pid 1 process.sid 1\n",
 		    "process.sid is not supported in nova backend" },
@@ -272,6 +276,13 @@ static const struct rule_field_word want_operation_words[] = {
 	{ NULL,		0 }
 };
 
+/* The words of process.interactive, as want_fields[] expects them */
+static const struct rule_field_word want_interactive_words[] = {
+	{ "true",	1 },
+	{ "false",	0 },
+	{ NULL,		0 }
+};
+
 /*
  * The fields that the tests expect, written out apart from rule_field_defs[]
  * on purpose: a wrong entry then fails t_rule_fields() instead of taking the
@@ -313,6 +324,8 @@ static const struct rule_field_def want_fields[] = {
 	    RFF_KPROBE | RFF_COMM, NULL },
 	{ QUARK_RF_PROCESS_NAME,	"process.name",		RFK_WILD,
 	    RFF_KPROBE, NULL },
+	{ QUARK_RF_PROCESS_INTERACTIVE,	"process.interactive",	RFK_WORD,
+	    RFF_KPROBE, want_interactive_words },
 	{ 0 }
 };
 
@@ -1314,6 +1327,11 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on process.name /bin/busybox\n",
 		"tag log {\n\texcept on process.name sshd\n"
 		    "\ton process.name { sh bash } process.comm sh\n}\n",
+		/* process.interactive takes true or false */
+		"drop on process.interactive false\n",
+		"pass on process.interactive { true false }\n",
+		"tag alert {\n\texcept on process.interactive false\n"
+		    "\ton process.uid 0 process.interactive true\n}\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1404,6 +1422,10 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on process.comm a**\n",
 		"drop on process.name\n",
 		"drop on process.name a*b*\n",
+		"drop on process.interactive\n",
+		"drop on process.interactive yes\n",
+		"drop on process.interactive 1\n",
+		"drop on process.interactive TRUE\n",
 		NULL
 	};
 	struct {
@@ -1582,6 +1604,12 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "drop on process.name any\n",
 		    "any matches every event only after on, use * to match "
 		    "every value, or quote it at line 1" },
+		{ "drop on process.interactive\n",
+		    "missing value at line 1 column 28" },
+		{ "drop on process.interactive 1\n",
+		    "bad process interactive: 1 at line 1 column 30" },
+		{ "drop on process.interactive { true yes }\n",
+		    "bad process interactive: yes at line 1 column" },
 		{ NULL, NULL }
 	};
 	/* v: plain value, f: field name, a: any */
@@ -1611,6 +1639,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "process.operation", 'f' },
 		{ "process.comm", 'f' },
 		{ "process.name", 'f' },
+		{ "process.interactive", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -3789,6 +3818,194 @@ t_rule_process_name(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
 	assert(qev.tags == 0);
 	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
+/*
+ * process.interactive matches the terminal that quark_process_interactive()
+ * reads, the one of ECS process.interactive: a pseudo terminal, a virtual
+ * console or a serial line. Without QUARK_F_PROC neither value matches.
+ */
+int
+t_rule_process_interactive(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_event	 qev;
+	struct quark_process	 qp;
+	struct quark_ruleset	 ruleset;
+	char			 what[64];
+	size_t			 i;
+	const struct {
+		u32	major;
+		u32	minor;
+		int	want;
+	} cases[] = {
+		{ 136,	0,	1 },	/* /dev/pts/0 */
+		{ 136,	255,	1 },
+		{ 139,	7,	1 },
+		{ 143,	1048575, 1 },
+		{ 4,	0,	1 },	/* /dev/tty0 */
+		{ 4,	63,	1 },	/* /dev/tty63 */
+		{ 4,	64,	1 },	/* /dev/ttyS0 */
+		{ 4,	255,	1 },	/* /dev/ttyS191 */
+		{ 4,	256,	0 },
+		{ 135,	0,	0 },
+		{ 144,	0,	0 },
+		{ 5,	0,	0 },	/* /dev/tty */
+		{ 5,	1,	0 },	/* /dev/console */
+		{ 3,	0,	0 },
+		{ 0,	0,	0 },	/* no terminal */
+	};
+
+	bzero(&qev, sizeof(qev));
+	bzero(&qp, sizeof(qp));
+	qp.pid = 1;
+	qev.process = &qp;
+	qev.events = QUARK_EV_EXEC;
+
+	for (i = 0; i < nitems(cases); i++) {
+		qp.flags = QUARK_F_PROC;
+		qp.proc_tty_major = cases[i].major;
+		qp.proc_tty_minor = cases[i].minor;
+		snprintf(what, sizeof(what), "tty %u:%u", cases[i].major,
+		    cases[i].minor);
+		if (quark_process_interactive(&qp) != cases[i].want)
+			errx(1, "%s: interactive %d", what,
+			    quark_process_interactive(&qp));
+		expect_rule(what, &qev, cases[i].want,
+		    "process.interactive true");
+		expect_rule(what, &qev, !cases[i].want,
+		    "process.interactive false");
+		expect_rule(what, &qev, 1,
+		    "process.interactive { true false }");
+		/* No process data, no terminal to tell */
+		qp.flags = 0;
+		assert(quark_process_interactive(&qp) == -1);
+		expect_rule(what, &qev, 0, "process.interactive true");
+		expect_rule(what, &qev, 0, "process.interactive false");
+		expect_rule(what, &qev, 0,
+		    "process.interactive { true false }");
+	}
+	assert(quark_process_interactive(NULL) == -1);
+	qev.process = NULL;
+	expect_rule("no process", &qev, 0,
+	    "process.interactive { true false }");
+	qev.process = &qp;
+
+	/* An except line, which a process without data does not match */
+	ruleset_from_string(&ruleset,
+	    "tag alert {\n"
+	    "\texcept on process.interactive false\n"
+	    "\ton process.pid 1\n"
+	    "}\n");
+	qp.flags = QUARK_F_PROC;
+	qp.proc_tty_major = 136;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	assert(qev.tags == QUARK_TAG_ALERT);
+	qp.proc_tty_major = 0;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	assert(qev.tags == 0);
+	qp.flags = 0;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	assert(qev.tags == QUARK_TAG_ALERT);
+	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
+/*
+ * Fork a session leader, with a pseudo terminal as its controlling terminal
+ * if tty is set, that runs true in a child of its own. Wait for both and
+ * return the pid of that child, which has the terminal from its fork on.
+ */
+static pid_t
+fork_session_nop(int tty)
+{
+	pid_t	child, grandchild;
+	int	pfd[2], status, master, slave;
+
+	if (pipe(pfd) == -1)
+		err(1, "pipe");
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		close(pfd[0]);
+		if (setsid() == -1)
+			err(1, "setsid");
+		if (tty) {
+			if ((master = posix_openpt(O_RDWR | O_NOCTTY)) == -1)
+				err(1, "posix_openpt");
+			if (grantpt(master) == -1 || unlockpt(master) == -1)
+				err(1, "grantpt");
+			slave = open(ptsname(master), O_RDWR | O_NOCTTY);
+			if (slave == -1)
+				err(1, "open pts");
+			if (ioctl(slave, TIOCSCTTY, 0) == -1)
+				err(1, "TIOCSCTTY");
+		}
+		grandchild = fork_exec_nop();
+		if (write(pfd[1], &grandchild, sizeof(grandchild)) !=
+		    sizeof(grandchild))
+			err(1, "write");
+		_exit(0);
+	}
+	close(pfd[1]);
+	if (read(pfd[0], &grandchild, sizeof(grandchild)) !=
+	    sizeof(grandchild))
+		errx(1, "no pid from the session leader");
+	close(pfd[0]);
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "session leader didn't exit cleanly");
+
+	return (grandchild);
+}
+
+/*
+ * process.interactive on the events of a process forked after the queue
+ * opened, in the session of a pseudo terminal or of none: each of its
+ * events, one with the default aggregation, a fork, an exec and an exit
+ * with QQ_MIN_AGG, has the terminal that it got at its fork.
+ */
+int
+t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	const struct quark_process	*qp;
+	char				 what[64];
+	pid_t				 child;
+	int				 agg, tty;
+
+	for (agg = 0; agg < 2; agg++) {
+		if (agg)
+			qa->flags |= QQ_MIN_AGG;
+		if (quark_queue_open(&qq, qa) != 0)
+			err(1, "quark_queue_open");
+		for (tty = 0; tty < 2; tty++) {
+			child = fork_session_nop(tty);
+			do {
+				qev = drain_for_pid(&qq, child);
+				qp = qev->process;
+				snprintf(what, sizeof(what), "%s tty %u:%u",
+				    tty ? "pty" : "no tty",
+				    qp->proc_tty_major, qp->proc_tty_minor);
+				if (quark_process_interactive(qp) != tty)
+					errx(1, "%s, events 0x%llx: "
+					    "interactive %d", what,
+					    qev->events,
+					    quark_process_interactive(qp));
+				expect_rule(what, qev, tty,
+				    "process.interactive true");
+				expect_rule(what, qev, !tty,
+				    "process.interactive false");
+			} while (!(qev->events & QUARK_EV_EXIT));
+			if (!agg && !(qev->events & QUARK_EV_FORK))
+				errx(1, "%s: events 0x%llx", what, qev->events);
+		}
+		quark_queue_close(&qq);
+	}
 
 	return (0);
 }

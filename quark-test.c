@@ -7757,6 +7757,66 @@ t_ecs_process_name(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * process.interactive is the value of quark_process_interactive(), and is
+ * left out without QUARK_F_PROC
+ */
+static int
+t_ecs_process_interactive(const struct test *t, struct quark_queue_attr *qa)
+{
+	const struct {
+		u32	major;
+		u32	minor;
+		int	want;	/* -1 for no QUARK_F_PROC and no key */
+	} cases[] = {
+		{ 136,	3,	1 },
+		{ 143,	0,	1 },
+		{ 4,	255,	1 },
+		{ 4,	256,	0 },
+		{ 144,	0,	0 },
+		{ 0,	0,	0 },
+		{ 136,	3,	-1 },
+	};
+	struct quark_queue	 qq;
+	struct quark_process	*qp;
+	struct quark_event	 event;
+	cJSON			*json, *interactive;
+	char			*ecs;
+	size_t			 ecs_len, i;
+
+	for (i = 0; i < nitems(cases); i++) {
+		quark_queue_init_bare(&qq);
+		qp = test_process_event(&qq, 100, "/");
+		if (cases[i].want == -1)
+			qp->flags &= ~QUARK_F_PROC;
+		else
+			qp->flags |= QUARK_F_PROC;
+		qp->proc_tty_major = cases[i].major;
+		qp->proc_tty_minor = cases[i].minor;
+		assert(quark_process_interactive(qp) == cases[i].want);
+		bzero(&event, sizeof(event));
+		event.process = qp;
+		ecs = NULL;
+		ecs_len = 0;
+		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+		json = cJSON_Parse(ecs);
+		assert(json != NULL);
+		interactive = cJSON_GetObjectItemCaseSensitive(
+		    cJSON_GetObjectItemCaseSensitive(json, "process"),
+		    "interactive");
+		if (cases[i].want == -1 ? interactive != NULL :
+		    !cJSON_IsBool(interactive) ||
+		    cJSON_IsTrue(interactive) != cases[i].want)
+			errx(1, "case %zu: bad process.interactive in:\n%s",
+			    i, ecs);
+		cJSON_Delete(json);
+		free(ecs);
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
 static int
 t_trusted_pid(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -9254,6 +9314,7 @@ struct test all_tests[] = {
 	T(t_ecs_file_ids),
 	T(t_ecs_action),
 	T(t_ecs_process_name),
+	T(t_ecs_process_interactive),
 	T_EBPF(t_rule_path),
 	T_EBPF(t_rule_exec_change),
 	T_EBPF(t_rule_path2),
@@ -9278,6 +9339,9 @@ struct test all_tests[] = {
 	T_KPROBE(t_rule_process_events),
 	T(t_rule_process_comm),
 	T(t_rule_process_name),
+	T(t_rule_process_interactive),
+	T_EBPF(t_rule_process_tty),
+	T_KPROBE(t_rule_process_tty),
 	T_EBPF(t_trusted_pid),
 	T_EBPF(t_trusted_map_rdonly),
 	T_EBPF(t_map_freeze),

@@ -72,6 +72,8 @@ void			 quark_process_iter_init(struct quark_process_iter *,
 			     struct quark_queue *);
 const struct quark_process *quark_process_iter_next(struct quark_process_iter *);
 const struct quark_process *quark_process_lookup(struct quark_queue *, int);
+int			 quark_process_interactive(
+			     const struct quark_process *);
 void			 quark_cmdline_iter_init(struct quark_cmdline_iter *,
 			     const char *, size_t);
 const char		*quark_cmdline_iter_next(struct quark_cmdline_iter *);
