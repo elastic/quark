@@ -504,19 +504,6 @@ ecs_process_tty(struct hanson *h, const struct quark_process *qp, int *first)
 	return (0);
 }
 
-static const char *
-container_runtime(struct quark_container *container)
-{
-	if (!strncmp(container->container_id, "docker://", 9))
-		return "docker";
-	else if (!strncmp(container->container_id, "cri-o://", 8))
-		return "cri-o";
-	else if (!strncmp(container->container_id, "containerd://", 13))
-		return "containerd";
-
-	return "unknown";
-}
-
 static int
 ecs_container(struct hanson *h, struct quark_container *container, int *first)
 {
@@ -528,7 +515,7 @@ ecs_container(struct hanson *h, struct quark_container *container, int *first)
 	hanson_add_key_value(h, "id", container->container_id, first);
 	if (container->name != NULL)
 		hanson_add_key_value(h, "name", container->name, first);
-	hanson_add_key_value(h, "runtime", container_runtime(container), first);
+	hanson_add_key_value(h, "runtime", container->runtime, first);
 
 	/* container.label.* */
 	if (pod != NULL) {

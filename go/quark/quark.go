@@ -127,6 +127,7 @@ type PodInfo struct {
 // It remains valid after collection or queue close.
 type ContainerInfo struct {
 	ContainerID string
+	Runtime     string // "docker", "cri-o", "containerd" or "unknown"
 	Name        string
 	Image       string
 	ImageID     string
@@ -870,6 +871,7 @@ func podInfoFromC(cp *C.struct_quark_pod) PodInfo {
 func containerInfoFromC(cc *C.struct_quark_container) ContainerInfo {
 	ci := ContainerInfo{
 		ContainerID: C.GoString(cc.container_id),
+		Runtime:     C.GoString(cc.runtime),
 		Name:        C.GoString(cc.name),
 		Image:       C.GoString(cc.image),
 		ImageID:     C.GoString(cc.image_id),
@@ -1208,10 +1210,10 @@ func (queue *Queue) LookupPod(uid string) (PodInfo, bool) {
 }
 
 // CreateContainer inserts a new container into the queue's container tree.
-// The containerID must be in the form the cgroup parser produces,
-// "<runtime>://<id>" as in "containerd://<id>" or "docker://<id>", otherwise
-// processes never link to it and lookups and removals by the bare id miss. If
-// podUID is non-empty the container is linked to that pod, which must already
+// The containerID is the bare hex id. A "<runtime>://" prefix as in
+// "containerd://<id>" is accepted and stripped, ContainerInfo.ContainerID is
+// always the bare id, as are the arguments to LookupContainer and
+// RemoveContainer. If podUID is non-empty the container is linked to that pod, which must already
 // exist. Returns syscall.EEXIST if a container with the same containerID is
 // already present. A container passed to RemoveContainer, or whose pod was
 // passed to RemovePod, stays present until the cache grace time ends, so

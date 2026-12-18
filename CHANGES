@@ -529,3 +529,9 @@ Changes from 0.11 to 0.12
     The kprobe can still be skipped, much more rarely, while a task
     preempted on the same cpu is in a bpf(2) map call, and such an exit
     isn't counted as lost either.
+  o BREAKING: Container ids are now the bare hex id, the "<runtime>://"
+    prefix (as in "containerd://<id>") from kubernetes is stripped.
+    quark_container{} got a runtime member ("docker", "cri-o",
+    "containerd" or "unknown") and ContainerInfo in Go got Runtime. The
+    ids in events, lookups and ECS container.id lose the prefix, so
+    stored ids and joins on them need updating.

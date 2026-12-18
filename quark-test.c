@@ -4102,7 +4102,7 @@ container_mntns(const struct test *t, struct quark_queue_attr *qa)
 	    "/sys/fs/cgroup%s/cgroup.subtree_control", slice);
 	snprintf(procs_path, sizeof(procs_path),
 	    "/sys/fs/cgroup%s/cgroup.procs", cgroup);
-	snprintf(cid, sizeof(cid), "docker://%s", id);
+	snprintf(cid, sizeof(cid), "%s", id);
 
 	qa->flags |= QQ_FILE;
 	if (quark_queue_open(&qq, qa) != 0)
@@ -6343,14 +6343,14 @@ t_cgroup_parse(const struct test *t, struct quark_queue_attr *qa)
 		int		 expected_ret;	/* -1 fail, 0 found, any other fail */
 	} cases[] = {
 		{ "foo/docker-f6aa2e3fa923d32f4d7905727cf1011148e4da0fd101492e98a27e8c55c5c829.scope",
-		  "docker://f6aa2e3fa923d32f4d7905727cf1011148e4da0fd101492e98a27e8c55c5c829",
+		  "f6aa2e3fa923d32f4d7905727cf1011148e4da0fd101492e98a27e8c55c5c829",
 		  0 },
-		{ "foo/cri-containerd-abc123def456.scope", "containerd://abc123def456", 0 },
-		{ "foo/containerd-abc123def456.scope", "containerd://abc123def456", 0 },
-		{ "foo/crio-0123456789abcdef.scope", "cri-o://0123456789abcdef", 0 },
-		{ "foo/libpod-0123456789abcdef.scope", "cri-o://0123456789abcdef", 0 },
+		{ "foo/cri-containerd-abc123def456.scope", "abc123def456", 0 },
+		{ "foo/containerd-abc123def456.scope", "abc123def456", 0 },
+		{ "foo/crio-0123456789abcdef.scope", "0123456789abcdef", 0 },
+		{ "foo/libpod-0123456789abcdef.scope", "0123456789abcdef", 0 },
 		/* negative cases */
-		{ "crio-0123456789abcdef.scope", "cri-o://0123456789abcdef", -1 },
+		{ "crio-0123456789abcdef.scope", "0123456789abcdef", -1 },
 		{ "docker-.scope", NULL, -1 },
 		{ "containerd-.scope", NULL, -1 },
 		{ "crio-.scope", NULL, -1 },
@@ -7243,7 +7243,7 @@ t_process_container_cache(const struct test *t, struct quark_queue_attr *qa)
 	process_set_cgroup(&qp, &cgroup);
 	assert(cgroup == NULL);
 	assert(process_container_id(&qp) != NULL);
-	assert(!strcmp(qp.container_id, "docker://0a1d"));
+	assert(!strcmp(qp.container_id, "0a1d"));
 	assert(qp.container_id_parsed);
 	assert(qp.container_id != NULL);
 	cached = qp.container_id;
@@ -7286,7 +7286,7 @@ t_process_container_cache(const struct test *t, struct quark_queue_attr *qa)
 	assert(cgroup != NULL);
 	process_set_cgroup(&qp, &cgroup);
 	assert(cgroup == NULL);
-	assert(!strcmp(process_container_id(&qp), "docker://0a1d"));
+	assert(!strcmp(process_container_id(&qp), "0a1d"));
 	TAILQ_INSERT_TAIL(&container.processes, &qp, entry_container);
 	qp.container = &container;
 
@@ -7299,7 +7299,7 @@ t_process_container_cache(const struct test *t, struct quark_queue_attr *qa)
 	assert(qp.container_id == NULL);
 	assert(!qp.container_id_parsed);
 
-	assert(!strcmp(process_container_id(&qp), "containerd://0e3"));
+	assert(!strcmp(process_container_id(&qp), "0e3"));
 	assert(qp.container_id_parsed);
 
 	/*
@@ -7341,7 +7341,7 @@ t_process_container_cache(const struct test *t, struct quark_queue_attr *qa)
 	process_set_cgroup(&qp, &cgroup);
 	assert(cgroup == NULL);
 	assert(!qp.container_id_parsed);
-	assert(!strcmp(process_container_id(&qp), "docker://1a7e"));
+	assert(!strcmp(process_container_id(&qp), "1a7e"));
 	assert(qp.container_id_parsed);
 
 	free(qp.cgroup);
@@ -7386,7 +7386,7 @@ t_link_container_data(const struct test *t, struct quark_queue_attr *qa)
 	link_container_data(&qq, &qp);
 	assert(qp.container == NULL);
 	assert(qp.container_id_parsed);
-	assert(!strcmp(qp.container_id, "docker://7a6e7"));
+	assert(!strcmp(qp.container_id, "7a6e7"));
 	cached = qp.container_id;
 
 	/* A second failed lookup must use the same cached string. */
@@ -7415,7 +7415,7 @@ t_link_container_data(const struct test *t, struct quark_queue_attr *qa)
 	seen = quark_process_lookup(&qq, lookup_qp->pid);
 	assert(seen == lookup_qp);
 	assert(lookup_qp->container != NULL);
-	assert(!strcmp(lookup_qp->container->container_id, "docker://100c"));
+	assert(!strcmp(lookup_qp->container->container_id, "100c"));
 
 	quark_process_iter_init(&qi, &qq);
 	seen = quark_process_iter_next(&qi);
@@ -7423,7 +7423,7 @@ t_link_container_data(const struct test *t, struct quark_queue_attr *qa)
 	seen = quark_process_iter_next(&qi);
 	assert(seen == iter_qp);
 	assert(iter_qp->container != NULL);
-	assert(!strcmp(iter_qp->container->container_id, "docker://17e6a7"));
+	assert(!strcmp(iter_qp->container->container_id, "17e6a7"));
 	assert(quark_process_iter_next(&qi) == NULL);
 
 	/* Stats must work without a backend. */
@@ -7485,6 +7485,10 @@ t_kube_container_attach(const struct test *t, struct quark_queue_attr *qa)
 	    NULL);
 	assert(container != NULL);
 	assert(container->pod == NULL);
+	/* The runtime prefix is stripped from the id and kept as runtime */
+	assert(!strcmp(container->container_id, "abc"));
+	assert(!strcmp(container->runtime, "docker"));
+	assert(quark_container_lookup(&qq, "abc") == container);
 	qp = test_process_event(&qq, 100, "/system.slice/docker-abc.scope");
 	assert(qp->container == container);
 
@@ -9712,7 +9716,7 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 	assert(rule->number == 0);
 	assert(rule->action == QUARK_RA_PASS);
 	assert(qp.container_id_parsed);
-	assert(!strcmp(qp.container_id, "docker://abc123"));
+	assert(!strcmp(qp.container_id, "abc123"));
 	cached = qp.container_id;
 
 	/* A second match must use the cached container ID. */
@@ -9807,7 +9811,7 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 	rule = quark_ruleset_match(&ruleset, &qev);
 	assert(rule != NULL && rule->number == 2);
 	assert(qp.container_id != NULL);
-	assert(!strcmp(qp.container_id, "containerd://abc123"));
+	assert(!strcmp(qp.container_id, "abc123"));
 	assert(qp.host_scope == QUARK_RULE_SCOPE_INVALID);
 
 	/*
@@ -11472,6 +11476,19 @@ t_container_create(const struct test *t, struct quark_queue_attr *qa)
 	assert(container->pod == pod && container->linked_by_pod);
 	assert(RB_ROOT(&pod->containers) == container);
 	assert(RB_EMPTY(&other->containers));
+
+	/* A bare id has an unknown runtime, a later prefixed get fills it in. */
+	orphan = quark_container_create(&qq, "bare", NULL, NULL, NULL);
+	assert(orphan != NULL && !strcmp(orphan->runtime, "unknown"));
+	assert(quark_container_get(&qq, "containerd://bare", NULL) == orphan);
+	assert(!strcmp(orphan->runtime, "containerd"));
+	assert(quark_container_get(&qq, "docker://bare", NULL) == orphan);
+	assert(!strcmp(orphan->runtime, "containerd"));
+
+	/* An unrecognised scheme is stripped too. */
+	orphan = quark_container_create(&qq, "podman://def", NULL, NULL, NULL);
+	assert(orphan != NULL && !strcmp(orphan->container_id, "def"));
+	assert(!strcmp(orphan->runtime, "unknown"));
 
 	/* A missing pod must not cause a container to be inserted. */
 	errno = 0;
