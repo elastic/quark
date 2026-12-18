@@ -374,7 +374,8 @@ of the queue, which is shorter on a busy queue.
 .It
 With the EBPF backend, the process changes its ids or its session
 between them, as sudo, su, sshd, service managers and terminal emulators
-do, or it executes a set-user-ID or set-group-ID program.
+do, or it executes a set-user-ID or set-group-ID program, and then the
+fork can already have the task name of that program.
 .It
 The process has another event between them, like a file event.
 .El
