@@ -8670,6 +8670,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 	size_t			  j;
 	char			**s;
 	char			  parser_error[1024];
+	FILE			 *in;
 	char *good_cases[] = {
 		"drop on any",
 		"pass on any\n",
@@ -8994,6 +8995,15 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 			errx(1, "rule %d should have failed: %s", i, *s);
 		quark_ruleset_clear(&ruleset);
 	}
+
+	/* A directory opens for reading on Linux, but the read fails. */
+	if ((in = fopen("/", "r")) == NULL)
+		err(1, "fopen /");
+	parser_error[0] = 0;
+	assert(quark_ruleset_parse(&ruleset, in, parser_error,
+	    sizeof(parser_error)) == -1);
+	assert(strstr(parser_error, "input error reading config") != NULL);
+	fclose(in);
 
 	/* Common mistakes after a field get their own error message */
 	for (j = 0; error_cases[j].rules != NULL; j++) {

@@ -697,8 +697,10 @@ eow:
 	return STRING;
 
 eof:
-	if (ferror(ctx->in))
-		ABORT("input error reading config");
+	if (ferror(ctx->in)) {
+		yyerror(ctx, "input error reading config");
+		return (0);
+	}
 
 	if (!ctx->sentnl) {
 		ctx->sentnl = 1;
