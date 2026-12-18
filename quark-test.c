@@ -9182,6 +9182,7 @@ struct test all_tests[] = {
 	T(t_rule_process_operation),
 	T_EBPF(t_rule_process_events),
 	T_KPROBE(t_rule_process_events),
+	T(t_rule_process_comm),
 	T_EBPF(t_trusted_pid),
 	T_EBPF(t_trusted_map_rdonly),
 	T_EBPF(t_map_freeze),

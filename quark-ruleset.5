@@ -74,6 +74,21 @@ when the queue opens have no operation, see
 there
 .Dq drop on process.operation { fork exec exit }
 matches nothing, and the rules after it are evaluated.
+.It Cm process.comm Ar name
+The task name of the process, at most 15 bytes, which
+.Xr execve 2
+sets from the file name of the program and the process can change, as in
+.Dq process.comm sshd .
+A program run through a symbolic link has the name of the link:
+.Pa /bin/sh
+linked to busybox runs as sh, so
+.Dq process.comm sh
+matches it.
+A kernel thread has a task name too, as in
+.Dq process.comm kworker/* .
+A value with more than 15 bytes besides a
+.Sq *
+would never match and fails to load.
 .It Cm file.path Ar path
 The path of the file of a file event.
 .It Cm file.exec_change
@@ -110,6 +125,7 @@ The process has the poison tag
 .El
 .Pp
 .Cm process.exe ,
+.Cm process.comm ,
 .Cm file.path ,
 .Cm pod.name
 and

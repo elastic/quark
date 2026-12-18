@@ -542,3 +542,10 @@ Changes from 0.11 to 0.12
     so the field does not match them. The ebpf and kprobe backends
     support it, nova rejects it with ENOTSUP. A C program gives the
     event bit in the id member of quark_rule_field{}.
+  o The rule DSL learned the process.comm field, the task name of the
+    process with one * as a wildcard, as in "drop on process.comm
+    kworker/*". A task name has at most 15 bytes, so a value with more
+    besides the * fails to load, with EINVAL from the C API. busybox run
+    as /bin/sh has the task name sh. The ebpf and kprobe backends
+    support it, nova rejects it with ENOTSUP. QUARK_RF_COMM of the C API
+    is unchanged and still matches the whole task name.

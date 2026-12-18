@@ -98,6 +98,17 @@ pass on any</pre>
       <a class="Sx" href="#The_existing_processes">The existing processes</a>:
       there &#x201C;drop on process.operation { fork exec exit }&#x201D; matches
       nothing, and the rules after it are evaluated.</dd>
+  <dt id="process.comm"><a class="permalink" href="#process.comm"><code class="Cm">process.comm</code></a>
+    <var class="Ar">name</var></dt>
+  <dd>The task name of the process, at most 15 bytes, which
+      <a class="Xr" href="https://linux.die.net/man/2/execve">execve(2)</a> sets from the file name
+      of the program and the process can change, as in &#x201C;process.comm
+      sshd&#x201D;. A program run through a symbolic link has the name of the
+      link: <span class="Pa">/bin/sh</span> linked to busybox runs as sh, so
+      &#x201C;process.comm sh&#x201D; matches it. A kernel thread has a task
+      name too, as in &#x201C;process.comm kworker/*&#x201D;. A value with more
+      than 15 bytes besides a &#x2018;*&#x2019; would never match and fails to
+      load.</dd>
   <dt id="file.path"><a class="permalink" href="#file.path"><code class="Cm">file.path</code></a>
     <var class="Ar">path</var></dt>
   <dd>The path of the file of a file event.</dd>
@@ -134,12 +145,12 @@ pass on any</pre>
   <dd>The process has the poison tag <var class="Ar">N</var>.</dd>
 </dl>
 <p class="Pp"><code class="Cm">process.exe</code>,
-    <code class="Cm">file.path</code>, <code class="Cm">pod.name</code> and
-    <code class="Cm">container.image</code> accept one &#x2018;*&#x2019;
-    wildcard at any position, it matches any text, including &#x2018;/&#x2019;.
-    So &#x201C;file.path /etc/*&#x201D; matches every file under
-    <span class="Pa">/etc</span>, &#x201C;file.path /etc/*/config&#x201D;
-    matches <span class="Pa">/etc/a/config</span> and
+    <code class="Cm">process.comm</code>, <code class="Cm">file.path</code>,
+    <code class="Cm">pod.name</code> and <code class="Cm">container.image</code>
+    accept one &#x2018;*&#x2019; wildcard at any position, it matches any text,
+    including &#x2018;/&#x2019;. So &#x201C;file.path /etc/*&#x201D; matches
+    every file under <span class="Pa">/etc</span>, &#x201C;file.path
+    /etc/*/config&#x201D; matches <span class="Pa">/etc/a/config</span> and
     <span class="Pa">/etc/a/b/config</span>, and &#x201C;container.image
     */nginx:1.25&#x201D; matches that image from any registry.</p>
 </section>

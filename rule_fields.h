@@ -41,10 +41,17 @@ struct rule_field_def {
 #define RFF_KPROBE	0x01	/* the kprobe backend takes it at queue open */
 #define RFF_NOVA	0x02	/* the nova backend takes it at queue open */
 #define RFF_API		0x04	/* only the C API has it, name is its code */
+#define RFF_COMM	0x08	/* RFK_WILD, a task name, see RULE_COMM_MAX */
+
+/* The bytes of a task name, without the NUL, as in quark_process{} */
+#define RULE_COMM_MAX	(sizeof(((struct quark_process *)NULL)->comm) - 1)
 
 /* ruleset.c, the table ends with code 0 */
 extern const struct rule_field_def	 rule_field_defs[];
 const struct rule_field_def		*rule_field_def_by_code(u64);
 const struct rule_field_def		*rule_field_def_by_name(const char *);
+int					 rule_field_text_fits(
+					     const struct rule_field_def *,
+					     const char *);
 
 #endif /* _RULE_FIELDS_H_ */

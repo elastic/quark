@@ -198,6 +198,8 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		    "container.image is not supported in nova backend" },
 		{ "drop on process.operation exec\n",
 		    "process.operation is not supported in nova backend" },
+		{ "drop on process.comm sh\n",
+		    "process.comm is not supported in nova backend" },
 		/* After a supported field, and in a later rule */
 		{ "drop on process.pid 1 process.sid 1\n",
 		    "process.sid is not supported in nova backend" },
@@ -305,6 +307,8 @@ static const struct rule_field_def want_fields[] = {
 	    0, NULL },
 	{ QUARK_RF_PROCESS_OPERATION,	"process.operation",	RFK_WORD,
 	    RFF_KPROBE, want_operation_words },
+	{ QUARK_RF_PROCESS_COMM,	"process.comm",		RFK_WILD,
+	    RFF_KPROBE | RFF_COMM, NULL },
 	{ 0 }
 };
 
@@ -378,6 +382,19 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 		{ QQ_KPROBE,	RFF_KPROBE,	"kprobe" },
 		{ QQ_NOVA,	RFF_NOVA,	"nova" },
 	};
+	/* Values of a task name, good if 15 bytes or less besides a * */
+	const struct {
+		const char	*value;
+		int		 good;
+	} comm_cases[] = {
+		{ "123456789012345",	1 },
+		{ "123456789012345*",	1 },
+		{ "*123456789012345",	1 },
+		{ "1234567*89012345",	1 },
+		{ "1234567890123456",	0 },
+		{ "1234567890123456*",	0 },
+		{ "12345678*90123456",	0 },
+	};
 	const struct rule_field_def	*fd, *fd2, *want, *stop;
 	const struct rule_field_word	*w, *w2;
 	struct quark_queue_attr		 attr;
@@ -386,6 +403,7 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 	struct quark_rule_field		 rf, *v;
 	char				 rules[256], warning[256];
 	size_t				 i, n;
+	int				 good, r;
 
 	/* Each row has one entry, the same member by member */
 	for (want = want_fields; want->code != 0; want++) {
@@ -454,6 +472,9 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 			assert(rule_field_def_by_name(fd->name) == NULL);
 		else
 			assert(rule_field_def_by_name(fd->name) == fd);
+		/* A task name is text with a wildcard */
+		if ((fd->flags & RFF_COMM) && fd->kind != RFK_WILD)
+			errx(1, "%s: RFF_COMM only with RFK_WILD", fd->name);
 		/* The words of a field are distinct, and their values too */
 		if ((fd->kind == RFK_WORD) != (fd->words != NULL))
 			errx(1, "%s: words only with RFK_WORD", fd->name);
@@ -496,6 +517,37 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 		}
 		quark_ruleset_clear(&ruleset);
 	}
+
+	/*
+	 * A task name has at most 15 bytes: a field of one rejects a value
+	 * with more besides a *, which would never match, and the other
+	 * wildcard fields take it
+	 */
+	assert(RULE_COMM_MAX == 15);
+	n = 0;
+	for (want = want_fields; want->code != 0; want++) {
+		if (want->kind != RFK_WILD)
+			continue;
+		if (want->flags & RFF_COMM)
+			n++;
+		quark_ruleset_init(&ruleset);
+		rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
+		assert(rule != NULL);
+		for (i = 0; i < nitems(comm_cases); i++) {
+			good = comm_cases[i].good || !(want->flags & RFF_COMM);
+			bzero(&rf, sizeof(rf));
+			rf.code = want->code;
+			rf.wild.pre = (char *)comm_cases[i].value;
+			errno = 0;
+			r = quark_rule_match_field(rule, rf);
+			if ((r == 0) != good || (r == -1 && errno != EINVAL))
+				errx(1, "%s: %s %s", want->name,
+				    comm_cases[i].value,
+				    good ? "rejected" : "taken");
+		}
+		quark_ruleset_clear(&ruleset);
+	}
+	assert(n > 0);
 
 	/*
 	 * A backend rejects a field without its flag in the row and names
@@ -1243,6 +1295,14 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on process.operation exec process.exe /usr/bin/*\n",
 		"tag log {\n\texcept on process.operation exit\n"
 		    "\ton process.operation { fork exec }\n}\n",
+		/* process.comm takes a wildcard, up to 15 bytes besides it */
+		"drop on process.comm sh\n",
+		"pass on process.comm { sh *sh kworker/* }\n",
+		"drop on process.comm 123456789012345\n",
+		"drop on process.comm 123456789012345*\n",
+		"drop on process.comm \"my app\"\n",
+		"tag log {\n\texcept on process.comm sshd\n"
+		    "\ton process.comm { sh bash }\n}\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1328,6 +1388,9 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on process.operation Fork\n",
 		"drop on process.operation { fork clone }\n",
 		"drop on process.operation 1\n",
+		"drop on process.comm 1234567890123456\n",
+		"drop on process.comm { sh 1234567890123456* }\n",
+		"drop on process.comm a**\n",
 		NULL
 	};
 	struct {
@@ -1488,6 +1551,17 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "any matches every event only after on, leave the field "
 		    "out to match every value, or write on any if it is the "
 		    "only field at line 1" },
+		/* process.comm is a task name, 15 bytes besides a * */
+		{ "drop on process.comm 1234567890123456\n",
+		    "bad process comm: 1234567890123456: a task name has at "
+		    "most 15 bytes at line 1 column 38" },
+		{ "drop on process.comm { sh 123456789012345*6 }\n",
+		    "bad process comm: 123456789012345*6: a task name has at "
+		    "most 15 bytes at line 1 column" },
+		{ "drop on process.comm a**\n", "can't add match field" },
+		{ "drop on process.comm any\n",
+		    "any matches every event only after on, use * to match "
+		    "every value, or quote it at line 1" },
 		{ NULL, NULL }
 	};
 	/* v: plain value, f: field name, a: any */
@@ -1515,6 +1589,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "pod.namespace", 'f' },
 		{ "container.image", 'f' },
 		{ "process.operation", 'f' },
+		{ "process.comm", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -3358,20 +3433,28 @@ t_rule_process_events(const struct test *t, struct quark_queue_attr *qa)
 	const struct quark_event	*qev;
 	const struct quark_process	*qp;
 	char				 self_exe[PATH_MAX], rules[PATH_MAX];
+	char				 self_comm[16];
 	pid_t				 child;
 
-	/* At start-up our process matches by pid, not by operation */
+	/* The task name of the child before its exec */
+	bzero(self_comm, sizeof(self_comm));
+	if (prctl(PR_GET_NAME, self_comm) == -1)
+		err(1, "prctl");
+
+	/* At start-up our process matches by name, not by operation */
 	snprintf(rules, sizeof(rules),
 	    "poison 6 on process.pid %d\n"
-	    "poison 5 on process.pid %d process.operation { fork exec exit }\n",
-	    getpid(), getpid());
+	    "poison 5 on process.pid %d process.operation { fork exec exit }\n"
+	    "poison 4 on process.pid %d process.comm \"%s\"\n",
+	    getpid(), getpid(), getpid(), self_comm);
 	ruleset_from_string(&ruleset, rules);
 	qa->ruleset = &ruleset;
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
 	qp = quark_process_lookup(&qq, getpid());
-	assert(qp != NULL && qp->poison_tag == 6);
-	assert(ruleset.rules[0].hits == 1 && ruleset.rules[1].hits == 0);
+	assert(qp != NULL && qp->poison_tag == 4);
+	assert(ruleset.rules[0].hits == 1 && ruleset.rules[1].hits == 0 &&
+	    ruleset.rules[2].hits == 1);
 	/* Our exe as quark sees it, valgrind's under valgrind */
 	assert(qp->exe != NULL);
 	strlcpy(self_exe, qp->exe, sizeof(self_exe));
@@ -3394,6 +3477,8 @@ t_rule_process_events(const struct test *t, struct quark_queue_attr *qa)
 	    "process.operation fork process.exe */true");
 	expect_rule("aggregated", qev, 0,
 	    "process.operation fork process.exe \"%s\"", self_exe);
+	expect_rule("aggregated", qev, 1, "process.comm true");
+	expect_rule("aggregated", qev, 0, "process.comm \"%s\"", self_comm);
 	quark_queue_close(&qq);
 
 	/* One event per operation, the fork has the exe of the parent */
@@ -3409,19 +3494,146 @@ t_rule_process_events(const struct test *t, struct quark_queue_attr *qa)
 	    "process.operation fork process.exe */true");
 	expect_rule("fork", qev, 1,
 	    "process.operation fork process.exe \"%s\"", self_exe);
+	expect_rule("fork", qev, 1, "process.comm \"%s\"", self_comm);
+	expect_rule("fork", qev, 0, "process.comm true");
 	qev = drain_for_pid(&qq, child);
 	assert(qev->events & QUARK_EV_EXEC);
 	expect_rule("exec", qev, 1, "process.operation exec");
 	expect_rule("exec", qev, 0, "process.operation { fork exit }");
 	expect_rule("exec", qev, 1,
 	    "process.operation exec process.exe */true");
+	/* kprobe has the task name of the exec only at the exit */
+	if (qa->flags & QQ_EBPF)
+		expect_rule("exec", qev, 1, "process.comm true");
 	qev = drain_for_pid(&qq, child);
 	assert(qev->events & QUARK_EV_EXIT);
 	expect_rule("exit", qev, 1, "process.operation exit");
 	expect_rule("exit", qev, 0, "process.operation { fork exec }");
 	expect_rule("exit", qev, 1,
 	    "process.operation exit process.exe */true");
+	expect_rule("exit", qev, 1, "process.comm true");
+	expect_rule("exit", qev, 0, "process.comm \"%s\"", self_comm);
 	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * process.comm matches the task name with one * as a wildcard. busybox run
+ * as /bin/sh has the task name sh. QUARK_RF_COMM of the C API, set as
+ * before, still matches the whole task name.
+ */
+int
+t_rule_process_comm(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_event	 qev;
+	struct quark_process	 qp;
+	struct quark_ruleset	 ruleset;
+	struct quark_rule	*rule;
+	struct quark_rule_field	 rf;
+	char			 exe[] = "/bin/busybox";
+	size_t			 i;
+	const struct {
+		const char	*comm;
+		const char	*fields;
+		int		 match;
+	} cases[] = {
+		{ "sh",		"process.comm sh",			1 },
+		{ "sh",		"process.comm busybox",			0 },
+		{ "sh",		"process.exe /bin/busybox process.comm sh", 1 },
+		{ "sh",		"process.comm s",			0 },
+		{ "sh",		"process.comm sh2",			0 },
+		{ "sh",		"process.comm Sh",			0 },
+		{ "bash",	"process.comm *sh",			1 },
+		{ "bash",	"process.comm ba*",			1 },
+		{ "bash",	"process.comm b*h",			1 },
+		{ "bash",	"process.comm bash*",			1 },
+		{ "bash",	"process.comm *",			1 },
+		{ "bash",	"process.comm z*",			0 },
+		{ "bash",	"process.comm { sh dash }",		0 },
+		{ "dash",	"process.comm { sh dash }",		1 },
+		{ "kworker/0:1",	"process.comm kworker/*",	1 },
+		/* 15 bytes, the longest task name */
+		{ "123456789012345", "process.comm 123456789012345",	1 },
+		{ "123456789012345", "process.comm 12345678901234",	0 },
+		{ "123456789012345", "process.comm 123456789012345*",	1 },
+		{ "123456789012345", "process.comm *123456789012345",	1 },
+		{ "12345678901234", "process.comm 123456789012345*",	0 },
+		/* No task name, not even * matches */
+		{ "",		"process.comm *",			0 },
+	};
+	struct quark_rule_field	 old = { .code = QUARK_RF_COMM, .comm = "s*" };
+
+	bzero(&qev, sizeof(qev));
+	bzero(&qp, sizeof(qp));
+	qp.pid = 1;
+	qp.flags = QUARK_F_PROC;
+	qp.exe = exe;
+	qev.process = &qp;
+	qev.events = QUARK_EV_EXEC;
+
+	for (i = 0; i < nitems(cases); i++) {
+		strlcpy(qp.comm, cases[i].comm, sizeof(qp.comm));
+		expect_rule(cases[i].comm, &qev, cases[i].match, "%s",
+		    cases[i].fields);
+	}
+
+	/* An except line, and no process */
+	ruleset_from_string(&ruleset,
+	    "tag log {\n"
+	    "\texcept on process.comm sshd\n"
+	    "\ton process.comm { *sh sshd }\n"
+	    "}\n");
+	strlcpy(qp.comm, "bash", sizeof(qp.comm));
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	assert(qev.tags == QUARK_TAG_LOG);
+	strlcpy(qp.comm, "sshd", sizeof(qp.comm));
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	assert(qev.tags == 0);
+	qev.process = NULL;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	assert(qev.tags == 0);
+	qev.process = &qp;
+	quark_ruleset_clear(&ruleset);
+
+	/*
+	 * QUARK_RF_COMM in comm, copied as before and with an initializer,
+	 * matches whole: its * is no wildcard
+	 */
+	quark_ruleset_init(&ruleset);
+	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
+	assert(rule != NULL);
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_COMM;
+	strlcpy(rf.comm, "sh", sizeof(rf.comm));
+	assert(quark_rule_match_field(rule, rf) == 0);
+	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_PASS, 0);
+	assert(rule != NULL);
+	assert(quark_rule_match_field(rule, old) == 0);
+	strlcpy(qp.comm, "sh", sizeof(qp.comm));
+	assert(quark_ruleset_match(&ruleset, &qev) == &ruleset.rules[0]);
+	strlcpy(qp.comm, "s*", sizeof(qp.comm));
+	assert(quark_ruleset_match(&ruleset, &qev) == &ruleset.rules[1]);
+	strlcpy(qp.comm, "sh2", sizeof(qp.comm));
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	strlcpy(qp.comm, "ssh", sizeof(qp.comm));
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	quark_ruleset_clear(&ruleset);
+
+	/* process.comm in the C API, a long value fails with EINVAL */
+	quark_ruleset_init(&ruleset);
+	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
+	assert(rule != NULL);
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_PROCESS_COMM;
+	rf.wild.pre = "1234567890123456";
+	errno = 0;
+	assert(quark_rule_match_field(rule, rf) == -1 && errno == EINVAL);
+	rf.wild.pre = "s*";
+	assert(quark_rule_match_field(rule, rf) == 0);
+	strlcpy(qp.comm, "ssh", sizeof(qp.comm));
+	assert(quark_ruleset_match(&ruleset, &qev) == rule);
+	quark_ruleset_clear(&ruleset);
 
 	return (0);
 }

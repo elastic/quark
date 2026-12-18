@@ -78,6 +78,8 @@ const struct rule_field_def rule_field_defs[] = {
 	    0, NULL },
 	{ QUARK_RF_PROCESS_OPERATION,	"process.operation",	RFK_WORD,
 	    RFF_KPROBE, operation_words },
+	{ QUARK_RF_PROCESS_COMM,	"process.comm",		RFK_WILD,
+	    RFF_KPROBE | RFF_COMM, NULL },
 	{ 0 }
 };
 
@@ -107,6 +109,25 @@ rule_field_def_by_name(const char *name)
 	}
 
 	return (NULL);
+}
+
+/*
+ * If a text value of the field is short enough to ever match. An RFF_COMM
+ * value has at most RULE_COMM_MAX bytes besides a *, the length of a task
+ * name. A NULL text fits, the check of the value rejects it.
+ */
+int
+rule_field_text_fits(const struct rule_field_def *fd, const char *text)
+{
+	size_t	len;
+
+	if (!(fd->flags & RFF_COMM) || text == NULL)
+		return (1);
+	len = strlen(text);
+	if (strchr(text, '*') != NULL)
+		len--;
+
+	return (len <= RULE_COMM_MAX);
 }
 
 void
@@ -286,6 +307,10 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 	case QUARK_RF_COMM:
 		if (qp != NULL)
 			return (!strcmp(field->comm, qp->comm));
+		break;
+	case QUARK_RF_PROCESS_COMM:
+		if (qp != NULL && qp->comm[0] != 0)
+			return (path_match(field, qp->comm));
 		break;
 	case QUARK_RF_FILEPATH:
 		if (qev->file != NULL)
@@ -656,6 +681,8 @@ rule_field_validate(struct quark_rule_field *rf)
 			return (errno = EINVAL, -1);
 		break;
 	case RFK_WILD:
+		if (!rule_field_text_fits(fd, rf->wild.pre))
+			return (errno = EINVAL, -1);
 		if (wild_init(&rf->wild) == -1)
 			return (-1);
 		break;

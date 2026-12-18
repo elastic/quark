@@ -483,6 +483,12 @@ value_from_string(struct quark_parser_ctx *ctx,
 
 	bzero(rf, sizeof(*rf));
 	rf->code = fd->code;
+	/* The field with a space for each dot, as in event scope */
+	strlcpy(what, fd->name, sizeof(what));
+	for (p = what; *p != 0; p++) {
+		if (*p == '.')
+			*p = ' ';
+	}
 
 	switch (fd->kind) {
 	case RFK_PID:
@@ -496,15 +502,14 @@ value_from_string(struct quark_parser_ctx *ctx,
 				return (0);
 			}
 		}
-		/* The field with a space for each dot, as in event scope */
-		strlcpy(what, fd->name, sizeof(what));
-		for (p = what; *p != 0; p++) {
-			if (*p == '.')
-				*p = ' ';
-		}
 		parse_error(ctx, "bad %s: %s", what, str);
 		return (-1);
 	case RFK_WILD:
+		if (!rule_field_text_fits(fd, str)) {
+			parse_error(ctx, "bad %s: %s: a task name has at most "
+			    "%zu bytes", what, str, RULE_COMM_MAX);
+			return (-1);
+		}
 		/* Copied by quark_rule_match_field_list() */
 		rf->wild.pre = (char *)str;
 		return (0);
