@@ -87,7 +87,7 @@ struct test {
 	int	  excluded;
 };
 
-#define msleep(_x)	usleep((uint64_t)_x * 1000ULL)
+#define msleep(_x)	usleep((uint64_t)(_x) * 1000ULL)
 
 enum {
 	SANE,
@@ -681,8 +681,10 @@ fork_exec_nop1(int relative, uid_t id)
 			if (setsid() == -1)
 				err(1, "setsid");
 		}
-		if (!relative)
-			return (execv(true_path, argv));
+		if (!relative) {
+			execv(true_path, argv);
+			err(1, "execv %s", true_path);
+		}
 
 		/*
 		 * Chdir to the parent of true, /bin, or /usr/bin and so on...
@@ -691,7 +693,8 @@ fork_exec_nop1(int relative, uid_t id)
 			errx(1, "bad true_dir");
 		if (chdir(true_dir) == -1)
 			err(1, "chdir true_dir");
-		return (execv("./true", argv));
+		execv("./true", argv);
+		err(1, "execv ./true");
 	}
 
 	/* parent */
