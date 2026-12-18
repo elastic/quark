@@ -3479,9 +3479,7 @@ t_rule_process_events(const struct test *t, struct quark_queue_attr *qa)
 	    "process.operation exec process.exe */true");
 	expect_rule("exec", qev, 1, "process.name true");
 	expect_rule("exec", qev, 0, "process.name \"%s\"", self_name);
-	/* kprobe has the task name of the exec only at the exit */
-	if (qa->flags & QQ_EBPF)
-		expect_rule("exec", qev, 1, "process.comm true");
+	expect_rule("exec", qev, 1, "process.comm true");
 	qev = drain_for_pid(&qq, child);
 	assert(qev->events & QUARK_EV_EXIT);
 	expect_rule("exit", qev, 1, "process.operation exit");
