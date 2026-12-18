@@ -549,3 +549,12 @@ Changes from 0.11 to 0.12
     as /bin/sh has the task name sh. The ebpf and kprobe backends
     support it, nova rejects it with ENOTSUP. QUARK_RF_COMM of the C API
     is unchanged and still matches the whole task name.
+  o The rule DSL learned the process.name field, the file name of the
+    executable of the process, the last component of process.exe, with
+    one * as a wildcard, as in "drop on process.name sshd". Unlike the
+    task name it is never cut at 15 bytes, and busybox run as /bin/sh
+    has the name busybox and the task name sh. The value is compared
+    with the file name only, so "process.name /bin/busybox" never
+    matches. A process without an executable, like a kernel thread, has
+    no name and matches no value. The ebpf and kprobe backends support
+    it, nova rejects it with ENOTSUP.

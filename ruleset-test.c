@@ -200,6 +200,8 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		    "process.operation is not supported in nova backend" },
 		{ "drop on process.comm sh\n",
 		    "process.comm is not supported in nova backend" },
+		{ "drop on process.name sh\n",
+		    "process.name is not supported in nova backend" },
 		/* After a supported field, and in a later rule */
 		{ "drop on process.pid 1 process.sid 1\n",
 		    "process.sid is not supported in nova backend" },
@@ -309,6 +311,8 @@ static const struct rule_field_def want_fields[] = {
 	    RFF_KPROBE, want_operation_words },
 	{ QUARK_RF_PROCESS_COMM,	"process.comm",		RFK_WILD,
 	    RFF_KPROBE | RFF_COMM, NULL },
+	{ QUARK_RF_PROCESS_NAME,	"process.name",		RFK_WILD,
+	    RFF_KPROBE, NULL },
 	{ 0 }
 };
 
@@ -1303,6 +1307,13 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on process.comm \"my app\"\n",
 		"tag log {\n\texcept on process.comm sshd\n"
 		    "\ton process.comm { sh bash }\n}\n",
+		/* process.name takes a wildcard, of any length */
+		"drop on process.name busybox\n",
+		"pass on process.name { sh python3* *d }\n",
+		"drop on process.name systemd-journald\n",
+		"drop on process.name /bin/busybox\n",
+		"tag log {\n\texcept on process.name sshd\n"
+		    "\ton process.name { sh bash } process.comm sh\n}\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1391,6 +1402,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on process.comm 1234567890123456\n",
 		"drop on process.comm { sh 1234567890123456* }\n",
 		"drop on process.comm a**\n",
+		"drop on process.name\n",
+		"drop on process.name a*b*\n",
 		NULL
 	};
 	struct {
@@ -1562,6 +1575,13 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "drop on process.comm any\n",
 		    "any matches every event only after on, use * to match "
 		    "every value, or quote it at line 1" },
+		{ "drop on process.name\n",
+		    "missing value at line 1 column 21" },
+		{ "drop on process.name { sh a*b* }\n",
+		    "can't add match field" },
+		{ "drop on process.name any\n",
+		    "any matches every event only after on, use * to match "
+		    "every value, or quote it at line 1" },
 		{ NULL, NULL }
 	};
 	/* v: plain value, f: field name, a: any */
@@ -1590,6 +1610,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "container.image", 'f' },
 		{ "process.operation", 'f' },
 		{ "process.comm", 'f' },
+		{ "process.name", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -3423,7 +3444,7 @@ expect_rule(const char *what, const struct quark_event *qev, int want,
  * The process fields on the events of a child that forks and execs true:
  * with the default aggregation its fork, exec and exit are one event, with
  * QQ_MIN_AGG each is an event of its own. The processes that the queue
- * reads at start-up have no operation.
+ * reads at start-up have a name and a task name, but no operation.
  */
 int
 t_rule_process_events(const struct test *t, struct quark_queue_attr *qa)
@@ -3434,6 +3455,7 @@ t_rule_process_events(const struct test *t, struct quark_queue_attr *qa)
 	const struct quark_process	*qp;
 	char				 self_exe[PATH_MAX], rules[PATH_MAX];
 	char				 self_comm[16];
+	const char			*self_name;
 	pid_t				 child;
 
 	/* The task name of the child before its exec */
@@ -3441,30 +3463,16 @@ t_rule_process_events(const struct test *t, struct quark_queue_attr *qa)
 	if (prctl(PR_GET_NAME, self_comm) == -1)
 		err(1, "prctl");
 
-	/* At start-up our process matches by name, not by operation */
-	snprintf(rules, sizeof(rules),
-	    "poison 6 on process.pid %d\n"
-	    "poison 5 on process.pid %d process.operation { fork exec exit }\n"
-	    "poison 4 on process.pid %d process.comm \"%s\"\n",
-	    getpid(), getpid(), getpid(), self_comm);
-	ruleset_from_string(&ruleset, rules);
-	qa->ruleset = &ruleset;
-	if (quark_queue_open(&qq, qa) != 0)
-		err(1, "quark_queue_open");
-	qp = quark_process_lookup(&qq, getpid());
-	assert(qp != NULL && qp->poison_tag == 4);
-	assert(ruleset.rules[0].hits == 1 && ruleset.rules[1].hits == 0 &&
-	    ruleset.rules[2].hits == 1);
-	/* Our exe as quark sees it, valgrind's under valgrind */
-	assert(qp->exe != NULL);
-	strlcpy(self_exe, qp->exe, sizeof(self_exe));
-	quark_queue_close(&qq);
-	quark_ruleset_clear(&ruleset);
-	qa->ruleset = NULL;
-
 	/* One event matches each operation, and the exe after the exec */
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
+	/* Our exe as quark sees it, valgrind's under valgrind */
+	qp = quark_process_lookup(&qq, getpid());
+	assert(qp != NULL && qp->exe != NULL);
+	strlcpy(self_exe, qp->exe, sizeof(self_exe));
+	self_name = strrchr(self_exe, '/');
+	assert(self_name != NULL && strcmp(self_name, "/true"));
+	self_name++;
 	child = fork_exec_nop();
 	qev = drain_for_pid(&qq, child);
 	assert(qev->events & QUARK_EV_FORK);
@@ -3479,6 +3487,8 @@ t_rule_process_events(const struct test *t, struct quark_queue_attr *qa)
 	    "process.operation fork process.exe \"%s\"", self_exe);
 	expect_rule("aggregated", qev, 1, "process.comm true");
 	expect_rule("aggregated", qev, 0, "process.comm \"%s\"", self_comm);
+	expect_rule("aggregated", qev, 1, "process.name true");
+	expect_rule("aggregated", qev, 0, "process.name \"%s\"", self_name);
 	quark_queue_close(&qq);
 
 	/* One event per operation, the fork has the exe of the parent */
@@ -3496,12 +3506,16 @@ t_rule_process_events(const struct test *t, struct quark_queue_attr *qa)
 	    "process.operation fork process.exe \"%s\"", self_exe);
 	expect_rule("fork", qev, 1, "process.comm \"%s\"", self_comm);
 	expect_rule("fork", qev, 0, "process.comm true");
+	expect_rule("fork", qev, 1, "process.name \"%s\"", self_name);
+	expect_rule("fork", qev, 0, "process.name true");
 	qev = drain_for_pid(&qq, child);
 	assert(qev->events & QUARK_EV_EXEC);
 	expect_rule("exec", qev, 1, "process.operation exec");
 	expect_rule("exec", qev, 0, "process.operation { fork exit }");
 	expect_rule("exec", qev, 1,
 	    "process.operation exec process.exe */true");
+	expect_rule("exec", qev, 1, "process.name true");
+	expect_rule("exec", qev, 0, "process.name \"%s\"", self_name);
 	/* kprobe has the task name of the exec only at the exit */
 	if (qa->flags & QQ_EBPF)
 		expect_rule("exec", qev, 1, "process.comm true");
@@ -3513,7 +3527,30 @@ t_rule_process_events(const struct test *t, struct quark_queue_attr *qa)
 	    "process.operation exit process.exe */true");
 	expect_rule("exit", qev, 1, "process.comm true");
 	expect_rule("exit", qev, 0, "process.comm \"%s\"", self_comm);
+	expect_rule("exit", qev, 1, "process.name true");
 	quark_queue_close(&qq);
+
+	/*
+	 * At start-up our process matches by its names, not by operation,
+	 * each poison rule overrides the tag of the one before
+	 */
+	snprintf(rules, sizeof(rules),
+	    "poison 6 on process.pid %d\n"
+	    "poison 5 on process.pid %d process.operation { fork exec exit }\n"
+	    "poison 4 on process.pid %d process.comm \"%s\"\n"
+	    "poison 3 on process.pid %d process.name \"%s\"\n",
+	    getpid(), getpid(), getpid(), self_comm, getpid(), self_name);
+	ruleset_from_string(&ruleset, rules);
+	qa->ruleset = &ruleset;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	qp = quark_process_lookup(&qq, getpid());
+	assert(qp != NULL && qp->poison_tag == 3);
+	assert(ruleset.rules[0].hits == 1 && ruleset.rules[1].hits == 0 &&
+	    ruleset.rules[2].hits == 1 && ruleset.rules[3].hits == 1);
+	quark_queue_close(&qq);
+	quark_ruleset_clear(&ruleset);
+	qa->ruleset = NULL;
 
 	return (0);
 }
@@ -3633,6 +3670,124 @@ t_rule_process_comm(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_rule_match_field(rule, rf) == 0);
 	strlcpy(qp.comm, "ssh", sizeof(qp.comm));
 	assert(quark_ruleset_match(&ruleset, &qev) == rule);
+	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
+/*
+ * process.name matches the last component of the executable, at any
+ * length, with one * as a wildcard, and nothing without an executable.
+ * busybox run as /bin/sh has the name busybox and the task name sh.
+ */
+int
+t_rule_process_name(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_event	 qev;
+	struct quark_process	 qp;
+	struct quark_ruleset	 ruleset;
+	char			 exe[PATH_MAX], fields[PATH_MAX];
+	size_t			 i;
+	const struct {
+		const char	*exe;
+		const char	*comm;
+		const char	*fields;
+		int		 match;
+	} cases[] = {
+		{ "/bin/busybox", "sh", "process.name busybox",		1 },
+		{ "/bin/busybox", "sh", "process.comm sh",		1 },
+		{ "/bin/busybox", "sh", "process.exe /bin/busybox",	1 },
+		{ "/bin/busybox", "sh", "process.exe /bin/busybox "
+		    "process.name busybox process.comm sh",		1 },
+		/* The two names swapped */
+		{ "/bin/busybox", "sh", "process.name sh",		0 },
+		{ "/bin/busybox", "sh", "process.comm busybox",		0 },
+		/* The name, not the path */
+		{ "/bin/busybox", "sh", "process.name /bin/busybox",	0 },
+		{ "/bin/busybox", "sh", "process.name bin/busybox",	0 },
+		{ "/bin/busybox", "sh", "process.name */busybox",	0 },
+		{ "/bin/busybox", "sh", "process.name busy",		0 },
+		{ "/bin/busybox", "sh", "process.name box",		0 },
+		{ "/bin/busybox", "sh", "process.name Busybox",		0 },
+		/* Wildcards and lists */
+		{ "/usr/bin/python3.12", "python3", "process.name py*", 1 },
+		{ "/usr/bin/python3.12", "python3", "process.name *.12", 1 },
+		{ "/usr/bin/python3.12", "python3", "process.name py*12", 1 },
+		{ "/usr/bin/python3.12", "python3", "process.name *",	1 },
+		{ "/usr/bin/python3.12", "python3", "process.name python3", 0 },
+		{ "/usr/bin/python3.12", "python3",
+		    "process.name { perl python3.12 }",			1 },
+		{ "/usr/bin/python3.12", "python3",
+		    "process.name { perl python3 }",			0 },
+		/* Longer than a task name, which is cut at 15 bytes */
+		{ "/usr/lib/systemd/systemd-journald", "systemd-journal",
+		    "process.name systemd-journald",			1 },
+		{ "/usr/lib/systemd/systemd-journald", "systemd-journal",
+		    "process.name systemd-journal",			0 },
+		{ "/usr/lib/systemd/systemd-journald", "systemd-journal",
+		    "process.comm systemd-journal",			1 },
+		{ "/usr/lib/systemd/systemd-journald", "systemd-journal",
+		    "process.name systemd-journal*",			1 },
+		/* An executable without a / is its own name */
+		{ "busybox", "sh", "process.name busybox",		1 },
+		/* No name in a path that ends with a / */
+		{ "/usr/bin/", "x", "process.name *",			0 },
+	};
+
+	bzero(&qev, sizeof(qev));
+	bzero(&qp, sizeof(qp));
+	qp.pid = 1;
+	qp.flags = QUARK_F_PROC;
+	qev.process = &qp;
+	qev.events = QUARK_EV_EXEC;
+
+	for (i = 0; i < nitems(cases); i++) {
+		strlcpy(exe, cases[i].exe, sizeof(exe));
+		qp.exe = exe;
+		strlcpy(qp.comm, cases[i].comm, sizeof(qp.comm));
+		expect_rule(cases[i].exe, &qev, cases[i].match, "%s",
+		    cases[i].fields);
+	}
+
+	/* A name of 200 bytes, as in a path of PATH_MAX */
+	memset(exe, 'a', sizeof(exe));
+	exe[0] = '/';
+	exe[201] = 0;
+	snprintf(fields, sizeof(fields), "process.name %s", exe + 1);
+	expect_rule("long", &qev, 1, "%s", fields);
+	fields[strlen(fields) - 1] = 0;
+	expect_rule("long", &qev, 0, "%s", fields);
+	expect_rule("long", &qev, 1, "%s*", fields);
+
+	/*
+	 * No executable, as for a kernel thread: no name, but a task name,
+	 * and no process at all
+	 */
+	qp.exe = NULL;
+	strlcpy(qp.comm, "kworker/0:1", sizeof(qp.comm));
+	expect_rule("no exe", &qev, 0, "process.name *");
+	expect_rule("no exe", &qev, 0, "process.name kworker*");
+	expect_rule("no exe", &qev, 1, "process.comm kworker/*");
+	qev.process = NULL;
+	expect_rule("no process", &qev, 0, "process.name *");
+	qev.process = &qp;
+
+	/* An except line, and no executable */
+	ruleset_from_string(&ruleset,
+	    "tag log {\n"
+	    "\texcept on process.name sshd\n"
+	    "\ton process.name { *sh sshd }\n"
+	    "}\n");
+	strlcpy(exe, "/bin/bash", sizeof(exe));
+	qp.exe = exe;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	assert(qev.tags == QUARK_TAG_LOG);
+	strlcpy(exe, "/usr/sbin/sshd", sizeof(exe));
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	assert(qev.tags == 0);
+	qp.exe = NULL;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	assert(qev.tags == 0);
 	quark_ruleset_clear(&ruleset);
 
 	return (0);

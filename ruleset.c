@@ -80,6 +80,8 @@ const struct rule_field_def rule_field_defs[] = {
 	    RFF_KPROBE, operation_words },
 	{ QUARK_RF_PROCESS_COMM,	"process.comm",		RFK_WILD,
 	    RFF_KPROBE | RFF_COMM, NULL },
+	{ QUARK_RF_PROCESS_NAME,	"process.name",		RFK_WILD,
+	    RFF_KPROBE, NULL },
 	{ 0 }
 };
 
@@ -280,6 +282,7 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
     struct quark_event *qev)
 {
 	const struct quark_process	*qp;
+	const char			*name;
 
 	qp = qev->process;
 
@@ -311,6 +314,10 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 	case QUARK_RF_PROCESS_COMM:
 		if (qp != NULL && qp->comm[0] != 0)
 			return (path_match(field, qp->comm));
+		break;
+	case QUARK_RF_PROCESS_NAME:
+		if (qp != NULL && (name = process_name(qp)) != NULL)
+			return (path_match(field, name));
 		break;
 	case QUARK_RF_FILEPATH:
 		if (qev->file != NULL)

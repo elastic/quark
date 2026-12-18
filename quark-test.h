@@ -58,5 +58,6 @@ int t_rule_container_image(const struct test *, struct quark_queue_attr *);
 int t_rule_process_operation(const struct test *, struct quark_queue_attr *);
 int t_rule_process_events(const struct test *, struct quark_queue_attr *);
 int t_rule_process_comm(const struct test *, struct quark_queue_attr *);
+int t_rule_process_name(const struct test *, struct quark_queue_attr *);
 
 #endif

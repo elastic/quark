@@ -2041,6 +2041,25 @@ process_container_id(struct quark_process *qp)
 }
 
 /*
+ * The file name of the executable, its last component, or NULL without an
+ * executable, as for a kernel thread. Unlike comm it is never cut short.
+ */
+const char *
+process_name(const struct quark_process *qp)
+{
+	const char	*name;
+
+	if (qp->exe == NULL)
+		return (NULL);
+	if ((name = strrchr(qp->exe, '/')) != NULL)
+		name++;
+	else
+		name = qp->exe;
+
+	return (*name == 0 ? NULL : name);
+}
+
+/*
  * Reset the data derived from qp->cgroup. link_container_data() relinks
  * the container lazily.
  */
