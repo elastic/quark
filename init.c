@@ -133,6 +133,8 @@ main(int argc, char *argv[])
 
 		if (mkdir("/dev/shm", 0777) == -1)
 			err(1, "mkdir /dev/shm");
+		if (mkdir("/dev/pts", 0755) == -1 && errno != EEXIST)
+			err(1, "mkdir /dev/pts");
 		if (mkdir("/tmp", 0777) == -1)
 			err(1, "mkdir /tmp");
 		if (mkdir("/proc", 0666) == -1)
@@ -142,6 +144,12 @@ main(int argc, char *argv[])
 
 		if (mount("tmpfs", "/dev/shm", "tmpfs", MS_NODEV, NULL) == -1)
 			err(1, "mount /dev/shm");
+		/*
+		 * The pseudo terminals of posix_openpt(3): since Linux 4.7
+		 * /dev/ptmx makes them in the devpts on /dev/pts.
+		 */
+		if (mount("devpts", "/dev/pts", "devpts", 0, NULL) == -1)
+			err(1, "mount /dev/pts");
 		if (mount("tmpfs", "/tmp", "tmpfs", 0, NULL) == -1)
 			err(1, "mount /tmp");
 		if (mount("proc", "/proc", "proc", 0, NULL) == -1)
