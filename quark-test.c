@@ -8670,6 +8670,13 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 	size_t			  j;
 	char			**s;
 	char			  parser_error[1024];
+	FILE			 *in;
+	char *partial_cases[] = {
+		"pass on an",
+		"pass on pod.name \"a",
+		"pass on pod.name a\\",
+		NULL
+	};
 	char *good_cases[] = {
 		"drop on any",
 		"pass on any\n",
@@ -8995,6 +9002,38 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		quark_ruleset_clear(&ruleset);
 	}
 
+	/* A read error used to loop forever in the lexer. */
+	alarm(5);
+	/* A directory opens for reading on Linux, but the read fails. */
+	if ((in = fopen("/", "r")) == NULL)
+		err(1, "fopen /");
+	parser_error[0] = 0;
+	assert(quark_ruleset_parse(&ruleset, in, parser_error,
+	    sizeof(parser_error)) == -1);
+	assert(strstr(parser_error, "input error reading config") != NULL);
+	fclose(in);
+
+	/* Leave the writer open so the next read fails with EAGAIN mid-word. */
+	for (s = partial_cases; *s != NULL; s++) {
+		int	pfd[2];
+
+		if (pipe2(pfd, O_NONBLOCK) == -1)
+			err(1, "pipe2");
+		if (qwrite(pfd[1], *s, strlen(*s)) == -1)
+			err(1, "qwrite");
+		if ((in = fdopen(pfd[0], "r")) == NULL)
+			err(1, "fdopen");
+		parser_error[0] = 0;
+		if (quark_ruleset_parse(&ruleset, in, parser_error,
+		    sizeof(parser_error)) != -1 ||
+		    strstr(parser_error, "input error reading config") == NULL)
+			errx(1, "expected read error after %s, got %s",
+			    *s, parser_error);
+		fclose(in);
+		close(pfd[1]);
+	}
+	alarm(0);
+
 	/* Common mistakes after a field get their own error message */
 	for (j = 0; error_cases[j].rules != NULL; j++) {
 		parser_error[0] = 0;
@@ -9087,7 +9126,7 @@ t_rule_values(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_process	 qp;
 	struct quark_file	 file;
 	struct quark_rule	*rule;
-	struct quark_rule_field	 rfs[3];
+	struct quark_rule_field	 rf, rfs[3];
 	struct quark_ruleset	 ruleset;
 	char			 exe[] = "/usr/bin/curl";
 	u32			 pid;
@@ -9270,6 +9309,28 @@ t_rule_values(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_rule_match_field(rule, rfs[2]) == 0);
 	assert(rule->n_conds == 2);
 	assert(rule->conds[1].n_values == 1);
+	quark_ruleset_clear(&ruleset);
+
+	/* A task name must fit in comm, including the terminating NUL. */
+	quark_ruleset_init(&ruleset);
+	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_PASS, 0);
+	assert(rule != NULL);
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_COMM;
+	errno = 0;
+	assert(quark_rule_match_field(rule, rf) == -1);
+	assert(errno == EINVAL);
+	memset(rf.comm, 'a', sizeof(rf.comm));
+	errno = 0;
+	assert(quark_rule_match_field(rule, rf) == -1);
+	assert(errno == EINVAL);
+	assert(rule->n_conds == 0);
+	rf.comm[sizeof(rf.comm) - 1] = 0;
+	assert(quark_rule_match_field(rule, rf) == 0);
+	strlcpy(qp.comm, rf.comm, sizeof(qp.comm));
+	assert(quark_ruleset_match(&ruleset, &qev) == rule);
+	qp.comm[0] = 'b';
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
 	quark_ruleset_clear(&ruleset);
 
 	return (0);
