@@ -40,21 +40,17 @@ typedef struct {
 } quark_yystype;
 #define QUARK_STYPE quark_yystype
 
-void	quark_error(struct quark_parser_ctx *, const struct rule_field_def **,
-	    const char *);
-int	quark_lex(YYSTYPE *, struct quark_parser_ctx *,
-	    const struct rule_field_def **);
-static void	parse_error(struct quark_parser_ctx *, const char *, ...)
-		    __attribute__((format(printf, 2, 3)));
+void	quark_error(struct quark_parser_ctx *, const char *fmt, ...);
+int	quark_lex(YYSTYPE *, struct quark_parser_ctx *);
 static int	push_value(struct quark_parser_ctx *, const char *);
 static int	add_values(struct quark_parser_ctx *,
 		    const struct rule_field_def *);
 static int	is_text_field(const struct rule_field_def *);
 static int	is_wild_field(const struct rule_field_def *);
 
-#define ABORT(_fmt, ...) do {				\
-	parse_error(ctx, _fmt, ##__VA_ARGS__);		\
-	YYABORT;					\
+#define ABORT(_fmt, ...) do {			\
+	yyerror(ctx, _fmt, ##__VA_ARGS__);	\
+	YYABORT;				\
 } while (0)
 
 %}
@@ -63,11 +59,8 @@ static int	is_wild_field(const struct rule_field_def *);
 %define api.pure
 %define api.prefix {quark_}
 %define parse.error verbose
-/* lookahead is the field of the last token read, see quark_error() */
 %parse-param {struct quark_parser_ctx *ctx}
-%parse-param {const struct rule_field_def **lookahead}
 %lex-param {struct quark_parser_ctx *ctx}
-%lex-param {const struct rule_field_def **lookahead}
 %initial-action {
 	bzero(&$$, sizeof($$));
 }
@@ -344,12 +337,8 @@ num_u64:	STRING {
 %%
 #undef ABORT
 
-/*
- * Keep the first error, with the line and column that the lexer is at. The
- * parser stops at it, see ABORT.
- */
-static void
-parse_error(struct quark_parser_ctx *ctx, const char *fmt, ...)
+void
+quark_error(struct quark_parser_ctx *ctx, const char *fmt, ...)
 {
 	va_list va;
 	char	fmtbuf[1024];
@@ -365,77 +354,6 @@ parse_error(struct quark_parser_ctx *ctx, const char *fmt, ...)
 	    ctx->lineno + 1, ctx->colno + 1);
 	vsnprintf(ctx->errorbuf, sizeof(ctx->errorbuf), fmtbuf, va);
 	va_end(va);
-}
-
-/* If a token name in a message of bison is one that a field name reads as */
-static int
-is_field_token(const char *name, size_t len)
-{
-	return ((len == strlen("FIELD") && !strncmp(name, "FIELD", len)) ||
-	    (len == strlen("FLAG") && !strncmp(name, "FLAG", len)));
-}
-
-/* If a list of token names of bison, as in "ON or FIELD", has a field */
-static int
-lists_field(const char *list)
-{
-	const char	*next;
-	size_t		 len;
-
-	for (;;) {
-		if ((next = strstr(list, " or ")) != NULL)
-			len = next - list;
-		else
-			len = strlen(list);
-		if (is_field_token(list, len))
-			return (1);
-		if (next == NULL)
-			return (0);
-		list = next + strlen(" or ");
-	}
-}
-
-/*
- * The syntax errors of bison, which name tokens, as in "syntax error,
- * unexpected FIELD, expecting ON". Every field name reads as FIELD or FLAG,
- * so name the field read instead, in capitals with _ for each dot, as in
- * PROCESS_PID for process.pid. Leave out a list of expected tokens that
- * has a field: a field there stands for any of them, too many to list.
- */
-void
-quark_error(struct quark_parser_ctx *ctx,
-    const struct rule_field_def **lookahead, const char *msg)
-{
-	static const char	 unexpected[] = "syntax error, unexpected ";
-	static const char	 expecting[] = ", expecting ";
-	const char		*token, *list, *p;
-	char			 buf[sizeof(ctx->errorbuf)];
-	size_t			 len, token_len;
-
-	if (strncmp(msg, unexpected, strlen(unexpected)) != 0) {
-		parse_error(ctx, "%s", msg);
-		return;
-	}
-	token = msg + strlen(unexpected);
-	if ((list = strstr(token, expecting)) != NULL)
-		token_len = list - token;
-	else
-		token_len = strlen(token);
-
-	len = strlcpy(buf, unexpected, sizeof(buf));
-	if (is_field_token(token, token_len) && *lookahead != NULL) {
-		for (p = (*lookahead)->name; *p != 0 &&
-		    len < sizeof(buf) - 1; p++)
-			buf[len++] = *p == '.' ? '_' :
-			    toupper((unsigned char)*p);
-		buf[len] = 0;
-	} else
-		snprintf(buf + len, sizeof(buf) - len, "%.*s", (int)token_len,
-		    token);
-	if (list != NULL && !lists_field(list + strlen(expecting)))
-		strlcat(buf, list, sizeof(buf));
-
-	parse_error(ctx, "%s", buf);
 }
 
 /*
@@ -465,7 +383,7 @@ u32_from_string(struct quark_parser_ctx *ctx, const char *str, u32 *n)
 
 	*n = strtonum(str, 0, UINT32_MAX, &errstr);
 	if (errstr != NULL) {
-		parse_error(ctx, "bad number: %s: %s", str, errstr);
+		yyerror(ctx, "bad number: %s: %s", str, errstr);
 		return (-1);
 	}
 
@@ -502,7 +420,7 @@ value_from_string(struct quark_parser_ctx *ctx,
 			if (*p == '.')
 				*p = ' ';
 		}
-		parse_error(ctx, "bad %s: %s", what, str);
+		yyerror(ctx, "bad %s: %s", what, str);
 		return (-1);
 	case RFK_WILD:
 		/* Copied by quark_rule_match_field_list() */
@@ -514,7 +432,7 @@ value_from_string(struct quark_parser_ctx *ctx,
 		return (0);
 	case RFK_POISON:
 		if (strtou64(&rf->poison_tag, str, 10) == -1) {
-			parse_error(ctx, "bad number: %s", str);
+			yyerror(ctx, "bad number: %s", str);
 			return (-1);
 		}
 		return (0);
@@ -524,7 +442,7 @@ value_from_string(struct quark_parser_ctx *ctx,
 	}
 
 	/* The grammar gives no values to the others */
-	parse_error(ctx, "parser bug, bad field code %llu", fd->code);
+	yyerror(ctx, "parser bug, bad field code %llu", fd->code);
 
 	return (-1);
 }
@@ -542,7 +460,7 @@ add_values(struct quark_parser_ctx *ctx, const struct rule_field_def *fd)
 
 	r = -1;
 	if ((rfs = calloc(ctx->n_strs, sizeof(*rfs))) == NULL) {
-		parse_error(ctx, "%s", strerror(errno));
+		yyerror(ctx, "%s", strerror(errno));
 		goto done;
 	}
 	for (i = 0; i < ctx->n_strs; i++) {
@@ -550,7 +468,7 @@ add_values(struct quark_parser_ctx *ctx, const struct rule_field_def *fd)
 			goto done;
 	}
 	if (quark_rule_match_field_list(ctx->cur_rule, rfs, ctx->n_strs) == -1) {
-		parse_error(ctx, "can't add match field");
+		yyerror(ctx, "can't add match field");
 		goto done;
 	}
 	r = 0;
@@ -663,14 +581,13 @@ static struct keyword {
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-#define ABORT(_fmt, ...) do {				\
-	parse_error(ctx, _fmt, ##__VA_ARGS__);		\
-	goto eof;					\
+#define ABORT(_fmt, ...) do {			\
+	yyerror(ctx, _fmt, ##__VA_ARGS__);	\
+	goto eof;				\
 } while (0)
 
 int
-quark_lex(YYSTYPE *lvalp, struct quark_parser_ctx *ctx,
-    const struct rule_field_def **lookahead)
+quark_lex(YYSTYPE *lvalp, struct quark_parser_ctx *ctx)
 {
 	const struct rule_field_def *fd;
 	char buf[4096], *ebuf, *p;
@@ -678,7 +595,6 @@ quark_lex(YYSTYPE *lvalp, struct quark_parser_ctx *ctx,
 	unsigned long qpos = 0;
 	size_t i;
 
-	*lookahead = NULL;
 	if (ctx->sentnl)
 		goto eof;
 
@@ -814,7 +730,6 @@ eow:
 		if ((fd = rule_field_def_by_name(buf)) != NULL) {
 			lvalp->str = fd->name;
 			lvalp->fd = fd;
-			*lookahead = fd;
 			return (fd->kind == RFK_NONE ? FLAG : FIELD);
 		}
 	}

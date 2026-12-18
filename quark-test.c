@@ -36,7 +36,6 @@
 #include <arpa/inet.h>
 
 #include <assert.h>
-#include <ctype.h>
 #include <dirent.h>
 #include <err.h>
 #include <errno.h>
@@ -9575,8 +9574,9 @@ check_rule_field_hints(const struct rule_field_def *fd)
  * Each name of the rule language in want_fields[] reads as its field, with a
  * value of the kind of its row, and is a value only when quoted, as the
  * keyword cases of t_rule_parser() check for each keyword. The syntax errors
- * of bison name the field in capitals, with _ for each dot, and the hints of
- * the errors on its value follow its kind, see check_rule_field_hints().
+ * of bison name it by its token: FIELD, FLAG if it takes no value, or POISON.
+ * The hints of the errors on its value follow its kind, see
+ * check_rule_field_hints().
  */
 static int
 t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
@@ -9584,15 +9584,16 @@ t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
 	const struct rule_field_def	*fd;
 	struct quark_ruleset		 ruleset;
 	struct quark_rule_field		*v;
-	char				 rules[256], want[256], token[64];
-	size_t				 i;
+	const char			*token;
+	char				 rules[256], want[256];
 
 	for (fd = want_fields; fd->code != 0; fd++) {
 		if (fd->flags & RFF_API) {
 			snprintf(rules, sizeof(rules), "drop on %s sh\n",
 			    fd->name);
 			check_parse_error(rules, "syntax error, unexpected "
-			    "STRING at line 1 column");
+			    "STRING, expecting POISON or ANY or FIELD or FLAG "
+			    "at line 1 column");
 			continue;
 		}
 		check_rule_field_hints(fd);
@@ -9651,11 +9652,13 @@ t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
 		assert(!strcmp(v->wild.pre, fd->name));
 		quark_ruleset_clear(&ruleset);
 
-		/* In the syntax errors, as PROCESS_PID */
-		for (i = 0; fd->name[i] != 0 && i < sizeof(token) - 1; i++)
-			token[i] = fd->name[i] == '.' ? '_' :
-			    toupper((unsigned char)fd->name[i]);
-		token[i] = 0;
+		/* In the syntax errors, as its token */
+		if (fd->kind == RFK_NONE)
+			token = "FLAG";
+		else if (fd->code == QUARK_RF_POISON)
+			token = "POISON";
+		else
+			token = "FIELD";
 		snprintf(rules, sizeof(rules), "drop %s\n", fd->name);
 		snprintf(want, sizeof(want), "quark_parse: syntax error, "
 		    "unexpected %s, expecting ON at line 1 column %zu", token,
@@ -9668,11 +9671,13 @@ t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
 		check_parse_error(rules, want);
 	}
 
-	/* A list of expected tokens with the fields in it is left out */
+	/* A list of expected tokens names the fields FIELD and FLAG */
 	check_parse_error("drop on\n", "quark_parse: syntax error, "
-	    "unexpected '\\n' at line 1 column 8");
+	    "unexpected '\\n', expecting POISON or ANY or FIELD or FLAG at "
+	    "line 1 column 8");
 	check_parse_error("tag log {\n\texcept on\n}\n", "quark_parse: syntax "
-	    "error, unexpected '\\n' at line 2 column 11");
+	    "error, unexpected '\\n', expecting POISON or FIELD or FLAG at "
+	    "line 2 column 11");
 
 	return (0);
 }

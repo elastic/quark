@@ -158,20 +158,16 @@ int
 quark_ruleset_parse(struct quark_ruleset *ruleset, FILE *in,
     char *err_buf, size_t err_buf_len)
 {
-	struct quark_parser_ctx		 ctx;
-	const struct rule_field_def	*lookahead;
-	size_t				 i;
-	int				 quark_parse(struct quark_parser_ctx *,
-					     const struct rule_field_def **);
+	struct quark_parser_ctx	 ctx;
+	size_t			 i;
+	int			 quark_parse(struct quark_parser_ctx *);
 
 	quark_ruleset_init(ruleset);
 	bzero(&ctx, sizeof(ctx));
 	ctx.in = in;
 	ctx.ruleset = ruleset;
 
-	/* The field of the last token read, for the syntax errors */
-	lookahead = NULL;
-	quark_parse(&ctx, &lookahead);
+	quark_parse(&ctx);
 
 	/* Free up parser arena */
 	for (i = 0; i < ctx.n_allocs; i++)
