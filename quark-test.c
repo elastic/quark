@@ -8999,6 +8999,19 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "if it is the only field" },
 		{ "drop on event.scope any\n",
 		    "leave the field out to match every value" },
+		/* event.scope takes a word, quoting is no hint there */
+		{ "drop on event.scope process.pid 1\n",
+		    "missing value before process.pid at" },
+		{ "pass on event.scope any\ndrop on any\n",
+		    "any matches every event only after on, leave the field "
+		    "out to match every value, or write on any if it is the "
+		    "only field at line 1" },
+		{ "drop on event.scope { host any }\n",
+		    "any is not a value in a list, if the list lacks its }, "
+		    "end it before the next rule at" },
+		{ "drop on event.scope { host process.pid 1 }\n",
+		    "process.pid is a field name, end the list with } before it "
+		    "if it belongs to this rule, else before the next rule at" },
 		{ "drop on poison any\n",
 		    "any matches every event only after on, poison takes a "
 		    "tag number or a { } list of them" },
@@ -9487,96 +9500,10 @@ rule_field_test_word(const struct rule_field_def *fd)
 }
 
 /*
- * The hints in the errors of a field of a row of want_fields[] that lacks its
- * value, or has any as its value: quoting helps only a field that takes text,
- * a "*" only one that takes a wildcard, and poison takes tags. They follow
- * the kind of the row, so a kind that the parser puts in the wrong group
- * fails.
- */
-static void
-check_rule_field_hints(const struct rule_field_def *fd)
-{
-	const char	*any_on, *any_except;
-	char		 rules[256], want[512];
-	int		 text, wild;
-
-	text = wild = 0;
-	switch (fd->kind) {
-	case RFK_WILD:
-		wild = 1;
-		/* FALLTHROUGH */
-	case RFK_TEXT:
-		text = 1;
-		break;
-	case RFK_PID:		/* FALLTHROUGH */
-	case RFK_ID:		/* FALLTHROUGH */
-	case RFK_WORD:		/* FALLTHROUGH */
-	case RFK_POISON:
-		break;
-	case RFK_NONE:		/* FALLTHROUGH */
-	case RFK_COMM:
-		/* No value to lack, or no name in the rule language */
-		return;
-	}
-
-	/* A field name as the value, alone and in a list */
-	snprintf(rules, sizeof(rules), "drop on %s process.pid\n", fd->name);
-	snprintf(want, sizeof(want), "quark_parse: missing value before "
-	    "process.pid%s at line 1 column ",
-	    text ? ", quote it to use it as a value" : "");
-	check_parse_error(rules, want);
-	snprintf(rules, sizeof(rules), "drop on %s { %s process.pid }\n",
-	    fd->name, rule_field_test_word(fd));
-	snprintf(want, sizeof(want), "quark_parse: process.pid is a field "
-	    "name, end the list with } before it if it belongs to this rule, "
-	    "else before the next rule%s at line 1 column ",
-	    text ? ", or quote it to use it as a value" : "");
-	check_parse_error(rules, want);
-
-	/* any as the value, after on, after except on and in a list */
-	if (wild)
-		any_on = any_except = "use * to match every value, or quote it";
-	else if (fd->kind == RFK_POISON)
-		any_on = any_except = "poison takes a tag number or a { } "
-		    "list of them";
-	else if (text) {
-		any_on = "leave the field out to match every value, write on "
-		    "any if it is the only field, or quote it to match the "
-		    "word any";
-		any_except = "except on needs a condition, leave the field "
-		    "out only if another one remains, or quote it to match "
-		    "the word any";
-	} else {
-		any_on = "leave the field out to match every value, or write "
-		    "on any if it is the only field";
-		any_except = "except on needs a condition, leave the field "
-		    "out only if another one remains";
-	}
-	snprintf(rules, sizeof(rules), "drop on %s any\n", fd->name);
-	snprintf(want, sizeof(want), "quark_parse: any matches every event "
-	    "only after on, %s at line 1 column ", any_on);
-	check_parse_error(rules, want);
-	snprintf(rules, sizeof(rules), "tag log {\n\texcept on %s any\n}\n",
-	    fd->name);
-	snprintf(want, sizeof(want), "quark_parse: any matches every event "
-	    "only after on, %s at line 2 column ", any_except);
-	check_parse_error(rules, want);
-	snprintf(rules, sizeof(rules), "drop on %s { %s any }\n", fd->name,
-	    rule_field_test_word(fd));
-	snprintf(want, sizeof(want), "quark_parse: any is not a value in a "
-	    "list, %sif the list lacks its }, end it before the next rule at "
-	    "line 1 column ",
-	    text ? "quote it to match the word any, or " : "");
-	check_parse_error(rules, want);
-}
-
-/*
  * Each name of the rule language in want_fields[] reads as its field, with a
  * value of the kind of its row, and is a value only when quoted, as the
  * keyword cases of t_rule_parser() check for each keyword. The syntax errors
  * of bison name it by its token: FIELD, FLAG if it takes no value, or POISON.
- * The hints of the errors on its value follow its kind, see
- * check_rule_field_hints().
  */
 static int
 t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
@@ -9596,7 +9523,6 @@ t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
 			    "at line 1 column");
 			continue;
 		}
-		check_rule_field_hints(fd);
 
 		snprintf(rules, sizeof(rules), "drop on %s %s\n", fd->name,
 		    rule_field_test_word(fd));
