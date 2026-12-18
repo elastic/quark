@@ -2308,6 +2308,68 @@ t_fork_exec_exit_rel(const struct test *t, struct quark_queue_attr *qa)
 	return (fork_exec_exit(t, qa, 1));
 }
 
+/*
+ * The kprobe exec connector supplies the new task name and the terminal
+ * acquired after fork. Keep the exit separate or it could supply both.
+ */
+static int
+t_kprobe_exec_task(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	const struct quark_process	*qp;
+	struct stat			 st;
+	const char			*slave = NULL;
+	int				 master = -1, status;
+	pid_t				 child;
+
+	/* The test initramfs doesn't mount devpts. */
+	if (getenv("QUARK_INITRAMFS") == NULL) {
+		master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+		if (master == -1)
+			err(1, "posix_openpt");
+		if (grantpt(master) == -1 || unlockpt(master) == -1)
+			err(1, "grantpt or unlockpt");
+		if ((slave = ptsname(master)) == NULL || stat(slave, &st) == -1)
+			err(1, "stat pty");
+	}
+
+	qa->flags |= QQ_MIN_AGG;
+	if (quark_queue_open(&qq, qa) == -1)
+		err(1, "quark_queue_open");
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		if (setsid() == -1)
+			err(1, "setsid");
+		if (slave != NULL && open(slave, O_RDWR) == -1)
+			err(1, "open pty");
+		execl("/usr/bin/true", "true", (char *)NULL);
+		execl("/bin/true", "true", (char *)NULL);
+		err(1, "execl true");
+	}
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+	do {
+		qev = drain_for_pid(&qq, child);
+	} while (!(qev->events & QUARK_EV_EXEC));
+	assert(!(qev->events & QUARK_EV_EXIT));
+	qp = qev->process;
+	assert(qp->flags & QUARK_F_PROC);
+	assert(!strcmp(qp->comm, "true"));
+	assert(qp->proc_sid == (u32)child);
+	if (slave != NULL) {
+		assert(qp->proc_tty_major == major(st.st_rdev));
+		assert(qp->proc_tty_minor == minor(st.st_rdev));
+		close(master);
+	}
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
 static int
 sysfs_write(const char *path, const char *val)
 {
@@ -11655,6 +11717,7 @@ struct test all_tests[] = {
 	T_KPROBE(t_proc_exe_deleted),
 	T_EBPF(t_fork_exec_exit),
 	T_KPROBE(t_fork_exec_exit),
+	T_KPROBE(t_kprobe_exec_task),
 	T_EBPF(t_fork_exec_exit_rel),
 	T_EBPF(t_env_max),
 	T_KPROBE(t_exec_long_path),
