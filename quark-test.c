@@ -36,6 +36,7 @@
 #include <arpa/inet.h>
 
 #include <assert.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <err.h>
 #include <errno.h>
@@ -9083,7 +9084,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 	 * Every keyword of parse.y as a value: alone, in a list and
 	 * quoted. A plain value word loads, a field name and any fail,
 	 * quoted or escaped every keyword is a value. Keep in sync with
-	 * keywords[].
+	 * keywords[] and the names of rule_field_defs[], which
+	 * t_rule_field_names() checks too.
 	 */
 	for (j = 0; keyword_cases[j].word != NULL; j++) {
 		const char	*w = keyword_cases[j].word;
@@ -9360,6 +9362,145 @@ t_rule_values(const struct test *t, struct quark_queue_attr *qa)
 	assert(rule->n_conds == 2);
 	assert(rule->conds[1].n_values == 1);
 	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
+/* Error when the parse of rules doesn't fail with an error that has want */
+static void
+check_parse_error(char *rules, const char *want)
+{
+	struct quark_ruleset	ruleset;
+	char			parser_error[1024];
+
+	parser_error[0] = 0;
+	quark_ruleset_init(&ruleset);
+	if (ruleset_from_string1(&ruleset, rules, parser_error,
+	    sizeof(parser_error)) == 0)
+		errx(1, "should have failed: %s", rules);
+	if (strstr(parser_error, want) == NULL)
+		errx(1, "%s: want %s, got %s", rules, want, parser_error);
+	quark_ruleset_clear(&ruleset);
+}
+
+/*
+ * Each name of the rule language in the field table reads as its field, with
+ * a value of its kind, and is a value only when quoted, as the keyword cases
+ * of t_rule_parser() check for each keyword. The syntax errors of bison name
+ * the field in capitals, with _ for each dot.
+ */
+static int
+t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
+{
+	const struct rule_field_def	*fd;
+	struct quark_ruleset		 ruleset;
+	struct quark_rule_field		*v;
+	const char			*value;
+	char				 rules[256], want[256], token[64];
+	size_t				 i;
+
+	for (fd = rule_field_defs; fd->code != 0; fd++) {
+		if (fd->flags & RFF_API) {
+			snprintf(rules, sizeof(rules), "drop on %s sh\n",
+			    fd->name);
+			check_parse_error(rules, "syntax error, unexpected "
+			    "STRING at line 1 column");
+			continue;
+		}
+
+		switch (fd->kind) {
+		case RFK_NONE:
+			value = "";
+			break;
+		case RFK_PID:		/* FALLTHROUGH */
+		case RFK_ID:		/* FALLTHROUGH */
+		case RFK_POISON:
+			value = "7";
+			break;
+		case RFK_WORD:
+			value = fd->words[0].word;
+			break;
+		case RFK_WILD:		/* FALLTHROUGH */
+		case RFK_TEXT:
+			value = "a*";
+			break;
+		default:
+			errx(1, "%s: no value of kind %d", fd->name, fd->kind);
+		}
+		snprintf(rules, sizeof(rules), "drop on %s %s\n", fd->name,
+		    value);
+		ruleset_from_string(&ruleset, rules);
+		assert(ruleset.n_rules == 1);
+		assert(ruleset.rules[0].n_conds == 1);
+		if (ruleset.rules[0].conds[0].code != fd->code ||
+		    ruleset.rules[0].conds[0].n_values != 1)
+			errx(1, "%s: bad field", rules);
+		v = &ruleset.rules[0].conds[0].values[0];
+		assert(v->code == fd->code);
+		switch (fd->kind) {
+		case RFK_PID:
+			assert(v->pid == 7);
+			break;
+		case RFK_ID:
+			assert(v->id == 7);
+			break;
+		case RFK_POISON:
+			assert(v->poison_tag == 7);
+			break;
+		case RFK_WORD:
+			assert(v->id == fd->words[0].value);
+			break;
+		case RFK_WILD:
+			assert(!strcmp(v->wild.pre, "a"));
+			assert(v->wild.pre_len == 1 && v->wild.post_len == 0);
+			break;
+		case RFK_TEXT:
+			assert(!strcmp(v->text, "a*"));
+			break;
+		default:
+			break;
+		}
+		quark_ruleset_clear(&ruleset);
+
+		/* As a value, it needs quotes */
+		snprintf(rules, sizeof(rules), "drop on pod.name %s\n",
+		    fd->name);
+		snprintf(want, sizeof(want), "missing value before %s",
+		    fd->name);
+		check_parse_error(rules, want);
+		snprintf(rules, sizeof(rules), "drop on pod.name { a %s }\n",
+		    fd->name);
+		snprintf(want, sizeof(want), "%s is a field name", fd->name);
+		check_parse_error(rules, want);
+		snprintf(rules, sizeof(rules), "drop on pod.name \"%s\"\n",
+		    fd->name);
+		ruleset_from_string(&ruleset, rules);
+		v = &ruleset.rules[0].conds[0].values[0];
+		assert(!strcmp(v->wild.pre, fd->name));
+		quark_ruleset_clear(&ruleset);
+
+		/* In the syntax errors, as PROCESS_PID */
+		for (i = 0; fd->name[i] != 0 && i < sizeof(token) - 1; i++)
+			token[i] = fd->name[i] == '.' ? '_' :
+			    toupper((unsigned char)fd->name[i]);
+		token[i] = 0;
+		snprintf(rules, sizeof(rules), "drop %s\n", fd->name);
+		snprintf(want, sizeof(want), "quark_parse: syntax error, "
+		    "unexpected %s, expecting ON at line 1 column %zu", token,
+		    strlen("drop ") + strlen(fd->name) + 1);
+		check_parse_error(rules, want);
+		snprintf(rules, sizeof(rules), "drop on any %s\n", fd->name);
+		snprintf(want, sizeof(want), "quark_parse: syntax error, "
+		    "unexpected %s, expecting '\\n' at line 1 column %zu",
+		    token, strlen("drop on any ") + strlen(fd->name) + 1);
+		check_parse_error(rules, want);
+	}
+
+	/* A list of expected tokens with the fields in it is left out */
+	check_parse_error("drop on\n", "quark_parse: syntax error, "
+	    "unexpected '\\n' at line 1 column 8");
+	check_parse_error("tag log {\n\texcept on\n}\n", "quark_parse: syntax "
+	    "error, unexpected '\\n' at line 2 column 11");
 
 	return (0);
 }
@@ -11980,6 +12121,7 @@ struct test all_tests[] = {
 	T_EBPF(t_rule_id),
 	T_EBPF(t_rule_parser),
 	T(t_rule_values),
+	T(t_rule_field_names),
 	T(t_rule_tag),
 	T(t_rule_tag_delivery),
 	T(t_rule_tag_api),

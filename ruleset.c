@@ -23,8 +23,10 @@ static const struct rule_field_word scope_words[] = {
 };
 
 /*
- * The fields of a rule, one entry per QUARK_RF_* code. The checks of a value
- * and the checks of the backends at queue open read the field from here. The
+ * The fields of a rule, one entry per QUARK_RF_* code. The parser, the
+ * checks of a value and the checks of the backends at queue open read the
+ * field from here, so a new field of an existing kind is an entry and its
+ * case in quark_rule_field_match(), which reads it from the event. The
  * kprobe backend has no cgroup for new processes, so it lacks the container
  * fields, and the nova backend has only the fields that its BPF program
  * reads, see validate_ruleset().
@@ -149,16 +151,20 @@ int
 quark_ruleset_parse(struct quark_ruleset *ruleset, FILE *in,
     char *err_buf, size_t err_buf_len)
 {
-	struct quark_parser_ctx	 ctx;
-	size_t			 i;
-	int			 quark_parse(struct quark_parser_ctx *);
+	struct quark_parser_ctx		 ctx;
+	const struct rule_field_def	*lookahead;
+	size_t				 i;
+	int				 quark_parse(struct quark_parser_ctx *,
+					     const struct rule_field_def **);
 
 	quark_ruleset_init(ruleset);
 	bzero(&ctx, sizeof(ctx));
 	ctx.in = in;
 	ctx.ruleset = ruleset;
 
-	quark_parse(&ctx);
+	/* The field of the last token read, for the syntax errors */
+	lookahead = NULL;
+	quark_parse(&ctx, &lookahead);
 
 	/* Free up parser arena */
 	for (i = 0; i < ctx.n_allocs; i++)
