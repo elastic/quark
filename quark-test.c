@@ -2975,17 +2975,23 @@ struct test_overlay {
 	ino_t		plain_ino;
 };
 
-/* -1 if overlayfs can't be mounted here, the test skips */
+/*
+ * -1 if overlayfs can't be mounted here, the test skips. With
+ * QUARK_TEST_OVERLAY_REQUIRED that is an error instead.
+ */
 static int
 test_overlay_open(struct test_overlay *ov, const struct test *t)
 {
 	struct stat	 st;
 	char		 lower[128], upper[128], work[128], lower_file[128];
 	char		 opts[512];
-	int		 fd;
+	int		 fd, required;
 
+	required = getenv("QUARK_TEST_OVERLAY_REQUIRED") != NULL;
 	/* test_fs_tmpfs() needs it for its mounts */
 	if (geteuid() != 0) {
+		if (required)
+			errx(1, "%s: required overlayfs needs root", t->name);
 		warnx("%s: not root, skipping", t->name);
 		return (-1);
 	}
@@ -3024,6 +3030,8 @@ test_overlay_open(struct test_overlay *ov, const struct test *t)
 	if (mount("overlay", ov->merged, "overlay", 0, opts) == -1) {
 		if (errno != ENODEV && errno != EINVAL && errno != EPERM)
 			err(1, "mount overlay");
+		if (required)
+			err(1, "%s: required overlayfs mount", t->name);
 		warn("%s: mount overlay, skipping", t->name);
 		test_fs_close(&ov->fs);
 		return (-1);
