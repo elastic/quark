@@ -34,6 +34,8 @@ struct quark_wild {
  * QUARK_RF_CONTAINER_IMAGE, QUARK_RF_PROCESS_COMM and QUARK_RF_PROCESS_NAME,
  * where one * is a wildcard; text for QUARK_RF_POD_NAMESPACE, which matches
  * the whole text, * included.
+ * A QUARK_RF_PROCESS_COMM value with more than 15 bytes besides the * fails
+ * with EINVAL, a task name is never longer.
  * QUARK_RF_PROCESS_OPERATION takes one of QUARK_EV_FORK, QUARK_EV_EXEC
  * and QUARK_EV_EXIT in id, QUARK_RF_PROCESS_INTERACTIVE 1 or 0.
  */

@@ -919,13 +919,13 @@ func processFromC(cProcess *C.struct_quark_process) Process {
 			EntryLeaderType: uint32(cProcess.proc_entry_leader_type),
 			TtyMajor:        uint32(cProcess.proc_tty_major),
 			TtyMinor:        uint32(cProcess.proc_tty_minor),
-			Interactive:     interactive,
 			UtsInonum:       uint32(cProcess.proc_uts_inonum),
 			IpcInonum:       uint32(cProcess.proc_ipc_inonum),
 			MntInonum:       uint32(cProcess.proc_mnt_inonum),
 			NetInonum:       uint32(cProcess.proc_net_inonum),
 			EntityID:        C.GoString(&cProcess.proc_entity_id[0]),
 			Valid:           true,
+			Interactive:     interactive,
 		}
 	}
 	if cProcess.flags&C.QUARK_F_EXIT != 0 {
