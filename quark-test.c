@@ -3241,17 +3241,23 @@ struct test_overlay {
 	ino_t		plain_ino;
 };
 
-/* -1 if overlayfs can't be mounted here, the test skips */
+/*
+ * -1 if overlayfs can't be mounted here, the test skips. With
+ * QUARK_TEST_OVERLAY_REQUIRED that is an error instead.
+ */
 static int
 test_overlay_open(struct test_overlay *ov, const struct test *t)
 {
 	struct stat	 st;
 	char		 lower[128], upper[128], work[128], lower_file[128];
 	char		 opts[512];
-	int		 fd;
+	int		 fd, required;
 
+	required = getenv("QUARK_TEST_OVERLAY_REQUIRED") != NULL;
 	/* test_fs_tmpfs() needs it for its mounts */
 	if (geteuid() != 0) {
+		if (required)
+			errx(1, "%s: required overlayfs needs root", t->name);
 		warnx("%s: not root, skipping", t->name);
 		return (-1);
 	}
@@ -3293,6 +3299,8 @@ test_overlay_open(struct test_overlay *ov, const struct test *t)
 	if (mount("overlay", ov->merged, "overlay", 0, opts) == -1) {
 		if (errno != ENODEV && errno != EINVAL && errno != EPERM)
 			err(1, "mount overlay");
+		if (required)
+			err(1, "%s: required overlayfs mount", t->name);
 		warn("%s: mount overlay, skipping", t->name);
 		test_fs_close(&ov->fs);
 		return (-1);
@@ -3413,21 +3421,24 @@ t_file_mknod_overlay(const struct test *t, struct quark_queue_attr *qa)
 }
 
 #define FE_SAW_WRITE1	(1 << 0)	/* write(2), size 1 */
-#define FE_SAW_TRUNCATE	(1 << 1)
+#define FE_SAW_TRUNCATE0 (1 << 1)	/* ftruncate(2), size 0 */
 #define FE_SAW_CHMOD	(1 << 2)
 #define FE_SAW_CHOWN	(1 << 3)
 #define FE_SAW_CREATE	(1 << 4)
 #define FE_SAW_OPEN_WRITE (1 << 5)
 #define FE_SAW_WRITE2	(1 << 6)	/* writev(2), size 2 */
 #define FE_SAW_LINK	(1 << 7)
+#define FE_SAW_TRUNCATE3 (1 << 8)	/* truncate(2), size 3 */
 #define FE_SAW_WRITE	(FE_SAW_WRITE1|FE_SAW_WRITE2)
+#define FE_SAW_TRUNCATE	(FE_SAW_TRUNCATE0|FE_SAW_TRUNCATE3)
 
 /*
- * Create a file, run one write, writev, truncate, chmod, chown, open for write
- * and hard link on it, then remove it. Return which operations gave an event,
- * as a mask of FE_SAW_*. With QQ_MIN_AGG every probe event is a quark event of
- * its own, and the size tells the write (one byte) and the writev (two bytes)
- * from the truncate (zero bytes), so that each probe must send its own event.
+ * Create a file, run one write, writev, ftruncate, truncate by path, chmod,
+ * chown, open for write and hard link on it, then remove it. Return which
+ * operations gave an event, as a mask of FE_SAW_*. With QQ_MIN_AGG every probe
+ * event is a quark event of its own, and the size tells the write (one byte),
+ * the writev (two bytes), the ftruncate (zero bytes) and the truncate (three
+ * bytes) apart, so that each probe must send its own event.
  */
 static int
 file_events_mask_run(struct quark_queue_attr *qa)
@@ -3459,6 +3470,8 @@ file_events_mask_run(struct quark_queue_attr *qa)
 	assert(writev(fd, &iov, 1) == 1);
 	if (ftruncate(fd, 0) == -1)
 		err(1, "ftruncate");
+	if (truncate(path, 3) == -1)
+		err(1, "truncate");
 	if (fchmod(fd, 0640) == -1)
 		err(1, "fchmod");
 	if (fchown(fd, getuid(), getgid()) == -1)
@@ -3501,13 +3514,16 @@ file_events_mask_run(struct quark_queue_attr *qa)
 		case QUARK_FILE_CH_CONTENT:
 			switch (qf->size) {
 			case 0:
-				saw |= FE_SAW_TRUNCATE;
+				saw |= FE_SAW_TRUNCATE0;
 				break;
 			case 1:
 				saw |= FE_SAW_WRITE1;
 				break;
 			case 2:
 				saw |= FE_SAW_WRITE2;
+				break;
+			case 3:
+				saw |= FE_SAW_TRUNCATE3;
 				break;
 			default:
 				errx(1, "unexpected file size %llu", qf->size);
