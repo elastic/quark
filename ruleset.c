@@ -31,7 +31,9 @@ static const struct rule_field_word scope_words[] = {
  *   see kprobe_check_ruleset() and validate_ruleset();
  * - its case in quark_rule_field_match(), which reads the member of its
  *   kind, else the field loads and never matches;
- * - its row in want_fields[] of ruleset-test.c, and a match test of its own;
+ * - in ruleset-test.c, its keyword case in t_rule_parser(), the verdict of
+ *   each backend written out, as in t_nova_ruleset_validation() and the
+ *   kprobe rule of t_rule_fields(), and a match test of its own;
  * - with RFF_NOVA, its case in nova_rule_from_quark() and in the BPF
  *   program, and with a wildcard also its META_RF_* in nova.h, counted in
  *   NOVA_PATH_FIELDS, and its case in alloc_path();
@@ -75,11 +77,11 @@ const struct rule_field_def rule_field_defs[] = {
 const struct rule_field_def *
 rule_field_def_by_code(u64 code)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 
-	for (fd = rule_field_defs; fd->code != 0; fd++) {
-		if (fd->code == code)
-			return (fd);
+	for (def = rule_field_defs; def->code != 0; def++) {
+		if (def->code == code)
+			return (def);
 	}
 
 	return (NULL);
@@ -89,11 +91,11 @@ rule_field_def_by_code(u64 code)
 const struct rule_field_def *
 rule_field_def_by_name(const char *name)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 
-	for (fd = rule_field_defs; fd->code != 0; fd++) {
-		if (!(fd->flags & RFF_API) && !strcmp(fd->name, name))
-			return (fd);
+	for (def = rule_field_defs; def->code != 0; def++) {
+		if (!(def->flags & RFF_API) && !strcmp(def->name, name))
+			return (def);
 	}
 
 	return (NULL);
@@ -109,11 +111,11 @@ quark_ruleset_init(struct quark_ruleset *ruleset)
 static void
 rule_field_free(struct quark_rule_field *rf)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 
-	if ((fd = rule_field_def_by_code(rf->code)) == NULL)
+	if ((def = rule_field_def_by_code(rf->code)) == NULL)
 		return;
-	switch (fd->kind) {
+	switch (def->kind) {
 	case RFK_WILD:
 		free(rf->wild.pre);
 		rf->wild.pre = NULL;
@@ -158,20 +160,16 @@ int
 quark_ruleset_parse(struct quark_ruleset *ruleset, FILE *in,
     char *err_buf, size_t err_buf_len)
 {
-	struct quark_parser_ctx		 ctx;
-	const struct rule_field_def	*lookahead;
-	size_t				 i;
-	int				 quark_parse(struct quark_parser_ctx *,
-					     const struct rule_field_def **);
+	struct quark_parser_ctx	 ctx;
+	size_t			 i;
+	int			 quark_parse(struct quark_parser_ctx *);
 
 	quark_ruleset_init(ruleset);
 	bzero(&ctx, sizeof(ctx));
 	ctx.in = in;
 	ctx.ruleset = ruleset;
 
-	/* The field of the last token read, for the syntax errors */
-	lookahead = NULL;
-	quark_parse(&ctx, &lookahead);
+	quark_parse(&ctx);
 
 	/* Free up parser arena */
 	for (i = 0; i < ctx.n_allocs; i++)
@@ -621,12 +619,12 @@ text_init(char **text)
 static int
 rule_field_validate(struct quark_rule_field *rf)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 	const struct rule_field_word	*w;
 
-	if ((fd = rule_field_def_by_code(rf->code)) == NULL)
+	if ((def = rule_field_def_by_code(rf->code)) == NULL)
 		return (errno = EINVAL, -1);
-	switch (fd->kind) {
+	switch (def->kind) {
 	case RFK_NONE:		/* FALLTHROUGH */
 	case RFK_ID:
 		break;
@@ -635,7 +633,7 @@ rule_field_validate(struct quark_rule_field *rf)
 			return (errno = EINVAL, -1);
 		break;
 	case RFK_WORD:
-		for (w = fd->words; w->word != NULL; w++) {
+		for (w = def->words; w->word != NULL; w++) {
 			if (w->value == rf->id)
 				break;
 		}

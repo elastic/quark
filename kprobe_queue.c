@@ -1560,7 +1560,7 @@ perf_open_kprobe(struct kprobe_queue *kqq, struct kprobe *k,
 static int
 kprobe_check_ruleset(struct quark_queue *qq)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 	struct quark_rule		*qr;
 	size_t				 i, j;
 
@@ -1569,12 +1569,12 @@ kprobe_check_ruleset(struct quark_queue *qq)
 	for (i = 0; i < qq->ruleset->n_rules; i++) {
 		qr = qq->ruleset->rules + i;
 		for (j = 0; j < qr->n_conds; j++) {
-			fd = rule_field_def_by_code(qr->conds[j].code);
-			if (fd == NULL || (fd->flags & RFF_KPROBE))
+			def = rule_field_def_by_code(qr->conds[j].code);
+			if (def == NULL || (def->flags & RFF_KPROBE))
 				continue;
 			errno = ENOTSUP;
 			qwarn("%s is not supported in kprobe backend",
-			    fd->name);
+			    def->name);
 			return (-1);
 		}
 	}

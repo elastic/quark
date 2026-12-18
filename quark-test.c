@@ -9141,6 +9141,7 @@ struct test all_tests[] = {
 	T(t_backend_flags),
 	T(t_nova_ruleset_validation),
 	T(t_rule_fields),
+	T_NOVA(t_nova_rule_fields),
 	T(t_bpf_call_stack),
 	T(t_bpf_telemetry),
 	T(t_bpf_telemetry_retprobe),
