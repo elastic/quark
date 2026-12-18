@@ -7543,15 +7543,15 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
  * is good.
  */
 static int
-rule_field_test_value(const struct rule_field_def *fd,
+rule_field_test_value(const struct rule_field_def *def,
     struct quark_rule_field *rf, int good)
 {
 	const struct rule_field_word	*w;
 	u32				 bad;
 
 	bzero(rf, sizeof(*rf));
-	rf->code = fd->code;
-	switch (fd->kind) {
+	rf->code = def->code;
+	switch (def->kind) {
 	case RFK_NONE:
 		return (good ? 0 : -1);
 	case RFK_PID:
@@ -7563,14 +7563,14 @@ rule_field_test_value(const struct rule_field_def *fd,
 	case RFK_WORD:
 		/* The smallest value of no word is bad */
 		for (bad = 0;; bad++) {
-			for (w = fd->words; w->word != NULL; w++) {
+			for (w = def->words; w->word != NULL; w++) {
 				if (w->value == bad)
 					break;
 			}
 			if (w->word == NULL)
 				break;
 		}
-		rf->id = good ? fd->words[0].value : bad;
+		rf->id = good ? def->words[0].value : bad;
 		return (0);
 	case RFK_WILD:
 		rf->wild.pre = good ? "a*" : "a**";
@@ -7586,7 +7586,7 @@ rule_field_test_value(const struct rule_field_def *fd,
 		return (0);
 	}
 
-	errx(1, "%s: bad kind %d", fd->name, fd->kind);
+	errx(1, "%s: bad kind %d", def->name, def->kind);
 }
 
 /*
@@ -7609,7 +7609,7 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 		{ QQ_KPROBE,	RFF_KPROBE,	"kprobe" },
 		{ QQ_NOVA,	RFF_NOVA,	"nova" },
 	};
-	const struct rule_field_def	*fd, *fd2, *stop;
+	const struct rule_field_def	*def, *def2, *stop;
 	const struct rule_field_word	*w, *w2;
 	struct quark_queue_attr		 attr;
 	struct quark_ruleset		 ruleset;
@@ -7619,34 +7619,34 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 	char				*kprobe_rules;
 	size_t				 i;
 
-	for (fd = rule_field_defs; fd->code != 0; fd++) {
+	for (def = rule_field_defs; def->code != 0; def++) {
 		/* nova keeps the fields of a rule in a mask */
-		if (fd->code & (fd->code - 1))
-			errx(1, "code 0x%llx is not one bit", fd->code);
-		if (fd->name == NULL)
-			errx(1, "code 0x%llx has no name", fd->code);
-		for (fd2 = fd + 1; fd2->code != 0; fd2++) {
-			if (fd->code == fd2->code)
-				errx(1, "%s and %s have code 0x%llx", fd->name,
-				    fd2->name, fd->code);
-			if (!strcmp(fd->name, fd2->name))
-				errx(1, "two fields are %s", fd->name);
+		if (def->code & (def->code - 1))
+			errx(1, "code 0x%llx is not one bit", def->code);
+		if (def->name == NULL)
+			errx(1, "code 0x%llx has no name", def->code);
+		for (def2 = def + 1; def2->code != 0; def2++) {
+			if (def->code == def2->code)
+				errx(1, "%s and %s have code 0x%llx", def->name,
+				    def2->name, def->code);
+			if (!strcmp(def->name, def2->name))
+				errx(1, "two fields are %s", def->name);
 		}
 		/* A field of the C API only is no word of the rule language */
-		if (fd->flags & RFF_API)
-			assert(rule_field_def_by_name(fd->name) == NULL);
+		if (def->flags & RFF_API)
+			assert(rule_field_def_by_name(def->name) == NULL);
 		else
-			assert(rule_field_def_by_name(fd->name) == fd);
+			assert(rule_field_def_by_name(def->name) == def);
 		/* The words of a field are distinct, and their values too */
-		if ((fd->kind == RFK_WORD) != (fd->words != NULL))
-			errx(1, "%s: words only with RFK_WORD", fd->name);
-		if (fd->words != NULL && fd->words[0].word == NULL)
-			errx(1, "%s: no words", fd->name);
-		for (w = fd->words; w != NULL && w->word != NULL; w++) {
+		if ((def->kind == RFK_WORD) != (def->words != NULL))
+			errx(1, "%s: words only with RFK_WORD", def->name);
+		if (def->words != NULL && def->words[0].word == NULL)
+			errx(1, "%s: no words", def->name);
+		for (w = def->words; w != NULL && w->word != NULL; w++) {
 			for (w2 = w + 1; w2->word != NULL; w2++) {
 				if (!strcmp(w->word, w2->word) ||
 				    w->value == w2->value)
-					errx(1, "%s: %s and %s", fd->name,
+					errx(1, "%s: %s and %s", def->name,
 					    w->word, w2->word);
 			}
 		}
@@ -7659,25 +7659,25 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 	 * Each field takes a good value of its kind, copies text, and
 	 * rejects a bad value with EINVAL
 	 */
-	for (fd = rule_field_defs; fd->code != 0; fd++) {
+	for (def = rule_field_defs; def->code != 0; def++) {
 		quark_ruleset_init(&ruleset);
 		rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
 		assert(rule != NULL);
-		rule_field_test_value(fd, &rf, 1);
+		rule_field_test_value(def, &rf, 1);
 		if (quark_rule_match_field(rule, rf) != 0)
-			errx(1, "%s: good value: %s", fd->name,
+			errx(1, "%s: good value: %s", def->name,
 			    strerror(errno));
 		v = &rule->conds[0].values[0];
-		if (fd->kind == RFK_WILD)
+		if (def->kind == RFK_WILD)
 			assert(v->wild.pre != rf.wild.pre &&
 			    !strcmp(v->wild.pre, "a"));
-		if (fd->kind == RFK_TEXT)
+		if (def->kind == RFK_TEXT)
 			assert(v->text != rf.text && !strcmp(v->text, rf.text));
-		if (rule_field_test_value(fd, &rf, 0) == 0) {
+		if (rule_field_test_value(def, &rf, 0) == 0) {
 			errno = 0;
 			if (quark_rule_match_field(rule, rf) != -1 ||
 			    errno != EINVAL)
-				errx(1, "%s: bad value taken", fd->name);
+				errx(1, "%s: bad value taken", def->name);
 			assert(rule->n_conds == 1);
 		}
 		quark_ruleset_clear(&ruleset);
@@ -7697,29 +7697,29 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 				break;
 		}
 		assert(stop->code != 0);
-		for (fd = rule_field_defs; fd->code != 0; fd++) {
+		for (def = rule_field_defs; def->code != 0; def++) {
 			quark_ruleset_init(&ruleset);
 			rule = quark_ruleset_append_rule(&ruleset,
 			    QUARK_RA_DROP, 0);
 			assert(rule != NULL);
-			rule_field_test_value(fd, &rf, 1);
+			rule_field_test_value(def, &rf, 1);
 			assert(quark_rule_match_field(rule, rf) == 0);
-			if (fd->flags & backends[i].field) {
+			if (def->flags & backends[i].field) {
 				rule = quark_ruleset_append_rule(&ruleset,
 				    QUARK_RA_DROP, 0);
 				assert(rule != NULL);
 				rule_field_test_value(stop, &rf, 1);
 				assert(quark_rule_match_field(rule, rf) == 0);
 				snprintf(rules, sizeof(rules), "drop on %s\n"
-				    "drop on %s\n", fd->name, stop->name);
+				    "drop on %s\n", def->name, stop->name);
 				snprintf(warning, sizeof(warning), "%s is not "
 				    "supported in %s backend", stop->name,
 				    backends[i].name);
 			} else {
 				snprintf(rules, sizeof(rules), "drop on %s\n",
-				    fd->name);
+				    def->name);
 				snprintf(warning, sizeof(warning), "%s is not "
-				    "supported in %s backend", fd->name,
+				    "supported in %s backend", def->name,
 				    backends[i].name);
 			}
 			check_ruleset_warning(&attr, rules, warning);
@@ -8700,7 +8700,7 @@ t_rule_id(const struct test *t, struct quark_queue_attr *qa)
 static int
 t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 {
-	const struct rule_field_def	 *fd;
+	const struct rule_field_def	 *def;
 	struct quark_ruleset		  ruleset;
 	int				  i;
 	size_t				  j;
@@ -9173,16 +9173,16 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 	 * field is tested as a keyword, and an extra or misspelt entry
 	 * fails.
 	 */
-	for (fd = rule_field_defs; fd->code != 0; fd++) {
-		if (fd->flags & RFF_API)
+	for (def = rule_field_defs; def->code != 0; def++) {
+		if (def->flags & RFF_API)
 			continue;
 		for (j = 0; keyword_cases[j].word != NULL; j++) {
 			if (keyword_cases[j].kind == 'f' &&
-			    !strcmp(keyword_cases[j].word, fd->name))
+			    !strcmp(keyword_cases[j].word, def->name))
 				break;
 		}
 		if (keyword_cases[j].word == NULL)
-			errx(1, "%s: no keyword case", fd->name);
+			errx(1, "%s: no keyword case", def->name);
 	}
 
 	return (0);
@@ -9425,9 +9425,9 @@ check_parse_error(char *rules, const char *want)
 
 /* A value of the field of an entry in the rule language, of its kind */
 static const char *
-rule_field_test_word(const struct rule_field_def *fd)
+rule_field_test_word(const struct rule_field_def *def)
 {
-	switch (fd->kind) {
+	switch (def->kind) {
 	case RFK_NONE:
 		return ("");
 	case RFK_PID:		/* FALLTHROUGH */
@@ -9435,7 +9435,7 @@ rule_field_test_word(const struct rule_field_def *fd)
 	case RFK_POISON:
 		return ("7");
 	case RFK_WORD:
-		return (fd->words[0].word);
+		return (def->words[0].word);
 	case RFK_WILD:		/* FALLTHROUGH */
 	case RFK_TEXT:
 		return ("a*");
@@ -9444,7 +9444,7 @@ rule_field_test_word(const struct rule_field_def *fd)
 		break;
 	}
 
-	errx(1, "%s: no value of kind %d", fd->name, fd->kind);
+	errx(1, "%s: no value of kind %d", def->name, def->kind);
 }
 
 /*
@@ -9456,33 +9456,33 @@ rule_field_test_word(const struct rule_field_def *fd)
 static int
 t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 	struct quark_ruleset		 ruleset;
 	struct quark_rule_field		*v;
 	const char			*token;
 	char				 rules[256], want[256];
 
-	for (fd = rule_field_defs; fd->code != 0; fd++) {
-		if (fd->flags & RFF_API) {
+	for (def = rule_field_defs; def->code != 0; def++) {
+		if (def->flags & RFF_API) {
 			snprintf(rules, sizeof(rules), "drop on %s sh\n",
-			    fd->name);
+			    def->name);
 			check_parse_error(rules, "syntax error, unexpected "
 			    "STRING, expecting POISON or ANY or FIELD or FLAG "
 			    "at line 1 column");
 			continue;
 		}
 
-		snprintf(rules, sizeof(rules), "drop on %s %s\n", fd->name,
-		    rule_field_test_word(fd));
+		snprintf(rules, sizeof(rules), "drop on %s %s\n", def->name,
+		    rule_field_test_word(def));
 		ruleset_from_string(&ruleset, rules);
 		assert(ruleset.n_rules == 1);
 		assert(ruleset.rules[0].n_conds == 1);
-		if (ruleset.rules[0].conds[0].code != fd->code ||
+		if (ruleset.rules[0].conds[0].code != def->code ||
 		    ruleset.rules[0].conds[0].n_values != 1)
 			errx(1, "%s: bad field", rules);
 		v = &ruleset.rules[0].conds[0].values[0];
-		assert(v->code == fd->code);
-		switch (fd->kind) {
+		assert(v->code == def->code);
+		switch (def->kind) {
 		case RFK_PID:
 			assert(v->pid == 7);
 			break;
@@ -9493,7 +9493,7 @@ t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
 			assert(v->poison_tag == 7);
 			break;
 		case RFK_WORD:
-			assert(v->id == fd->words[0].value);
+			assert(v->id == def->words[0].value);
 			break;
 		case RFK_WILD:
 			assert(!strcmp(v->wild.pre, "a"));
@@ -9511,37 +9511,37 @@ t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
 
 		/* As a value, it needs quotes */
 		snprintf(rules, sizeof(rules), "drop on pod.name %s\n",
-		    fd->name);
+		    def->name);
 		snprintf(want, sizeof(want), "missing value before %s",
-		    fd->name);
+		    def->name);
 		check_parse_error(rules, want);
 		snprintf(rules, sizeof(rules), "drop on pod.name { a %s }\n",
-		    fd->name);
-		snprintf(want, sizeof(want), "%s is a field name", fd->name);
+		    def->name);
+		snprintf(want, sizeof(want), "%s is a field name", def->name);
 		check_parse_error(rules, want);
 		snprintf(rules, sizeof(rules), "drop on pod.name \"%s\"\n",
-		    fd->name);
+		    def->name);
 		ruleset_from_string(&ruleset, rules);
 		v = &ruleset.rules[0].conds[0].values[0];
-		assert(!strcmp(v->wild.pre, fd->name));
+		assert(!strcmp(v->wild.pre, def->name));
 		quark_ruleset_clear(&ruleset);
 
 		/* In the syntax errors, as its token */
-		if (fd->kind == RFK_NONE)
+		if (def->kind == RFK_NONE)
 			token = "FLAG";
-		else if (fd->code == QUARK_RF_POISON)
+		else if (def->code == QUARK_RF_POISON)
 			token = "POISON";
 		else
 			token = "FIELD";
-		snprintf(rules, sizeof(rules), "drop %s\n", fd->name);
+		snprintf(rules, sizeof(rules), "drop %s\n", def->name);
 		snprintf(want, sizeof(want), "quark_parse: syntax error, "
 		    "unexpected %s, expecting ON at line 1 column %zu", token,
-		    strlen("drop ") + strlen(fd->name) + 1);
+		    strlen("drop ") + strlen(def->name) + 1);
 		check_parse_error(rules, want);
-		snprintf(rules, sizeof(rules), "drop on any %s\n", fd->name);
+		snprintf(rules, sizeof(rules), "drop on any %s\n", def->name);
 		snprintf(want, sizeof(want), "quark_parse: syntax error, "
 		    "unexpected %s, expecting '\\n' at line 1 column %zu",
-		    token, strlen("drop on any ") + strlen(fd->name) + 1);
+		    token, strlen("drop on any ") + strlen(def->name) + 1);
 		check_parse_error(rules, want);
 	}
 

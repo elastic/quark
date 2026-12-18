@@ -77,11 +77,11 @@ const struct rule_field_def rule_field_defs[] = {
 const struct rule_field_def *
 rule_field_def_by_code(u64 code)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 
-	for (fd = rule_field_defs; fd->code != 0; fd++) {
-		if (fd->code == code)
-			return (fd);
+	for (def = rule_field_defs; def->code != 0; def++) {
+		if (def->code == code)
+			return (def);
 	}
 
 	return (NULL);
@@ -91,11 +91,11 @@ rule_field_def_by_code(u64 code)
 const struct rule_field_def *
 rule_field_def_by_name(const char *name)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 
-	for (fd = rule_field_defs; fd->code != 0; fd++) {
-		if (!(fd->flags & RFF_API) && !strcmp(fd->name, name))
-			return (fd);
+	for (def = rule_field_defs; def->code != 0; def++) {
+		if (!(def->flags & RFF_API) && !strcmp(def->name, name))
+			return (def);
 	}
 
 	return (NULL);
@@ -111,11 +111,11 @@ quark_ruleset_init(struct quark_ruleset *ruleset)
 static void
 rule_field_free(struct quark_rule_field *rf)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 
-	if ((fd = rule_field_def_by_code(rf->code)) == NULL)
+	if ((def = rule_field_def_by_code(rf->code)) == NULL)
 		return;
-	switch (fd->kind) {
+	switch (def->kind) {
 	case RFK_WILD:
 		free(rf->wild.pre);
 		rf->wild.pre = NULL;
@@ -619,12 +619,12 @@ text_init(char **text)
 static int
 rule_field_validate(struct quark_rule_field *rf)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 	const struct rule_field_word	*w;
 
-	if ((fd = rule_field_def_by_code(rf->code)) == NULL)
+	if ((def = rule_field_def_by_code(rf->code)) == NULL)
 		return (errno = EINVAL, -1);
-	switch (fd->kind) {
+	switch (def->kind) {
 	case RFK_NONE:		/* FALLTHROUGH */
 	case RFK_ID:
 		break;
@@ -633,7 +633,7 @@ rule_field_validate(struct quark_rule_field *rf)
 			return (errno = EINVAL, -1);
 		break;
 	case RFK_WORD:
-		for (w = fd->words; w->word != NULL; w++) {
+		for (w = def->words; w->word != NULL; w++) {
 			if (w->value == rf->id)
 				break;
 		}

@@ -131,7 +131,7 @@ alloc_path(struct nova_queue *nqq, int rule_i, struct quark_rule_field *field)
 static int
 validate_ruleset(const struct quark_ruleset *ruleset)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 	const struct quark_rule		*rule;
 	const struct quark_rule_cond	*cond;
 	size_t				 i, j;
@@ -162,15 +162,16 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 				    "in nova backend");
 				return (errno = ENOTSUP, -1);
 			}
-			fd = rule_field_def_by_code(cond->values->code);
-			if (fd == NULL) {
+			def = rule_field_def_by_code(cond->values->code);
+			if (def == NULL) {
 				qwarnx("field code %llu is not supported in "
 				    "nova backend", cond->values->code);
 				return (errno = ENOTSUP, -1);
 			}
-			if (fd->flags & RFF_NOVA)
+			if (def->flags & RFF_NOVA)
 				continue;
-			qwarnx("%s is not supported in nova backend", fd->name);
+			qwarnx("%s is not supported in nova backend",
+			    def->name);
 			return (errno = ENOTSUP, -1);
 		}
 	}
