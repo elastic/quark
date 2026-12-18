@@ -317,7 +317,8 @@ rule_field_test_value(const struct rule_field_def *def,
  * others. These loops follow the entries, so a wrong entry passes them; the
  * facts an entry holds are written out where the language is tested: the
  * kinds and the names in t_rule_parser(), the nova verdicts in
- * t_nova_ruleset_validation() and the kprobe ones at the end here.
+ * t_nova_ruleset_validation(), and the kprobe verdict of each field and the
+ * kind of the comm of the C API at the end here.
  */
 int
 t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
@@ -342,6 +343,17 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 		{ "1234567890123456",	0 },
 		{ "1234567890123456*",	0 },
 		{ "12345678*90123456",	0 },
+	};
+	struct {
+		char		*rules;
+		const char	*warning;
+	} kprobe_rejects[] = {
+		{ "drop on pod.name a\n",
+		    "pod.name is not supported in kprobe backend" },
+		{ "drop on pod.namespace a\n",
+		    "pod.namespace is not supported in kprobe backend" },
+		{ "drop on container.image a\n",
+		    "container.image is not supported in kprobe backend" },
 	};
 	const struct rule_field_def	*def, *def2, *stop;
 	const struct rule_field_word	*w, *w2;
@@ -515,6 +527,28 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 	attr.flags = QQ_KPROBE;
 	check_ruleset_warning(&attr, kprobe_rules,
 	    "event.scope is not supported in kprobe backend");
+	quark_ruleset_clear(&ruleset);
+	/* And it names each other field of containers, alone in a rule */
+	for (i = 0; i < nitems(kprobe_rejects); i++) {
+		ruleset_from_string(&ruleset, kprobe_rejects[i].rules);
+		check_ruleset_warning(&attr, kprobe_rejects[i].rules,
+		    kprobe_rejects[i].warning);
+		quark_ruleset_clear(&ruleset);
+	}
+
+	/*
+	 * The comm of the C API is text: one that starts with a NUL is empty,
+	 * though the bytes after it make a number of any other kind
+	 */
+	quark_ruleset_init(&ruleset);
+	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
+	assert(rule != NULL);
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_COMM;
+	rf.comm[1] = 'x';
+	errno = 0;
+	if (quark_rule_match_field(rule, rf) != -1 || errno != EINVAL)
+		errx(1, "QUARK_RF_COMM: a comm of \"\\0x\" taken");
 	quark_ruleset_clear(&ruleset);
 
 	return (0);
@@ -1437,6 +1471,10 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "drop on poison any\n",
 		    "any matches every event only after on, poison takes a "
 		    "tag number or a { } list of them" },
+		/* poison takes tag numbers, quoting is no hint there */
+		{ "drop on poison { 1 any }\n",
+		    "any is not a value in a list, if the list lacks its }, "
+		    "end it before the next rule at" },
 		/* an escaped character makes a word a value, not a keyword */
 		{ "drop on \\any\n", "syntax error, unexpected STRING" },
 		{ "drop on process\\.exe /bin/sh\n",
@@ -1499,6 +1537,13 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		/* a bad value is reported at its own line, not at the next */
 		{ "drop on process.pid nope\ndrop on any\n",
 		    "bad number: nope: invalid at line 1 column 25" },
+		/* the ids take numbers only, and a pid takes 32 bits */
+		{ "drop on process.gid abc\n",
+		    "bad number: abc: invalid at line 1 column 24" },
+		{ "drop on process.sid abc\n",
+		    "bad number: abc: invalid at line 1 column 24" },
+		{ "drop on process.ppid 4294967296\n",
+		    "bad number: 4294967296: too large at line 1 column 32" },
 		/* a missing value after except on */
 		{ "tag log {\n\texcept on pod.name event.scope host\n"
 		    "\ton any\n}\n", "missing value before event.scope" },
