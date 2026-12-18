@@ -825,6 +825,7 @@ struct quark_container {
 	char				*image_name;
 	char				*image_tag;
 	char				*image_hash;
+	int				 privileged;	/* -1 unknown, 0 no, 1 yes */
 };
 
 /*

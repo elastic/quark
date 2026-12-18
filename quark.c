@@ -1295,8 +1295,30 @@ demux_image(struct quark_container *container)
 	return (0);
 }
 
+/*
+ * Look up spec.containers[name].securityContext.privileged. Returns -1 if the
+ * container isn't in the spec, an absent field is the kubernetes default: false.
+ */
 static int
-kube_handle_container(struct quark_queue *qq, struct quark_pod *pod, cJSON *container_json)
+spec_privileged(cJSON *containers, const char *name)
+{
+#define GET cJSON_GetObjectItemCaseSensitive
+	cJSON	*c, *n;
+
+	cJSON_ArrayForEach(c, containers) {
+		n = GET(c, "name");
+		if (!cJSON_IsString(n) || strcmp(n->valuestring, name))
+			continue;
+		return (cJSON_IsTrue(GET(GET(c, "securityContext"), "privileged")));
+	}
+
+	return (-1);
+#undef GET
+}
+
+static int
+kube_handle_container(struct quark_queue *qq, struct quark_pod *pod,
+    cJSON *containers, cJSON *container_json)
 {
 #define GET cJSON_GetObjectItemCaseSensitive
 	cJSON			*name, *image, *imageID, *state;
@@ -1366,6 +1388,9 @@ kube_handle_container(struct quark_queue *qq, struct quark_pod *pod, cJSON *cont
 	if (container->image == NULL &&
 	    (container->image = strdup(image->valuestring)) == NULL)
 		return (-1);
+	if (container->privileged == -1)
+		container->privileged = spec_privileged(containers,
+		    name->valuestring);
 	if (container->image_id == NULL) {
 		container->image_id = strdup(imageID->valuestring);
 		if (container->image_id == NULL)
@@ -1598,7 +1623,7 @@ kube_handle_pod(struct quark_queue *qq, cJSON *json)
 	 * Build containers
 	 */
 	cJSON_ArrayForEach(container_json, containerStatuses) {
-		if (kube_handle_container(qq, pod, container_json) == -1)
+		if (kube_handle_container(qq, pod, containers, container_json) == -1)
 			qwarnx("kube_handle_containers failed");
 	}
 
@@ -3029,6 +3054,7 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 			    container->name != NULL ? container->name : "<unknown>",
 			    container->image != NULL ? container->image : "<unknown>");
 			PF(fl, "container_id=%s\n", container->container_id);
+			PF(fl, "privileged=%d\n", container->privileged);
 		}
 	}
 
@@ -3130,6 +3156,7 @@ quark_container_get(struct quark_queue *qq, const char *container_id,
 	if (container == NULL)
 		return (NULL);
 	TAILQ_INIT(&container->processes);
+	container->privileged = -1;
 	container->container_id = strdup(container_id);
 	if (container->container_id == NULL) {
 		free(container);
@@ -3237,6 +3264,7 @@ quark_container_create(struct quark_queue *qq, const char *container_id,
 	if (container == NULL)
 		return (NULL);
 	TAILQ_INIT(&container->processes);
+	container->privileged = -1;
 	container->container_id = strdup(container_id);
 	if (container->container_id == NULL)
 		goto fail;

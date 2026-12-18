@@ -529,3 +529,6 @@ Changes from 0.11 to 0.12
     The kprobe can still be skipped, much more rarely, while a task
     preempted on the same cpu is in a bpf(2) map call, and such an exit
     isn't counted as lost either.
+  o quark_container{} got a "privileged" member, -1 if unknown, learned from
+    the pod spec. ContainerInfo in go got a Privileged *bool. ECS events with
+    container data carry container.security_context.privileged when known.
