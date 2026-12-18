@@ -3966,18 +3966,28 @@ fork_session_nop(int tty)
  * process.interactive on the events of a process forked after the queue
  * opened, in the session of a pseudo terminal or of none: each of its
  * events, one with the default aggregation, a fork, an exec and an exit
- * with QQ_MIN_AGG, has the terminal that it got at its fork.
+ * with QQ_MIN_AGG, has the terminal that it got at its fork. The ruleset
+ * of the queue tags them by the field, so the backend takes it.
  */
 int
 t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue		 qq;
+	struct quark_ruleset		 ruleset;
 	const struct quark_event	*qev;
 	const struct quark_process	*qp;
 	char				 what[64];
 	pid_t				 child;
 	int				 agg, tty;
 
+	ruleset_from_string(&ruleset,
+	    "tag alert {\n"
+	    "\ton process.interactive true\n"
+	    "}\n"
+	    "tag log {\n"
+	    "\ton process.interactive false\n"
+	    "}\n");
+	qa->ruleset = &ruleset;
 	for (agg = 0; agg < 2; agg++) {
 		if (agg)
 			qa->flags |= QQ_MIN_AGG;
@@ -4000,12 +4010,19 @@ t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
 				    "process.interactive true");
 				expect_rule(what, qev, !tty,
 				    "process.interactive false");
+				if (qev->tags != (tty ? QUARK_TAG_ALERT :
+				    QUARK_TAG_LOG))
+					errx(1, "%s, events 0x%llx: "
+					    "tags 0x%llx", what, qev->events,
+					    qev->tags);
 			} while (!(qev->events & QUARK_EV_EXIT));
 			if (!agg && !(qev->events & QUARK_EV_FORK))
 				errx(1, "%s: events 0x%llx", what, qev->events);
 		}
 		quark_queue_close(&qq);
 	}
+	qa->ruleset = NULL;
+	quark_ruleset_clear(&ruleset);
 
 	return (0);
 }
