@@ -172,7 +172,6 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		return (MATCH_PROC_FIELD(qp, proc_gid, field->id));
 	case QUARK_RF_SID:
 		return (MATCH_PROC_FIELD(qp, proc_sid, field->id));
-		break;
 	case QUARK_RF_COMM:
 		if (qp != NULL)
 			return (!strcmp(field->comm, qp->comm));
@@ -505,7 +504,8 @@ rule_field_validate(struct quark_rule_field *rf)
 	case QUARK_RF_SID:
 		break;
 	case QUARK_RF_COMM:
-		if (strlen(rf->comm) == 0)
+		if (rf->comm[0] == 0 ||
+		    memchr(rf->comm, 0, sizeof(rf->comm)) == NULL)
 			return (errno = EINVAL, -1);
 		break;
 	case QUARK_RF_EXE:		/* FALLTHROUGH */

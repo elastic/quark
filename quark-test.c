@@ -9097,7 +9097,7 @@ t_rule_values(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_process	 qp;
 	struct quark_file	 file;
 	struct quark_rule	*rule;
-	struct quark_rule_field	 rfs[3];
+	struct quark_rule_field	 rf, rfs[3];
 	struct quark_ruleset	 ruleset;
 	char			 exe[] = "/usr/bin/curl";
 	u32			 pid;
@@ -9280,6 +9280,28 @@ t_rule_values(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_rule_match_field(rule, rfs[2]) == 0);
 	assert(rule->n_conds == 2);
 	assert(rule->conds[1].n_values == 1);
+	quark_ruleset_clear(&ruleset);
+
+	/* A task name must fit in comm, including the terminating NUL. */
+	quark_ruleset_init(&ruleset);
+	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_PASS, 0);
+	assert(rule != NULL);
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_COMM;
+	errno = 0;
+	assert(quark_rule_match_field(rule, rf) == -1);
+	assert(errno == EINVAL);
+	memset(rf.comm, 'a', sizeof(rf.comm));
+	errno = 0;
+	assert(quark_rule_match_field(rule, rf) == -1);
+	assert(errno == EINVAL);
+	assert(rule->n_conds == 0);
+	rf.comm[sizeof(rf.comm) - 1] = 0;
+	assert(quark_rule_match_field(rule, rf) == 0);
+	strlcpy(qp.comm, rf.comm, sizeof(qp.comm));
+	assert(quark_ruleset_match(&ruleset, &qev) == rule);
+	qp.comm[0] = 'b';
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
 	quark_ruleset_clear(&ruleset);
 
 	return (0);
