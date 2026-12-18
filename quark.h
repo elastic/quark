@@ -112,7 +112,7 @@ int			 quark_can_aggregate_file(struct quark_queue *,
 int			 quark_can_aggregate_tty(struct quark_queue *,
 			     struct raw_event *, struct raw_event *);
 
-/* quark.c: These are exported for testing only */
+/* quark.c: Not in the API, used by the tests and other files */
 struct cJSON;
 void		 quark_queue_init_bare(struct quark_queue *);
 int		 parse_container_cgroup(const char *, char *, size_t);
