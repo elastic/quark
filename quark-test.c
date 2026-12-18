@@ -7638,10 +7638,10 @@ rule_field_test_value(const struct rule_field_def *fd,
 
 /*
  * The field table is want_fields[]: each row has one entry with the same
- * members, and there is no other entry. Each code is a bit of its own and
- * the names are unique. Each field takes a good value of the kind of its
- * row and rejects a bad one, and each backend takes the fields that have its
- * flag in their row and rejects the others.
+ * members, and each entry has one row, so a copied row can't hide an entry.
+ * Each code is a bit of its own and the names are unique. Each field takes a
+ * good value of the kind of its row and rejects a bad one, and each backend
+ * takes the fields that have its flag in their row and rejects the others.
  */
 static int
 t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
@@ -7661,12 +7661,10 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 	struct quark_rule		*rule;
 	struct quark_rule_field		 rf, *v;
 	char				 rules[256], warning[256];
-	size_t				 i, n, n_want;
+	size_t				 i, n;
 
 	/* Each row has one entry, the same member by member */
-	n_want = 0;
 	for (want = want_fields; want->code != 0; want++) {
-		n_want++;
 		n = 0;
 		for (fd = rule_field_defs; fd->code != 0; fd++) {
 			if (fd->code == want->code)
@@ -7706,11 +7704,17 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 				    w2->value);
 		}
 	}
-	/* And nothing else */
-	for (n = 0, fd = rule_field_defs; fd->code != 0; fd++)
-		n++;
-	if (n != n_want)
-		errx(1, "%zu entries for %zu rows", n, n_want);
+	/* And each entry has one row */
+	for (fd = rule_field_defs; fd->code != 0; fd++) {
+		n = 0;
+		for (want = want_fields; want->code != 0; want++) {
+			if (want->code == fd->code)
+				n++;
+		}
+		if (n != 1)
+			errx(1, "%s: code 0x%llx has %zu rows",
+			    fd->name == NULL ? "NULL" : fd->name, fd->code, n);
+	}
 	assert(rule_field_def_by_code(QUARK_RF_PID | QUARK_RF_PPID) == NULL);
 
 	for (fd = rule_field_defs; fd->code != 0; fd++) {
@@ -9484,10 +9488,95 @@ rule_field_test_word(const struct rule_field_def *fd)
 }
 
 /*
+ * The hints in the errors of a field of a row of want_fields[] that lacks its
+ * value, or has any as its value: quoting helps only a field that takes text,
+ * a "*" only one that takes a wildcard, and poison takes tags. They follow
+ * the kind of the row, so a kind that the parser puts in the wrong group
+ * fails.
+ */
+static void
+check_rule_field_hints(const struct rule_field_def *fd)
+{
+	const char	*any_on, *any_except;
+	char		 rules[256], want[512];
+	int		 text, wild;
+
+	text = wild = 0;
+	switch (fd->kind) {
+	case RFK_WILD:
+		wild = 1;
+		/* FALLTHROUGH */
+	case RFK_TEXT:
+		text = 1;
+		break;
+	case RFK_PID:		/* FALLTHROUGH */
+	case RFK_ID:		/* FALLTHROUGH */
+	case RFK_WORD:		/* FALLTHROUGH */
+	case RFK_POISON:
+		break;
+	case RFK_NONE:		/* FALLTHROUGH */
+	case RFK_COMM:
+		/* No value to lack, or no name in the rule language */
+		return;
+	}
+
+	/* A field name as the value, alone and in a list */
+	snprintf(rules, sizeof(rules), "drop on %s process.pid\n", fd->name);
+	snprintf(want, sizeof(want), "quark_parse: missing value before "
+	    "process.pid%s at line 1 column ",
+	    text ? ", quote it to use it as a value" : "");
+	check_parse_error(rules, want);
+	snprintf(rules, sizeof(rules), "drop on %s { %s process.pid }\n",
+	    fd->name, rule_field_test_word(fd));
+	snprintf(want, sizeof(want), "quark_parse: process.pid is a field "
+	    "name, end the list with } before it if it belongs to this rule, "
+	    "else before the next rule%s at line 1 column ",
+	    text ? ", or quote it to use it as a value" : "");
+	check_parse_error(rules, want);
+
+	/* any as the value, after on, after except on and in a list */
+	if (wild)
+		any_on = any_except = "use * to match every value, or quote it";
+	else if (fd->kind == RFK_POISON)
+		any_on = any_except = "poison takes a tag number or a { } "
+		    "list of them";
+	else if (text) {
+		any_on = "leave the field out to match every value, write on "
+		    "any if it is the only field, or quote it to match the "
+		    "word any";
+		any_except = "except on needs a condition, leave the field "
+		    "out only if another one remains, or quote it to match "
+		    "the word any";
+	} else {
+		any_on = "leave the field out to match every value, or write "
+		    "on any if it is the only field";
+		any_except = "except on needs a condition, leave the field "
+		    "out only if another one remains";
+	}
+	snprintf(rules, sizeof(rules), "drop on %s any\n", fd->name);
+	snprintf(want, sizeof(want), "quark_parse: any matches every event "
+	    "only after on, %s at line 1 column ", any_on);
+	check_parse_error(rules, want);
+	snprintf(rules, sizeof(rules), "tag log {\n\texcept on %s any\n}\n",
+	    fd->name);
+	snprintf(want, sizeof(want), "quark_parse: any matches every event "
+	    "only after on, %s at line 2 column ", any_except);
+	check_parse_error(rules, want);
+	snprintf(rules, sizeof(rules), "drop on %s { %s any }\n", fd->name,
+	    rule_field_test_word(fd));
+	snprintf(want, sizeof(want), "quark_parse: any is not a value in a "
+	    "list, %sif the list lacks its }, end it before the next rule at "
+	    "line 1 column ",
+	    text ? "quote it to match the word any, or " : "");
+	check_parse_error(rules, want);
+}
+
+/*
  * Each name of the rule language in want_fields[] reads as its field, with a
  * value of the kind of its row, and is a value only when quoted, as the
  * keyword cases of t_rule_parser() check for each keyword. The syntax errors
- * of bison name the field in capitals, with _ for each dot.
+ * of bison name the field in capitals, with _ for each dot, and the hints of
+ * the errors on its value follow its kind, see check_rule_field_hints().
  */
 static int
 t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
@@ -9506,6 +9595,7 @@ t_rule_field_names(const struct test *t, struct quark_queue_attr *qa)
 			    "STRING at line 1 column");
 			continue;
 		}
+		check_rule_field_hints(fd);
 
 		snprintf(rules, sizeof(rules), "drop on %s %s\n", fd->name,
 		    rule_field_test_word(fd));

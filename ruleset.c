@@ -33,7 +33,8 @@ static const struct rule_field_word scope_words[] = {
  *   kind, else the field loads and never matches;
  * - its row in want_fields[] of quark-test.c, and a match test of its own;
  * - with RFF_NOVA, its case in nova_rule_from_quark() and in the BPF
- *   program;
+ *   program, and with a wildcard also its META_RF_* in nova.h, counted in
+ *   NOVA_PATH_FIELDS, and its case in alloc_path();
  * - its description in quark-ruleset(5).
  * A new kind also needs a case in each switch on enum rule_field_kind.
  */
