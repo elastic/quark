@@ -19,6 +19,12 @@
 #include "quark.h"
 #include "rule_fields.h"
 
+/*
+ * The value of a token or of a rule. The lexer sets fd only for FIELD and
+ * FLAG, any other token keeps the fd of the last of those, NULL before the
+ * first, so fd means something only in FIELD, FLAG and the rules of a
+ * field: valuefield, field, match and matchlist.
+ */
 typedef struct {
 	union {
 		struct {
@@ -43,8 +49,8 @@ static void	parse_error(struct quark_parser_ctx *, const char *, ...)
 static int	push_value(struct quark_parser_ctx *, const char *);
 static int	add_values(struct quark_parser_ctx *,
 		    const struct rule_field_def *);
-static int	is_text_field(u64);
-static int	is_wild_field(u64);
+static int	is_text_field(const struct rule_field_def *);
+static int	is_wild_field(const struct rule_field_def *);
 
 #define ABORT(_fmt, ...) do {				\
 	parse_error(ctx, _fmt, ##__VA_ARGS__);		\
@@ -189,7 +195,7 @@ match:		FLAG {
 		} | field '}' {
 			ABORT("missing value");
 		} | field fieldname {
-			if (is_text_field($1.fd->code))
+			if (is_text_field($1.fd))
 				ABORT("missing value before %s, quote it to "
 				    "use it as a value", $2.str);
 			ABORT("missing value before %s", $2.str);
@@ -202,7 +208,7 @@ match:		FLAG {
 			 * the word. Only poison has no such form: a rule
 			 * without it also matches untagged processes.
 			 */
-			if (is_wild_field($1.fd->code))
+			if (is_wild_field($1.fd))
 				ABORT("any matches every event only after on, "
 				    "use * to match every value, or quote it");
 			if ($1.fd->kind == RFK_POISON)
@@ -217,7 +223,7 @@ match:		FLAG {
 			 */
 			if (ctx->cur_rule != NULL &&
 			    ctx->cur_rule->action == QUARK_RA_EXCEPT) {
-				if (is_text_field($1.fd->code))
+				if (is_text_field($1.fd))
 					ABORT("any matches every event only "
 					    "after on, except on needs a "
 					    "condition, leave the field out "
@@ -227,7 +233,7 @@ match:		FLAG {
 				    "except on needs a condition, leave the "
 				    "field out only if another one remains");
 			}
-			if (is_text_field($1.fd->code))
+			if (is_text_field($1.fd))
 				ABORT("any matches every event only after on, "
 				    "leave the field out to match every value, "
 				    "write on any if it is the only field, or "
@@ -245,6 +251,7 @@ field:		valuefield {
 
 valuefield:	FIELD
 		| POISON {
+			/* The table has poison, t_rule_fields() checks it */
 			$$.fd = rule_field_def_by_code(QUARK_RF_POISON);
 		} ;
 
@@ -274,7 +281,8 @@ valuelist:	listvalue
  */
 listvalue:	value
 		| fieldname {
-			if (is_text_field(ctx->field_code))
+			if (is_text_field(rule_field_def_by_code(
+			    ctx->field_code)))
 				ABORT("%s is a field name, end the list with "
 				    "} before it if it belongs to this rule, "
 				    "else before the next rule, or quote it to "
@@ -283,7 +291,8 @@ listvalue:	value
 			    "it if it belongs to this rule, else before the "
 			    "next rule", $1.str);
 		} | ANY {
-			if (is_text_field(ctx->field_code))
+			if (is_text_field(rule_field_def_by_code(
+			    ctx->field_code)))
 				ABORT("any is not a value in a list, quote "
 				    "it to match the word any, or if the list "
 				    "lacks its }, end it before the next rule");
@@ -554,24 +563,46 @@ done:
 
 /* If the field takes text, where quoting makes a keyword a value */
 static int
-is_text_field(u64 code)
+is_text_field(const struct rule_field_def *fd)
 {
-	const struct rule_field_def	*fd;
+	if (fd == NULL)
+		return (0);
+	switch (fd->kind) {
+	case RFK_WILD:		/* FALLTHROUGH */
+	case RFK_TEXT:
+		return (1);
+	case RFK_NONE:		/* FALLTHROUGH */
+	case RFK_PID:		/* FALLTHROUGH */
+	case RFK_ID:		/* FALLTHROUGH */
+	case RFK_WORD:		/* FALLTHROUGH */
+	case RFK_POISON:	/* FALLTHROUGH */
+	case RFK_COMM:
+		break;
+	}
 
-	fd = rule_field_def_by_code(code);
-
-	return (fd != NULL && (fd->kind == RFK_WILD || fd->kind == RFK_TEXT));
+	return (0);
 }
 
 /* If the field takes text where one * is a wildcard, see wild_init() */
 static int
-is_wild_field(u64 code)
+is_wild_field(const struct rule_field_def *fd)
 {
-	const struct rule_field_def	*fd;
+	if (fd == NULL)
+		return (0);
+	switch (fd->kind) {
+	case RFK_WILD:
+		return (1);
+	case RFK_NONE:		/* FALLTHROUGH */
+	case RFK_PID:		/* FALLTHROUGH */
+	case RFK_ID:		/* FALLTHROUGH */
+	case RFK_WORD:		/* FALLTHROUGH */
+	case RFK_TEXT:		/* FALLTHROUGH */
+	case RFK_POISON:	/* FALLTHROUGH */
+	case RFK_COMM:
+		break;
+	}
 
-	fd = rule_field_def_by_code(code);
-
-	return (fd != NULL && fd->kind == RFK_WILD);
+	return (0);
 }
 
 /* Arena allocator so we can free intermediate allocations */
