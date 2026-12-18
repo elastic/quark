@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "quark.h"
+#include "rule_fields.h"
 
 /* Linux 3.14, kernel headers of centos7 may predate it */
 #ifndef PERF_FLAG_FD_CLOEXEC
@@ -1550,40 +1551,31 @@ perf_open_kprobe(struct kprobe_queue *kqq, struct kprobe *k,
 }
 
 /*
- * Reject rules that can't match on kprobe. New processes have no cgroup,
- * so a container rule would only match processes seen at start-up.
+ * Reject a rule with a field without RFF_KPROBE, a code without an entry
+ * passes. New processes have no cgroup, so a container rule would only
+ * match processes seen at start-up. The flag says no more than that the
+ * field passes here: file.path and file.exec_change have it, though this
+ * backend makes no file events.
  */
 static int
 kprobe_check_ruleset(struct quark_queue *qq)
 {
-	struct quark_rule	*qr;
-	size_t			 i, j;
+	const struct rule_field_def	*def;
+	struct quark_rule		*qr;
+	size_t				 i, j;
 
 	if (qq->ruleset == NULL)
 		return (0);
 	for (i = 0; i < qq->ruleset->n_rules; i++) {
 		qr = qq->ruleset->rules + i;
 		for (j = 0; j < qr->n_conds; j++) {
-			switch (qr->conds[j].code) {
-			case QUARK_RF_EVENT_SCOPE:
-				errno = ENOTSUP;
-				qwarn("event.scope is not supported in kprobe backend");
-				return (-1);
-			case QUARK_RF_POD_NAME:
-				errno = ENOTSUP;
-				qwarn("pod.name is not supported in kprobe backend");
-				return (-1);
-			case QUARK_RF_POD_NAMESPACE:
-				errno = ENOTSUP;
-				qwarn("pod.namespace is not supported in kprobe backend");
-				return (-1);
-			case QUARK_RF_CONTAINER_IMAGE:
-				errno = ENOTSUP;
-				qwarn("container.image is not supported in kprobe backend");
-				return (-1);
-			default:
-				break;
-			}
+			def = rule_field_def_by_code(qr->conds[j].code);
+			if (def == NULL || (def->flags & RFF_KPROBE))
+				continue;
+			errno = ENOTSUP;
+			qwarn("%s is not supported in kprobe backend",
+			    def->name);
+			return (-1);
 		}
 	}
 
