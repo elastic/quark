@@ -532,5 +532,5 @@ Changes from 0.11 to 0.12
     matches only the namespace kube-*. A process without a container, a
     container without a pod and a pod without a namespace don't match.
     Only the ebpf backend supports it, the kprobe and nova backends
-    reject it with ENOTSUP. A C program puts the value in the text
-    member of struct quark_rule_field, not in wild.pre.
+    reject it with ENOTSUP. A C program gives the value in the new text
+    member of quark_rule_field{}, and the rule copies it.
