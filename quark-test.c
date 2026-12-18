@@ -7749,6 +7749,38 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 	return (0);
 }
 
+/*
+ * A nova queue opens with each field that has RFF_NOVA alone in a rule:
+ * validate_ruleset() lets it through, so nova_queue.c must convert it, and
+ * a field that takes a wildcard must have its path too.
+ */
+static int
+t_nova_rule_fields(const struct test *t, struct quark_queue_attr *qa)
+{
+	const struct rule_field_def	*def;
+	struct quark_queue		 qq;
+	struct quark_ruleset		 ruleset;
+	struct quark_rule		*rule;
+	struct quark_rule_field		 rf;
+
+	for (def = rule_field_defs; def->code != 0; def++) {
+		if (!(def->flags & RFF_NOVA))
+			continue;
+		quark_ruleset_init(&ruleset);
+		rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
+		assert(rule != NULL);
+		rule_field_test_value(def, &rf, 1);
+		assert(quark_rule_match_field(rule, rf) == 0);
+		qa->ruleset = &ruleset;
+		if (quark_queue_open(&qq, qa) != 0)
+			err(1, "%s: quark_queue_open", def->name);
+		quark_queue_close(&qq);
+		quark_ruleset_clear(&ruleset);
+	}
+
+	return (0);
+}
+
 static int
 t_hanson(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -12143,6 +12175,7 @@ struct test all_tests[] = {
 	T(t_backend_flags),
 	T(t_nova_ruleset_validation),
 	T(t_rule_fields),
+	T_NOVA(t_nova_rule_fields),
 	T(t_bpf_call_stack),
 	T(t_bpf_telemetry),
 	T(t_bpf_telemetry_retprobe),
