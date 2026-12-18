@@ -4,6 +4,7 @@
 /* The tests of the rule engine, all_tests[] of quark-test.c runs them */
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
+#include <sys/ptrace.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -3805,7 +3806,8 @@ t_rule_process_name(const struct test *t, struct quark_queue_attr *qa)
  * opens: the kernel ends its exe with " (deleted)", and process.name
  * matches the file name without it. The copy keeps a second name until
  * the queue has read it, so it still has a link, like a removed file with
- * another hard link or one removed from a lower layer of an overlay.
+ * another hard link or one removed from a lower layer of an overlay. The
+ * copy is of true, which every test system has, held at its exec by ptrace.
  */
 int
 t_rule_process_name_deleted(const struct test *t, struct quark_queue_attr *qa)
@@ -3818,19 +3820,18 @@ t_rule_process_name_deleted(const struct test *t, struct quark_queue_attr *qa)
 	char				 path[sizeof(dir) + 5];
 	char				 keep[sizeof(dir) + 5];
 	char				 exe_link[64], target[PATH_MAX];
-	char *const			 argv[] = { "sleep", "30", NULL };
+	char *const			 argv[] = { "true", NULL };
 	const char			*name = "gone";
 	void				*bin;
 	size_t				 size;
-	ssize_t				 n;
-	pid_t				 child;
-	int				 fd, i, status;
+	pid_t				 child, parent;
+	int				 fd, status;
 
-	bin = load_file_path_nostat("/usr/bin/sleep", &size);
+	bin = load_file_path_nostat("/usr/bin/true", &size);
 	if (bin == NULL)
-		bin = load_file_path_nostat("/bin/sleep", &size);
+		bin = load_file_path_nostat("/bin/true", &size);
 	if (bin == NULL)
-		errx(1, "can't find sleep binary");
+		errx(1, "can't find true binary");
 	if (mkdtemp(dir) == NULL)
 		err(1, "mkdtemp");
 	snprintf(path, sizeof(path), "%s/%s", dir, name);
@@ -3838,43 +3839,36 @@ t_rule_process_name_deleted(const struct test *t, struct quark_queue_attr *qa)
 	if ((fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0755)) == -1)
 		err(1, "open %s", path);
 	if (qwrite(fd, bin, size) == -1)
-		err(1, "copy sleep");
+		err(1, "copy true");
 	close(fd);
 	free(bin);
 	if (link(path, keep) == -1)
 		err(1, "link");
 
+	parent = getpid();
 	if ((child = fork()) == -1)
 		err(1, "fork");
 	if (child == 0) {
-		/* Die with the test, else sleep lingers when it fails */
-		if (prctl(PR_SET_PDEATHSIG, SIGKILL) == -1)
-			_exit(1);
-		if (getppid() == 1)
+		/*
+		 * Stop at the exec until we detach. If we die, the kernel
+		 * detaches it and it dies of the SIGTRAP of its stop. Had we
+		 * died before the ptrace, its new parent would trace it.
+		 */
+		if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) == -1 ||
+		    getppid() != parent)
 			_exit(1);
 		execv(path, argv);
 		err(1, "execv");
 	}
-	/* Remove the name it runs from once the child runs it */
-	snprintf(exe_link, sizeof(exe_link), "/proc/%d/exe", child);
-	for (i = 0; i < 5000; i++) {
-		n = readlink(exe_link, target, sizeof(target) - 1);
-		if (n > 0) {
-			target[n] = 0;
-			if (!strcmp(target, path))
-				break;
-		}
-		msleep(1);
-	}
-	if (i == 5000) {
-		(void)unlink(path);
-		(void)unlink(keep);
-		(void)rmdir(dir);
-		errx(1, "child didn't run %s", path);
-	}
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP)
+		errx(1, "child didn't stop at its exec, status 0x%x", status);
+	/* Remove the name it runs from */
 	if (unlink(path) == -1)
 		err(1, "unlink");
 	/* The kernel adds the suffix though the file still has a link */
+	snprintf(exe_link, sizeof(exe_link), "/proc/%d/exe", child);
 	if (stat(exe_link, &st) == -1)
 		err(1, "stat %s", exe_link);
 	if (st.st_nlink == 0)
@@ -3899,10 +3893,14 @@ t_rule_process_name_deleted(const struct test *t, struct quark_queue_attr *qa)
 	expect_rule("removed", &qev, 0, "process.exe %s", path);
 	quark_queue_close(&qq);
 
-	if (kill(child, SIGKILL) == -1)
-		err(1, "kill");
+	/* Let the copy run true to its end */
+	if (ptrace(PTRACE_DETACH, child, NULL, NULL) == -1)
+		err(1, "PTRACE_DETACH");
 	if (waitpid(child, &status, 0) == -1)
 		err(1, "waitpid");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "copy of true didn't exit cleanly, status 0x%x",
+		    status);
 
 	return (0);
 }
