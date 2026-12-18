@@ -9002,6 +9002,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		quark_ruleset_clear(&ruleset);
 	}
 
+	/* A read error used to loop forever in the lexer. */
+	alarm(5);
 	/* A directory opens for reading on Linux, but the read fails. */
 	if ((in = fopen("/", "r")) == NULL)
 		err(1, "fopen /");
@@ -9030,6 +9032,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		fclose(in);
 		close(pfd[1]);
 	}
+	alarm(0);
 
 	/* Common mistakes after a field get their own error message */
 	for (j = 0; error_cases[j].rules != NULL; j++) {
