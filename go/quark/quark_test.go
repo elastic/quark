@@ -483,7 +483,7 @@ func TestRuleText(t *testing.T) {
 
 	// pod.namespace takes a value or a list, alone or with pod.name
 	ruleset, err = rulesetFromText(
-		"pass on pod.namespace { default kube-* } pod.name web-*\n" +
+		"pass on pod.namespace { default kube-system } pod.name web-*\n" +
 			"drop on pod.namespace prod\n" +
 			"drop on any")
 	require.NoError(t, err)

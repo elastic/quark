@@ -38,6 +38,7 @@ int	quark_lex(YYSTYPE *, struct quark_parser_ctx *);
 static int	push_value(struct quark_parser_ctx *, const char *);
 static int	add_values(struct quark_parser_ctx *, u64);
 static int	is_text_field(u64);
+static int	is_wild_field(u64);
 
 #define ABORT(_fmt, ...) do {			\
 	yyerror(ctx, _fmt, ##__VA_ARGS__);	\
@@ -184,12 +185,13 @@ match:		FILE_EXEC_CHANGE {
 		} | field ANY {
 			/*
 			 * The user means "any value of this field", and how
-			 * to say that depends on the field. A text field
-			 * takes the wildcard "*"; any other field is left out
-			 * of the rule. Only poison has no such form: a rule
+			 * to say that depends on the field. A field with a
+			 * wildcard takes "*"; any other field is left out of
+			 * the rule, and a text field can quote any to match
+			 * the word. Only poison has no such form: a rule
 			 * without it also matches untagged processes.
 			 */
-			if (is_text_field($1.rf.code))
+			if (is_wild_field($1.rf.code))
 				ABORT("any matches every event only after on, "
 				    "use * to match every value, or quote it");
 			if ($1.rf.code == QUARK_RF_POISON)
@@ -203,10 +205,22 @@ match:		FILE_EXEC_CHANGE {
 			 * the block, without it every event gets the tag.
 			 */
 			if (ctx->cur_rule != NULL &&
-			    ctx->cur_rule->action == QUARK_RA_EXCEPT)
+			    ctx->cur_rule->action == QUARK_RA_EXCEPT) {
+				if (is_text_field($1.rf.code))
+					ABORT("any matches every event only "
+					    "after on, except on needs a "
+					    "condition, leave the field out "
+					    "only if another one remains, or "
+					    "quote it to match the word any");
 				ABORT("any matches every event only after on, "
 				    "except on needs a condition, leave the "
 				    "field out only if another one remains");
+			}
+			if (is_text_field($1.rf.code))
+				ABORT("any matches every event only after on, "
+				    "leave the field out to match every value, "
+				    "write on any if it is the only field, or "
+				    "quote it to match the word any");
 			ABORT("any matches every event only after on, leave "
 			    "the field out to match every value, or write "
 			    "on any if it is the only field");
@@ -404,10 +418,13 @@ value_from_string(struct quark_parser_ctx *ctx, u64 code, const char *str,
 	case QUARK_RF_EXE:		/* FALLTHROUGH */
 	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
 	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
-	case QUARK_RF_POD_NAMESPACE:	/* FALLTHROUGH */
 	case QUARK_RF_CONTAINER_IMAGE:
 		/* Copied by quark_rule_match_field_list() */
 		rf->wild.pre = (char *)str;
+		break;
+	case QUARK_RF_POD_NAMESPACE:
+		/* Copied by quark_rule_match_field_list() */
+		rf->text = (char *)str;
 		break;
 	case QUARK_RF_EVENT_SCOPE:
 		if (!strcmp(str, "container"))
@@ -467,15 +484,26 @@ done:
 	return (r);
 }
 
-/* If the field takes text, where * matches every value */
+/* If the field takes text, where quoting makes a keyword a value */
 static int
 is_text_field(u64 code)
+{
+	switch (code) {
+	case QUARK_RF_POD_NAMESPACE:
+		return (1);
+	default:
+		return (is_wild_field(code));
+	}
+}
+
+/* If the field takes text where one * is a wildcard, see wild_init() */
+static int
+is_wild_field(u64 code)
 {
 	switch (code) {
 	case QUARK_RF_EXE:		/* FALLTHROUGH */
 	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
 	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
-	case QUARK_RF_POD_NAMESPACE:	/* FALLTHROUGH */
 	case QUARK_RF_CONTAINER_IMAGE:
 		return (1);
 	default:

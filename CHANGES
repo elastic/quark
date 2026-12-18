@@ -526,8 +526,11 @@ Changes from 0.11 to 0.12
     dropped every event that it matched.
   o The rule DSL learned the pod.namespace field. It matches the
     Kubernetes namespace of the pod of the process container, as in
-    "drop on pod.namespace kube-system". Like pod.name, it takes a value
-    list and one * wildcard. A process without a container, a container
-    without a pod and a pod without a namespace don't match. Only the
-    ebpf backend supports it, the kprobe and nova backends reject it
-    with ENOTSUP.
+    "drop on pod.namespace kube-system". It takes a value or a value
+    list, and a value matches only the whole namespace: unlike in
+    pod.name, a * is no wildcard there, so "pod.namespace kube-*"
+    matches only the namespace kube-*. A process without a container, a
+    container without a pod and a pod without a namespace don't match.
+    Only the ebpf backend supports it, the kprobe and nova backends
+    reject it with ENOTSUP. A C program puts the value in the text
+    member of struct quark_rule_field, not in wild.pre.

@@ -27,10 +27,13 @@ rule_field_free(struct quark_rule_field *rf)
 	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
 	case QUARK_RF_EXE:		/* FALLTHROUGH */
 	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
-	case QUARK_RF_POD_NAMESPACE:	/* FALLTHROUGH */
 	case QUARK_RF_CONTAINER_IMAGE:
 		free(rf->wild.pre);
 		rf->wild.pre = NULL;
+		break;
+	case QUARK_RF_POD_NAMESPACE:
+		free(rf->text);
+		rf->text = NULL;
 		break;
 	default:
 		break;
@@ -198,7 +201,7 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		if (qp != NULL && qp->container != NULL &&
 		    qp->container->pod != NULL &&
 		    qp->container->pod->ns != NULL)
-			return (path_match(field, qp->container->pod->ns));
+			return (!strcmp(field->text, qp->container->pod->ns));
 		break;
 	case QUARK_RF_CONTAINER_IMAGE:
 		if (qp != NULL && qp->container != NULL &&
@@ -495,8 +498,29 @@ wild_init(struct quark_wild *w)
 }
 
 /*
- * Check one value and prepare it for matching. A wildcard is copied, see
- * wild_init(). On error nothing is allocated. Returns -1 with errno set.
+ * Copy the user string in *text, which matches whole: * is no wildcard. On
+ * error *text is left untouched and nothing is allocated. Returns -1 with
+ * errno set.
+ */
+static int
+text_init(char **text)
+{
+	char	*copy;
+	size_t	 len;
+
+	if (*text == NULL || (len = strlen(*text)) == 0 || len >= PATH_MAX)
+		return (errno = EINVAL, -1);
+	if ((copy = strdup(*text)) == NULL)
+		return (-1);
+	*text = copy;
+
+	return (0);
+}
+
+/*
+ * Check one value and prepare it for matching. A text value is copied, see
+ * wild_init() and text_init(). On error nothing is allocated. Returns -1
+ * with errno set.
  */
 static int
 rule_field_validate(struct quark_rule_field *rf)
@@ -518,9 +542,12 @@ rule_field_validate(struct quark_rule_field *rf)
 	case QUARK_RF_EXE:		/* FALLTHROUGH */
 	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
 	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
-	case QUARK_RF_POD_NAMESPACE:	/* FALLTHROUGH */
 	case QUARK_RF_CONTAINER_IMAGE:
 		if (wild_init(&rf->wild) == -1)
+			return (-1);
+		break;
+	case QUARK_RF_POD_NAMESPACE:
+		if (text_init(&rf->text) == -1)
 			return (-1);
 		break;
 	case QUARK_RF_FILE_EXEC_CHANGE:
@@ -549,8 +576,8 @@ rule_field_validate(struct quark_rule_field *rf)
 /*
  * Add one field with a list of values to the rule. The field matches when
  * one of the values matches. Every value must have the same code. The
- * values are copied, a wildcard string is copied too. On error the rule
- * is unchanged. Returns -1 with errno set.
+ * values are copied, a text string is copied too. On error the rule is
+ * unchanged. Returns -1 with errno set.
  */
 int
 quark_rule_match_field_list(struct quark_rule *rule,

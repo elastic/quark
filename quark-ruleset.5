@@ -80,6 +80,12 @@ The Kubernetes namespace of the pod of the process container, as given to
 .Fn quark_pod_create
 or reported by quark-kube-talker, as in
 .Dq pod.namespace kube-system .
+The value matches only the whole namespace, and
+.Sq *
+is no wildcard there:
+.Dq pod.namespace kube-*
+matches only the namespace
+.Ql kube-* .
 .It Cm container.image Ar image
 The image of the process container, as given to
 .Fn quark_container_create
@@ -92,8 +98,7 @@ The process has the poison tag
 .Pp
 .Cm process.exe ,
 .Cm file.path ,
-.Cm pod.name ,
-.Cm pod.namespace
+.Cm pod.name
 and
 .Cm container.image
 accept one

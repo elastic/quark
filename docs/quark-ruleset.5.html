@@ -107,7 +107,10 @@ pass on any</pre>
     <var class="Ar">namespace</var></dt>
   <dd>The Kubernetes namespace of the pod of the process container, as given to
       <code class="Fn">quark_pod_create</code>() or reported by
-      quark-kube-talker, as in &#x201C;pod.namespace kube-system&#x201D;.</dd>
+      quark-kube-talker, as in &#x201C;pod.namespace kube-system&#x201D;. The
+      value matches only the whole namespace, and &#x2018;*&#x2019; is no
+      wildcard there: &#x201C;pod.namespace kube-*&#x201D; matches only the
+      namespace &#x2018;<code class="Li">kube-*</code>&#x2019;.</dd>
   <dt id="container.image"><a class="permalink" href="#container.image"><code class="Cm">container.image</code></a>
     <var class="Ar">image</var></dt>
   <dd>The image of the process container, as given to
@@ -119,8 +122,7 @@ pass on any</pre>
   <dd>The process has the poison tag <var class="Ar">N</var>.</dd>
 </dl>
 <p class="Pp"><code class="Cm">process.exe</code>,
-    <code class="Cm">file.path</code>, <code class="Cm">pod.name</code>,
-    <code class="Cm">pod.namespace</code> and
+    <code class="Cm">file.path</code>, <code class="Cm">pod.name</code> and
     <code class="Cm">container.image</code> accept one &#x2018;*&#x2019;
     wildcard at any position, it matches any text, including &#x2018;/&#x2019;.
     So &#x201C;file.path /etc/*&#x201D; matches every file under
