@@ -41,6 +41,8 @@ is clear.
 A matching
 .Cm drop
 rule stops evaluation and drops the event only if it has no tags.
+The evaluation is described in
+.Xr quark-ruleset 5 .
 .It
 Garbage collects cached events that are marked for deletion and are old enough.
 When a process exits, its event cache is marked for deletion, but a grace time
@@ -160,6 +162,62 @@ A failed operation has no valid object identity, including failure to install
 the fd after verification.
 A successful event without valid identity indicates capture loss; consult
 .Xr quark_queue_get_stats 3 .
+.It Dv QUARK_EV_FILE_ACCESS
+The
+.Em file_access
+member describes a successful file open.
+It contains the resolved path, inode, size, mode, file owner IDs, open flags
+and kernel file mode.
+The
+.Em sym_target
+field contains the inline symlink target when available; otherwise it is
+.Dv NULL .
+The
+.Em pid
+field always identifies the opener, including when
+.Em process
+is
+.Dv NULL
+because the process is not in the cache.
+The payload remains valid until the next event call or queue close.
+.Pp
+ECS uses the action
+.Dq open
+both here and for a file event with
+.Dv QUARK_FILE_CH_OPEN_WRITE .
+Only a file access event has
+.Dq file.Ext.access ,
+an array of the applicable keywords
+.Dq read ,
+.Dq write ,
+.Dq create ,
+.Dq truncate ,
+.Dq append ,
+.Dq exec
+and
+.Dq path .
+They describe the open flags, not subsequent reads or writes.
+.Dv O_RDWR
+gives both read and write;
+.Dv O_PATH
+gives path and neither read nor write.
+.Pp
+The raw
+.Em open_flags
+use the
+.Dv O_*
+values of the host architecture and can include the kernel's
+.Dv __FMODE_EXEC
+bit (0x20) for an open for execution.
+The
+.Dv FMODE_*
+bits in
+.Em fmode
+are internal to the kernel and can change between releases.
+ECS stores the raw values in
+.Dq file.Ext.open_flags
+and
+.Dq file.Ext.fmode .
 .El
 .Pp
 It's important to note that
@@ -411,6 +469,7 @@ If there aren't events, NULL is returned and the user should consider calling
 .Xr quark_queue_get_epollfd 3 ,
 .Xr quark_queue_get_stats 3 ,
 .Xr quark_queue_open 3 ,
+.Xr quark-ruleset 5 ,
 .Xr quark 7 ,
 .Xr quark-btf 8 ,
 .Xr quark-mon 8 ,

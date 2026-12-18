@@ -59,6 +59,21 @@ fast enough or if
 simply can't handle the load, the former is way more likely.
 It is a state counter representing total loss, the user should compare to an old
 reading to know if it increased.
+On
+.Dv QQ_EBPF ,
+.Em lost ,
+.Em bpf_state_lost
+and
+.Em bpf_metadata_lost
+are read from a BPF map on every call.
+Upstream Linux before 5.19 refuses that read after the caller drops privileges
+when
+.Va kernel.unprivileged_bpf_disabled
+is nonzero; distribution kernels can differ through backports.
+If the map read fails, all three counters keep their previous values.
+No member of
+.Vt struct quark_queue_stats
+marks these counters as stale.
 .It Em garbage_collections
 A counter of cached objects (processes, sockets, pods and containers) that were
 deleted after expiring their grace time.
@@ -97,11 +112,19 @@ Tracefs return-probe misses, separate from ring-buffer loss.
 May overlap recovered frames in
 .Em bpf_state_lost ;
 do not sum these as a count of distinct missing events.
+On kernels that report return-instance-pool exhaustion, the count includes
+calls that entered a probed function while all
+.Dv QUARK_BPF_RETPROBE_MAXACTIVE
+instances of its return probe were held by calls that had not yet returned.
 Older kernels omit return-instance-pool exhaustion from tracefs profiles.
 These counters can undercount losses and are not proof of complete capture.
 .It Em bpf_retprobe_stats_valid
 Nonzero if the last tracefs miss-count refresh succeeded with BPF telemetry
 enabled; otherwise the miss count is unavailable or stale.
+This refresh reads tracefs through descriptors opened before any privilege
+drop, so it does not depend on the BPF map read described under
+.Em lost
+and can succeed when that read fails.
 .It Em stalls
 A counter of perf rings that are stalled due to corrupt records.
 A stalled ring is abandoned and no further events are read from it.

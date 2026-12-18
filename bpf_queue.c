@@ -694,6 +694,85 @@ ebpf_events_to_raw(struct quark_queue *qq, struct ebpf_event_header *ev)
 
 		break;
 	}
+	case EBPF_EVENT_FILE_ACCESS: {
+		struct ebpf_file_access_event	*access;
+		struct quark_file_access	*qfa;
+		const char			*path, *sym_target;
+		size_t				 path_len, sym_target_len;
+		size_t				 alloc_len, tmp_len, off;
+		u32				 dummy;
+
+		access = (struct ebpf_file_access_event *)ev;
+		if ((raw = raw_event_alloc(RAW_FILE_ACCESS)) == NULL)
+			goto bad;
+
+		raw->pid = access->pids.tgid;
+		raw->time = ev->ts;
+
+		path = sym_target = NULL;
+		path_len = sym_target_len = 0;
+
+		FOR_EACH_VARLEN_FIELD_PTR(&access->vl_fields, field, dummy) {
+			switch (field->type) {
+			case EBPF_VL_FIELD_PATH:	/* FALLTHROUGH */
+			case EBPF_VL_FIELD_SYMLINK_TARGET_PATH:
+				tmp_len = strnlen(field->data, field->size);
+				if (tmp_len == field->size) {
+					qwarnx("unterminated file access path");
+					goto bad;
+				}
+				if (tmp_len == 0)
+					break;
+				if (field->type == EBPF_VL_FIELD_PATH) {
+					path = field->data;
+					path_len = tmp_len + 1; /* with NUL */
+				} else {
+					sym_target = field->data;
+					sym_target_len = tmp_len + 1;
+				}
+				break;
+			case EBPF_VL_FIELD_PIDS_SS_CGROUP_PATH: /* ignored */
+				break;
+			default:
+				qwarnx("unhandled field type %d", field->type);
+				goto bad;
+			}
+		}
+
+		if (path == NULL) {
+			qwarnx("no path");
+			goto bad;
+		}
+
+		/* Same single block layout as quark_file */
+		alloc_len = sizeof(*raw->file_access.quark_file_access);
+		alloc_len += path_len + sym_target_len;
+		alloc_len++;			     /* extra NUL for paranoia */
+
+		raw->file_access.quark_file_access = calloc(1, alloc_len);
+		if (raw->file_access.quark_file_access == NULL)
+			goto bad;
+		qfa = raw->file_access.quark_file_access;
+		off = 0;
+		qfa->path = qfa->storage + off;
+		memcpy(qfa->storage + off, path, path_len);
+		off += path_len;
+		if (sym_target != NULL) {
+			qfa->sym_target = qfa->storage + off;
+			memcpy(qfa->storage + off, sym_target, sym_target_len);
+			off += sym_target_len;
+		}
+
+		qfa->inode = access->finfo.inode;
+		qfa->size = access->finfo.size;
+		qfa->mode = access->finfo.mode;
+		qfa->uid = access->finfo.uid;
+		qfa->gid = access->finfo.gid;
+		qfa->open_flags = access->open_flags;
+		qfa->fmode = access->fmode;
+
+		break;
+	}
 	case EBPF_EVENT_PROCESS_PTRACE: {
 		struct ebpf_process_ptrace_event *ptrace;
 		struct quark_ptrace *qptrace;
@@ -1284,6 +1363,42 @@ bpf_maps_freeze(struct bpf_probes *p)
 	}
 }
 
+/*
+ * The exit kprobe, or fentry if kprobes are disabled, where a kprobe attaches
+ * but never fires, or if the kprobe can't be attached.
+ */
+static int
+bpf_attach_exit(struct bpf_probes *p)
+{
+	int	fd;
+	char	c;
+
+	c = '1';
+	if ((fd = open("/sys/kernel/debug/kprobes/enabled",
+	    O_RDONLY|O_CLOEXEC)) != -1) {
+		if (read(fd, &c, 1) != 1)
+			c = '1';
+		close(fd);
+	}
+	if (c != '0') {
+		p->links.kprobe__disassociate_ctty =
+		    bpf_program__attach(p->progs.kprobe__disassociate_ctty);
+		if (p->links.kprobe__disassociate_ctty != NULL)
+			return (0);
+		qwarn("bpf_program__attach kprobe__disassociate_ctty, "
+		    "exit uses fentry");
+	} else
+		qwarnx("kprobes are disabled, exit uses fentry");
+	p->links.fentry__disassociate_ctty =
+	    bpf_program__attach(p->progs.fentry__disassociate_ctty);
+	if (p->links.fentry__disassociate_ctty == NULL) {
+		qwarn("bpf_program__attach fentry__disassociate_ctty");
+		return (-1);
+	}
+
+	return (0);
+}
+
 static int
 bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 {
@@ -1355,13 +1470,24 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	bpf_program__set_autoload(p->progs.sched_process_exec, 1);
 	bpf_program__set_autoload(p->progs.tracepoint_syscalls_sys_exit_setsid, 1);
 
+	/*
+	 * Process exit is a kprobe if it can be: an fentry program is
+	 * preemptible, and the kernel skips it for any other task exiting on
+	 * that cpu, as recursion. A lost exit leaves the process cached until
+	 * recycle. A kprobe can't be preempted, but can still be skipped while
+	 * a task preempted on that cpu is in a bpf(2) map call: much rarer, as
+	 * our program doesn't cause it (our fentry program often causes its
+	 * own preemption when it writes to the ring). With fentry both
+	 * programs are loaded, bpf_attach_exit() picks one.
+	 */
+	bpf_program__set_autoload(p->progs.kprobe__disassociate_ctty, 1);
 	if (use_fentry) {
 		bpf_program__set_autoload(p->progs.fentry__disassociate_ctty, 1);
+		bpf_program__set_autoattach(p->progs.fentry__disassociate_ctty, 0);
+		bpf_program__set_autoattach(p->progs.kprobe__disassociate_ctty, 0);
 		bpf_program__set_autoload(p->progs.fentry__commit_creds, 1);
-	} else {
-		bpf_program__set_autoload(p->progs.kprobe__disassociate_ctty, 1);
+	} else
 		bpf_program__set_autoload(p->progs.kprobe__commit_creds, 1);
-	}
 
 	/* Used in process probes, so always on */
 	if (relo_member(btf, &off, "iov_iter", "__iov") != -1)
@@ -1775,6 +1901,15 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	}
 	cgroup2_umount_tmp(&cgroup_umount);
 
+	/*
+	 * We attach the exit probe before any other probe. Attaching a kprobe
+	 * takes tens of milliseconds, and if the fork probe is already
+	 * attached by then, we record processes whose exit we never see. Those
+	 * stay cached until recycled. An exit of a process we don't know is
+	 * harmless.
+	 */
+	if (use_fentry && bpf_attach_exit(p) == -1)
+		goto fail;
 	if (bpf_probes__attach(p) != 0) {
 		qwarn("bpf_probes__attach");
 		goto fail;
@@ -1863,16 +1998,36 @@ bpf_queue_populate(struct quark_queue *qq)
 }
 
 static int
+bpf_queue_update_retprobe_stats(struct quark_queue *qq)
+{
+	struct bpf_queue *bqq = qq->queue_be;
+	uint64_t missed, total = 0;
+	size_t i;
+
+	qq->stats.bpf_retprobe_stats_valid = 0;
+	for (i = 0; i < bqq->bpf_boundary_count; i++) {
+		if (bpf_telemetry_retprobe_missed(bqq->bpf_return[i], &missed) == -1) {
+			qwarn("BPF telemetry return-probe statistics unavailable");
+			return (-1);
+		}
+		total += missed;
+	}
+	qq->stats.bpf_retprobe_missed = total;
+	qq->stats.bpf_retprobe_stats_valid = bqq->bpf_boundary_count != 0;
+	return (0);
+}
+
+static int
 bpf_queue_update_stats(struct quark_queue *qq)
 {
 	struct bpf_queue	*bqq  = qq->queue_be;
 	struct ebpf_event_stats	*pcpu_ees;
 	u32			 zero = 0;
-	u64			 lost, state_lost, metadata_lost, total_missed;
-	uint64_t		 missed;
-	int			 i, num_cpus;
+	u64			 lost, state_lost, metadata_lost;
+	int			 i, num_cpus, retprobe_result;
 
-	qq->stats.bpf_retprobe_stats_valid = 0;
+	/* Older kernels can deny map lookups after a uid drop; tracefs is separate. */
+	retprobe_result = bpf_queue_update_retprobe_stats(qq);
 	if ((num_cpus = libbpf_num_possible_cpus()) <= 0) {
 		qwarnx("bad libbpf_num_possible_cpus: %d", num_cpus);
 		return (-1);
@@ -1893,7 +2048,7 @@ bpf_queue_update_stats(struct quark_queue *qq)
 		goto fail;
 	}
 
-	state_lost = metadata_lost = lost = total_missed = 0;
+	state_lost = metadata_lost = lost = 0;
 	for (i = 0; i < num_cpus; i++) {
 		lost += pcpu_ees[i].lost;
 		state_lost += pcpu_ees[i].bpf_state_lost;
@@ -1902,18 +2057,9 @@ bpf_queue_update_stats(struct quark_queue *qq)
 	qq->stats.lost = lost;
 	qq->stats.bpf_state_lost = state_lost;
 	qq->stats.bpf_metadata_lost = metadata_lost;
-	for (i = 0; (size_t)i < bqq->bpf_boundary_count; i++) {
-		if (bpf_telemetry_retprobe_missed(bqq->bpf_return[i], &missed) == -1) {
-			qwarn("BPF telemetry return-probe statistics unavailable");
-			goto fail;
-		}
-		total_missed += missed;
-	}
-	qq->stats.bpf_retprobe_missed = total_missed;
-	qq->stats.bpf_retprobe_stats_valid = bqq->bpf_boundary_count != 0;
 	free(pcpu_ees);
 
-	return (0);
+	return (retprobe_result);
 
 fail:
 	free(pcpu_ees);

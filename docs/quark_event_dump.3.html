@@ -86,14 +86,16 @@
   ...</b></a></p>
 <p class="Pp"><b class="Sy">TAGS</b> is not a flag, it lists the names of the
     tags that the tag blocks of the ruleset set on this event, see
-    <a class="Xr" href="quark-mon.8.html">quark-mon(8)</a>. An event without a
-    tag has no <b class="Sy">TAGS</b> line.</p>
+    <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>. An event
+    without a tag has no <b class="Sy">TAGS</b> line.</p>
 </section>
 <section class="Sh">
 <h1 class="Sh" id="RETURN_VALUES"><a class="permalink" href="#RETURN_VALUES">RETURN
   VALUES</a></h1>
 <p class="Pp">Zero on success, -1 in error from
-    <a class="Xr" href="fwrite.3.html">fwrite(3)</a>.</p>
+    <a class="Xr" href="fwrite.3.html">fwrite(3)</a>. An event without a
+    <var class="Vt">quark_process</var> also returns -1, after the lines that
+    describe the event itself are written.</p>
 </section>
 <section class="Sh">
 <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
@@ -106,6 +108,7 @@
     <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>,
     <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>,
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>,
+    <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>,
     <a class="Xr" href="quark.7.html">quark(7)</a>,
     <a class="Xr" href="quark-btf.8.html">quark-btf(8)</a>,
     <a class="Xr" href="quark-mon.8.html">quark-mon(8)</a></p>
@@ -113,7 +116,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">November 16, 2026</td>
+    <td class="foot-date">December 9, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

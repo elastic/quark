@@ -267,6 +267,8 @@ Changes from 0.10 to 0.11
 
 Changes from 0.11 to 0.12
 ~~~~~~~~~~~~~~~~~~~~~~~~~
+  o quark.h now exposes QUARK_BPF_RETPROBE_MAXACTIVE, the limit of
+    4096 concurrent instances per named BPF telemetry return probe.
   o File-backed executable mprotect() transitions use the inode generation
     on ext2, ext3, ext4, XFS and tmpfs when it is nonzero. A new file that
     reuses an inode number with a different generation is reported again.
@@ -340,12 +342,16 @@ Changes from 0.11 to 0.12
     quotes, as in "drop on pod.name tag". A value spelled like a field
     name, including poison, or like the word any must still be quoted.
     A word with a \-escaped character is a value, so \any is the same
-    as "any". See RULES in quark-mon(8).
+    as "any". See quark-ruleset(5).
   o quark_event_dump() prints a TAGS line with the tag names of an event,
     and go/quark has them in Event.Tags. Change in behavior:
     Queue.GetEvent() returns a tagged event that has no process, with a
     zero Process, so Process.Pid is 0. It still skips an untagged event
     without a process.
+  o The rule language moved from RULES in quark-mon(8) to the new
+    quark-ruleset(5), which also describes the evaluation order and how
+    drop and tags work together. quark_queue_open(3) documents the
+    ruleset member of quark_queue_attr{}.
   o The EBPF backend now reports process start times, proc_time_boot
     and bpf.start_time_ns, in CLOCK_BOOTTIME like event times and the
     kprobe backend. They were CLOCK_MONOTONIC, which stops during
@@ -513,3 +519,13 @@ Changes from 0.11 to 0.12
     its events from before and after the upgrade don't share a
     process.entity_id. If the boot id can't be read, a warning is
     printed and ids are only unique within one host and boot.
+  o The EBPF backend attaches its process exit probe as a kprobe, also when
+    fentry works, so a default queue now uses kprobes. Under bursts of
+    exits on a preemptible kernel (full, lazy or rt preemption), the kernel
+    skipped the fentry exit program as recursion: quark never saw those
+    exits, didn't count them as lost, and kept the processes cached
+    until pid reuse. The exit is still fentry if the kprobe can't be
+    attached, or kprobes are disabled in /sys/kernel/debug/kprobes/enabled.
+    The kprobe can still be skipped, much more rarely, while a task
+    preempted on the same cpu is in a bpf(2) map call, and such an exit
+    isn't counted as lost either.
