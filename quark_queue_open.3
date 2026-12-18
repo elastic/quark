@@ -68,8 +68,9 @@ omits the
 .Dq " (deleted)"
 suffix that the kernel adds to an unlinked executable if the file has no
 links left.
-If another hard link remains or the link count is unknown, the suffix is
-kept.
+The suffix is kept if the file system still reports a link for the file:
+another hard link remains, or the file belongs to a container image and
+was removed inside the container.
 .El
 .Pp
 Default queue behaviour can be tweaked with
