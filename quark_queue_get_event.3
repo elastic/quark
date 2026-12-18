@@ -306,9 +306,17 @@ in clock ticks, so it is the same if the process was seen by an event or by
 .Pa /proc ,
 and does not repeat across hosts or boots, except for virtual machines restored
 from the same memory snapshot, which share the boot id.
+If quark misses the exit of a process and another process gets its pid, the two
+are told apart by their start times: the new process gets its own
+.Vt quark_process
+and id from its first fork, exec, exit, id change or getpid event.
 Two processes that get the same
 .Em pid
-within one clock tick get the same id.
+within one clock tick are not told apart and get the same entity_id.
+.Em quark
+must run in the initial time namespace, elsewhere the start times in
+.Pa /proc
+differ from those of events.
 If the boot id can't be read a warning is printed, the id is then only unique
 within one host and boot.
 .Pp

@@ -318,6 +318,7 @@ struct raw_exec {
 #define RAW_EXEC_F_EXT	(1 << 0)
 	int		 flags;
 	char		*filename;
+	u64		 start_boottime; /* if not RAW_EXEC_F_EXT, from connector */
 
 	/* available if RAW_EXEC_F_EXT */
 	struct {
@@ -942,6 +943,7 @@ struct quark_queue_stats {
 	u64	lost;
 	u64	garbage_collections;
 	u64	retained_processes; /* exited, kept as others point to them */
+	u64	stale_process_events; /* dropped, older process on a reused pid */
 	u64	bpf_state_lost; /* discarded/rejected BPF invocation frames */
 	u64	bpf_metadata_lost; /* metadata capture failed for an operation */
 	u64	bpf_retprobe_missed; /* tracefs misses; may overlap state_lost */

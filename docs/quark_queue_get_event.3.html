@@ -270,10 +270,18 @@
           <i class="Em">proc_time_boot</i> in clock ticks, so it is the same if
           the process was seen by an event or by <span class="Pa">/proc</span>,
           and does not repeat across hosts or boots, except for virtual machines
-          restored from the same memory snapshot, which share the boot id. Two
-          processes that get the same <i class="Em">pid</i> within one clock
-          tick get the same id. If the boot id can't be read a warning is
-          printed, the id is then only unique within one host and boot.
+          restored from the same memory snapshot, which share the boot id. If
+          quark misses the exit of a process and another process gets its pid,
+          the two are told apart by their start times: the new process gets its
+          own <var class="Vt">quark_process</var> and id from its first fork,
+          exec, exit, id change or getpid event. Two processes that get the same
+          <i class="Em">pid</i> within one clock tick are not told apart and get
+          the same entity_id.
+          <a class="permalink" href="#quark"><i class="Em" id="quark">quark</i></a>
+          must run in the initial time namespace, elsewhere the start times in
+          <span class="Pa">/proc</span> differ from those of events. If the boot
+          id can't be read a warning is printed, the id is then only unique
+          within one host and boot.
         <p class="Pp" id="quark_process_interactive"><a class="permalink" href="#quark_process_interactive"><code class="Fn">quark_process_interactive</code></a>(<var class="Fa">qp</var>)
             returns 1 if the controlling terminal of <var class="Fa">qp</var>,
             in

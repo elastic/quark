@@ -403,7 +403,7 @@ raw_event_expired(struct quark_queue *qq, struct raw_event *raw, u64 now)
 int
 raw_event_insert(struct quark_queue *qq, struct raw_event *raw)
 {
-	struct raw_event	*col;
+	struct raw_event	*col, *exec, *conn;
 	int			 attempts = 1000;
 
 	/*
@@ -440,6 +440,30 @@ raw_event_insert(struct quark_queue *qq, struct raw_event *raw)
 
 		return (-1);
 	}
+
+	/*
+	 * KPROBE reports an exec as two events: a RAW_EXEC, which has only
+	 * the filename, followed by a RAW_EXEC_CONNECTOR, which has the task
+	 * and so the start time of the process. The start time is how we
+	 * tell apart two processes that had the same pid so we copy it from
+	 * the connector into its exec.
+	 *
+	 * The kernel emits the two back to back but we don't always read them in
+	 * that order: each CPU has its own ring, and if the process changes
+	 * CPU between the two events, the connector can be read first. We look for
+	 * the pair on either insertion order.
+	 */
+	exec = conn = raw;
+	if (raw->type == RAW_EXEC_CONNECTOR)
+		exec = RB_PREV(raw_event_by_pidtime, &qq->raw_event_by_pidtime,
+		    raw);
+	else if (raw->type == RAW_EXEC)
+		conn = RB_NEXT(raw_event_by_pidtime, &qq->raw_event_by_pidtime,
+		    raw);
+	if (exec != NULL && conn != NULL && exec->pid == conn->pid &&
+	    exec->type == RAW_EXEC && conn->type == RAW_EXEC_CONNECTOR &&
+	    (exec->exec.flags & RAW_EXEC_F_EXT) == 0)
+		exec->exec.start_boottime = conn->exec_connector.task.start_boottime;
 
 	/* if (qq->min == NULL || raw_event_by_time_cmp(raw, qq->min) == -1) */
 	/* 	qq->min = raw; */
@@ -3397,6 +3421,49 @@ quark_cmdline_iter_next(struct quark_cmdline_iter *qcmdi)
 	return (arg);
 }
 
+/* The start time of the process of a raw event, 0 if unknown */
+static u64
+raw_event_start(const struct raw_event *src)
+{
+	switch (src->type) {
+	case RAW_WAKE_UP_NEW_TASK:
+	case RAW_EXIT_THREAD:
+	case RAW_ID_CHANGE:
+	case RAW_GETPID:
+		return (src->task.start_boottime);
+	case RAW_EXEC_CONNECTOR:
+		return (src->exec_connector.task.start_boottime);
+	case RAW_EXEC:
+		return ((src->exec.flags & RAW_EXEC_F_EXT) ?
+		    src->exec.ext.task.start_boottime : src->exec.start_boottime);
+	default:
+		return (0);
+	}
+}
+
+/*
+ * Compares the start times of two processes with the same pid, to tell if they
+ * are one process or two. Returns > 0 if b started later than a, < 0 if
+ * earlier, and 0 if they are the same process or we can't tell, as when a start
+ * time is 0. Start times are compared in clock ticks (usually 1/100 of a
+ * second), as that is all /proc has for a process we found there, while events
+ * have nanoseconds.
+ */
+static int
+start_boottime_cmp(u64 a, u64 b)
+{
+	u64		tick_ns;
+	unsigned int	hz;
+
+	if (a == 0 || b == 0 || (hz = quark_hz()) == 0)
+		return (0);
+	tick_ns = NS_PER_S / hz;
+	a /= tick_ns;
+	b /= tick_ns;
+
+	return (b > a ? 1 : b < a ? -1 : 0);
+}
+
 static void
 raw_event_process1(struct quark_queue *qq, struct raw_event *src,
     struct quark_event *dst)
@@ -3453,16 +3520,12 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		break;
 	case RAW_EXEC_CONNECTOR:
 		dst->events |= QUARK_EV_EXEC;
+		/* The kprobe exec has no task, but its connector does */
+		raw_task = &src->exec_connector.task;
 		args = src->exec_connector.args;
 		args_len = src->exec_connector.args_len;
 		src->exec_connector.args = NULL;
 		src->exec_connector.args_len = 0;
-		/*
-		 * kprobe sends the ids of an exec in this event, its RAW_EXEC
-		 * has no task.
-		 */
-		process_set_ids(qq, qp, src->exec_connector.task.ppid,
-		    src->exec_connector.task.pgid, src->exec_connector.task.sid);
 		break;
 	case RAW_ID_CHANGE:
 		dst->events |= QUARK_EV_ID_CHANGE;
@@ -3491,7 +3554,8 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		reparent = (qq->flags & QQ_RELATIONS) == 0 ||
 		    (qp->flags & QUARK_F_PROC) == 0 ||
 		    (src->type == RAW_WAKE_UP_NEW_TASK &&
-		    src->opid != src->pid) || src->type == RAW_EXEC;
+		    src->opid != src->pid) || src->type == RAW_EXEC ||
+		    src->type == RAW_EXEC_CONNECTOR;
 		qp->flags |= QUARK_F_PROC;
 
 		qp->proc_cap_inheritable = raw_task->cap_inheritable;
@@ -3588,21 +3652,46 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 	struct quark_event	*dst;
 	struct raw_event	*agg;
 	struct quark_process	*qp;
+	u64			 start;
+	int			 start_cmp;
 
 	dst = &qq->event_storage;
 
 	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
 	/*
+	 * A comm, or a kprobe exec that lost its connector, has no start time.
+	 * Use the first start time among the events aggregated to src.
+	 */
+	start = raw_event_start(src);
+	for (agg = TAILQ_FIRST(&src->agg_queue); start == 0 && agg != NULL;
+	    agg = TAILQ_NEXT(agg, agg_entry))
+		start = raw_event_start(agg);
+	start_cmp = start_boottime_cmp(qp->proc_time_boot, start);
+	/*
+	 * The event is of a process that started before the one we have for
+	 * this pid, so it is of an older process that has since exited and
+	 * given its pid away. This happens when the pid is reused while the
+	 * queue opens: we found the new process in /proc, but events of the
+	 * old one were still on their way. Drop the event, keep what we have.
+	 */
+	if (start_cmp < 0) {
+		qq->stats.stale_process_events++;
+		return (NULL);
+	}
+	/*
 	 * A fork for a pid whose process exited means a new process took the
 	 * pid. The old one leaves the pid tree but is queued to be freed, as
 	 * others might still point to it, and the fork gets a new process.
 	 * kprobe also reports a new thread as a fork, with opid equal to pid,
 	 * of a process that might have QUARK_F_EXIT from the exit of another
-	 * thread, that's not a new process.
+	 * thread, that's not a new process. Any event with a later start time
+	 * than the process we have is also of a new process on a reused pid,
+	 * and we missed the exit of the old one.
 	 */
-	if (src->type == RAW_WAKE_UP_NEW_TASK &&
-	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid) {
+	if ((src->type == RAW_WAKE_UP_NEW_TASK &&
+	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid) ||
+	    start_cmp > 0) {
 		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
 		process_unlink_container(qp);
 		/*
@@ -5739,6 +5828,10 @@ can_aggregate(struct quark_queue *qq, struct raw_event *p, struct raw_event *c)
 
 	/* Different pids can't aggregate */
 	if (p->pid != c->pid)
+		return (0);
+
+	/* Nor can two processes that had the same pid, one after the other */
+	if (start_boottime_cmp(raw_event_start(p), raw_event_start(c)) != 0)
 		return (0);
 
 	if (p->type >= RAW_NUM_TYPES || c->type >= RAW_NUM_TYPES ||
