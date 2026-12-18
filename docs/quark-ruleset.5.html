@@ -278,8 +278,8 @@ pass on any</pre>
     A rule sees the aggregated event, where the fork, exec and exit of one
     process can be one event, see
     <a class="Xr" href="quark.7.html">quark(7)</a>. Such an event has the
-    process as it is after its last operation: by default, a fork and the exec
-    that follows it are one event with the new program, so
+    executable that the process has after all of its operations: by default, a
+    fork and the exec that follows it are one event with the new program, so
     &#x201C;process.operation fork process.exe /usr/bin/curl&#x201D; matches
     when a process forks and executes curl. With
     <code class="Dv">QQ_MIN_AGG</code>, see

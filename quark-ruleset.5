@@ -330,9 +330,9 @@ Quark evaluates the ruleset once for each event, in
 A rule sees the aggregated event, where the fork, exec and exit of one
 process can be one event, see
 .Xr quark 7 .
-Such an event has the process as it is after its last operation: by
-default, a fork and the exec that follows it are one event with the new
-program, so
+Such an event has the executable that the process has after all of its
+operations: by default, a fork and the exec that follows it are one event
+with the new program, so
 .Dq process.operation fork process.exe /usr/bin/curl
 matches when a process forks and executes curl.
 With
