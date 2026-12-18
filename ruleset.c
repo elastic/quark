@@ -25,11 +25,17 @@ static const struct rule_field_word scope_words[] = {
 /*
  * The fields of a rule, one entry per QUARK_RF_* code. The parser, the
  * checks of a value and the checks of the backends at queue open read the
- * field from here, so a new field of an existing kind is an entry and its
- * case in quark_rule_field_match(), which reads it from the event. The
- * kprobe backend has no cgroup for new processes, so it lacks the container
- * fields, and the nova backend has only the fields that its BPF program
- * reads, see validate_ruleset().
+ * field from here. A new field needs:
+ * - its QUARK_RF_* bit in nova.h;
+ * - its entry, with the flag of each backend that takes it at queue open,
+ *   see kprobe_check_ruleset() and validate_ruleset();
+ * - its case in quark_rule_field_match(), which reads the member of its
+ *   kind, else the field loads and never matches;
+ * - its row in want_fields[] of quark-test.c, and a match test of its own;
+ * - with RFF_NOVA, its case in nova_rule_from_quark() and in the BPF
+ *   program;
+ * - its description in quark-ruleset(5).
+ * A new kind also needs a case in each switch on enum rule_field_kind.
  */
 const struct rule_field_def rule_field_defs[] = {
 	/* code				name			kind */

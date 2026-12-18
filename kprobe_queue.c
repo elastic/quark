@@ -1551,9 +1551,11 @@ perf_open_kprobe(struct kprobe_queue *kqq, struct kprobe *k,
 }
 
 /*
- * Reject rules that can't match on kprobe, the fields without RFF_KPROBE.
- * New processes have no cgroup, so a container rule would only match
- * processes seen at start-up.
+ * Reject a rule with a field without RFF_KPROBE, a code without an entry
+ * passes. New processes have no cgroup, so a container rule would only
+ * match processes seen at start-up. The flag says no more than that the
+ * field passes here: file.path and file.exec_change have it, though this
+ * backend makes no file events.
  */
 static int
 kprobe_check_ruleset(struct quark_queue *qq)

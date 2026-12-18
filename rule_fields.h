@@ -38,8 +38,8 @@ struct rule_field_def {
 	const struct rule_field_word	*words;	/* RFK_WORD, up to NULL */
 };
 
-#define RFF_KPROBE	0x01	/* the kprobe backend evaluates it */
-#define RFF_NOVA	0x02	/* the nova backend evaluates it */
+#define RFF_KPROBE	0x01	/* the kprobe backend takes it at queue open */
+#define RFF_NOVA	0x02	/* the nova backend takes it at queue open */
 #define RFF_API		0x04	/* only the C API has it, name is its code */
 
 /* ruleset.c, the table ends with code 0 */
