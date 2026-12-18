@@ -62,12 +62,9 @@ alloc_path(struct nova_queue *nqq, int rule_i, struct quark_rule_field *field)
 	case QUARK_RF_EXE:
 		key.meta = META_MAKE(rule_i, META_RF_EXE);
 		break;
-	case QUARK_RF_FILEPATH:
-		key.meta = META_MAKE(rule_i, META_RF_FILEPATH);
-		break;
 	default:
 		qwarnx("unhandled code %llu", field->code);
-		return (-1);
+		return (errno = EINVAL, -1);
 	}
 
 	/*
@@ -131,7 +128,7 @@ alloc_path(struct nova_queue *nqq, int rule_i, struct quark_rule_field *field)
 static int
 validate_ruleset(const struct quark_ruleset *ruleset)
 {
-	const struct rule_field_def	*fd;
+	const struct rule_field_def	*def;
 	const struct quark_rule		*rule;
 	const struct quark_rule_cond	*cond;
 	size_t				 i, j;
@@ -162,15 +159,17 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 				    "in nova backend");
 				return (errno = ENOTSUP, -1);
 			}
-			fd = rule_field_def_by_code(cond->values->code);
-			if (fd == NULL) {
+			def = rule_field_def_by_code(cond->values->code);
+			if (def == NULL) {
 				qwarnx("field code %llu is not supported in "
 				    "nova backend", cond->values->code);
 				return (errno = ENOTSUP, -1);
 			}
-			if (fd->flags & RFF_NOVA)
+			/* With RFF_NOVA, nova_rule_from_quark() converts it */
+			if (def->flags & RFF_NOVA)
 				continue;
-			qwarnx("%s is not supported in nova backend", fd->name);
+			qwarnx("%s is not supported in nova backend",
+			    def->name);
 			return (errno = ENOTSUP, -1);
 		}
 	}
@@ -178,7 +177,11 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 	return (0);
 }
 
-/* The ruleset must pass validate_ruleset() before conversion. */
+/*
+ * The ruleset must pass validate_ruleset() before conversion. The cases here
+ * are the fields with RFF_NOVA in rule_field_defs[], and a field that takes
+ * a wildcard also has its case in alloc_path(), keep the three alike.
+ */
 static int
 nova_rule_from_quark(struct nova_queue *nqq,
     struct nova_rule *nr, struct quark_rule *qr)
@@ -204,32 +207,16 @@ nova_rule_from_quark(struct nova_queue *nqq,
 		case QUARK_RF_GID:
 			nr->gid = field->id;
 			break;
-		case QUARK_RF_SID:
-			nr->sid = field->id;
-			break;
-		case QUARK_RF_COMM:
-			strlcpy(nr->comm, field->comm, sizeof(nr->comm));
-			break;
 		case QUARK_RF_EXE:
 			if ((alloc_path(nqq, qr->number, field)) == -1) {
 				qwarn("exe alloc_path");
 				return (-1);
 			}
 			break;
-		case QUARK_RF_FILEPATH:
-			if ((alloc_path(nqq, qr->number, field)) == -1) {
-				qwarn("file_path alloc_path");
-				return (-1);
-			}
-			break;
-		case QUARK_RF_POISON:
-			nr->poison_tag = field->poison_tag;
-			break;
 		default:
-			errno = EINVAL;
-			qwarn("bad field->code %llu", field->code);
-			return (-1);
-			break;
+			qwarnx("field code %llu passed validate_ruleset() but "
+			    "has no conversion", field->code);
+			return (errno = EINVAL, -1);
 		}
 
 		nr->fields |= field->code;
