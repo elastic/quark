@@ -61,6 +61,19 @@ where
 links to dash.
 The kprobe backend reports the path given to
 .Xr execve 2 .
+.It Cm process.operation Ar fork | exec | exit
+The event reports a fork, an exec or an exit of the process.
+An aggregated event matches each of its operations, so the event of a
+process that forked, executed a program and exited matches all three.
+An event with none of them, like a file event or a change of the process
+ids alone, does not match.
+The processes found in
+.Pa /proc
+when the queue opens have no operation, see
+.Sx The existing processes :
+there
+.Dq drop on process.operation { fork exec exit }
+matches nothing, and the rules after it are evaluated.
 .It Cm file.path Ar path
 The path of the file of a file event.
 .It Cm file.exec_change
@@ -263,6 +276,17 @@ Quark evaluates the ruleset once for each event, in
 A rule sees the aggregated event, where the fork, exec and exit of one
 process can be one event, see
 .Xr quark 7 .
+Such an event has the process as it is after its last operation: by
+default, a fork and the exec that follows it are one event with the new
+program, so
+.Dq process.operation fork process.exe /usr/bin/curl
+matches when a process forks and executes curl.
+With
+.Dv QQ_MIN_AGG ,
+see
+.Xr quark_queue_open 3 ,
+the fork is an event of its own, with the program of the parent, and
+only the exec event has curl.
 A queue opened with
 .Dv QQ_BYPASS
 does not evaluate the ruleset, see
@@ -408,10 +432,11 @@ on an event that has only the process, so that
 .Cm poison
 rules mark those processes too.
 Nothing is delivered or dropped, and tags are discarded.
-The event has no file, so
-.Cm file.path
-and
+The event has no file and no operation, so
+.Cm file.path ,
 .Cm file.exec_change
+and
+.Cm process.operation
 do not match.
 The order above applies: a
 .Cm pass

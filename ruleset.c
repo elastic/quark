@@ -22,6 +22,14 @@ static const struct rule_field_word scope_words[] = {
 	{ NULL,		0 }
 };
 
+/* The values of process.operation, each an event bit */
+static const struct rule_field_word operation_words[] = {
+	{ "fork",	QUARK_EV_FORK },
+	{ "exec",	QUARK_EV_EXEC },
+	{ "exit",	QUARK_EV_EXIT },
+	{ NULL,		0 }
+};
+
 /*
  * The fields of a rule, one entry per QUARK_RF_* code. The parser, the
  * checks of a value and the checks of the backends at queue open read the
@@ -68,6 +76,8 @@ const struct rule_field_def rule_field_defs[] = {
 	    0, NULL },
 	{ QUARK_RF_POD_NAMESPACE,	"pod.namespace",	RFK_TEXT,
 	    0, NULL },
+	{ QUARK_RF_PROCESS_OPERATION,	"process.operation",	RFK_WORD,
+	    RFF_KPROBE, operation_words },
 	{ 0 }
 };
 
@@ -306,6 +316,9 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		break;
 	case QUARK_RF_EVENT_SCOPE:
 		return ((int)field->id == event_scope(qev));
+	case QUARK_RF_PROCESS_OPERATION:
+		/* An aggregated event has several, each one matches */
+		return ((qev->events & field->id) != 0);
 	case QUARK_RF_POISON:
 		if (qp != NULL)
 			return (qp->poison_tag == field->poison_tag);

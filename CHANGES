@@ -534,3 +534,11 @@ Changes from 0.11 to 0.12
     Only the ebpf backend supports it, the kprobe and nova backends
     reject it with ENOTSUP. A C program gives the value in the new text
     member of quark_rule_field{}, and the rule copies it.
+  o The rule DSL learned the process.operation field, with the values
+    fork, exec and exit, as in "drop on process.operation exit". It
+    matches the QUARK_EV_FORK, QUARK_EV_EXEC and QUARK_EV_EXIT bit of
+    the event, and an aggregated event matches each of its bits. The
+    processes read from /proc when the queue opens have no operation,
+    so the field does not match them. The ebpf and kprobe backends
+    support it, nova rejects it with ENOTSUP. A C program gives the
+    event bit in the id member of quark_rule_field{}.

@@ -86,6 +86,18 @@ pass on any</pre>
       /usr/bin/dash&#x201D; where <span class="Pa">/bin/sh</span> links to dash.
       The kprobe backend reports the path given to
       <a class="Xr" href="https://linux.die.net/man/2/execve">execve(2)</a>.</dd>
+  <dt id="process.operation"><a class="permalink" href="#process.operation"><code class="Cm">process.operation</code></a>
+    <var class="Ar">fork</var> | <var class="Ar">exec</var> |
+    <var class="Ar">exit</var></dt>
+  <dd>The event reports a fork, an exec or an exit of the process. An aggregated
+      event matches each of its operations, so the event of a process that
+      forked, executed a program and exited matches all three. An event with
+      none of them, like a file event or a change of the process ids alone, does
+      not match. The processes found in <span class="Pa">/proc</span> when the
+      queue opens have no operation, see
+      <a class="Sx" href="#The_existing_processes">The existing processes</a>:
+      there &#x201C;drop on process.operation { fork exec exit }&#x201D; matches
+      nothing, and the rules after it are evaluated.</dd>
   <dt id="file.path"><a class="permalink" href="#file.path"><code class="Cm">file.path</code></a>
     <var class="Ar">path</var></dt>
   <dd>The path of the file of a file event.</dd>
@@ -227,8 +239,16 @@ pass on any</pre>
     <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>.
     A rule sees the aggregated event, where the fork, exec and exit of one
     process can be one event, see
-    <a class="Xr" href="quark.7.html">quark(7)</a>. A queue opened with
-    <code class="Dv">QQ_BYPASS</code> does not evaluate the ruleset, see
+    <a class="Xr" href="quark.7.html">quark(7)</a>. Such an event has the
+    process as it is after its last operation: by default, a fork and the exec
+    that follows it are one event with the new program, so
+    &#x201C;process.operation fork process.exe /usr/bin/curl&#x201D; matches
+    when a process forks and executes curl. With
+    <code class="Dv">QQ_MIN_AGG</code>, see
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>, the
+    fork is an event of its own, with the program of the parent, and only the
+    exec event has curl. A queue opened with <code class="Dv">QQ_BYPASS</code>
+    does not evaluate the ruleset, see
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>. The
     NOVA backend evaluates the rules in the kernel instead, see
     <a class="Sx" href="#BACKENDS">BACKENDS</a>.</p>
@@ -352,8 +372,9 @@ drop on any</pre>
     the ruleset once for each process found in <span class="Pa">/proc</span>, on
     an event that has only the process, so that <code class="Cm">poison</code>
     rules mark those processes too. Nothing is delivered or dropped, and tags
-    are discarded. The event has no file, so <code class="Cm">file.path</code>
-    and <code class="Cm">file.exec_change</code> do not match. The order above
+    are discarded. The event has no file and no operation, so
+    <code class="Cm">file.path</code>, <code class="Cm">file.exec_change</code>
+    and <code class="Cm">process.operation</code> do not match. The order above
     applies: a <code class="Cm">pass</code> or <code class="Cm">drop</code> rule
     that matches before a <code class="Cm">poison</code> rule ends the
     evaluation for the process. The rules do not filter the processes that

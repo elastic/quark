@@ -55,5 +55,7 @@ int t_rule_container_kprobe(const struct test *, struct quark_queue_attr *);
 int t_rule_pod_name(const struct test *, struct quark_queue_attr *);
 int t_rule_pod_namespace(const struct test *, struct quark_queue_attr *);
 int t_rule_container_image(const struct test *, struct quark_queue_attr *);
+int t_rule_process_operation(const struct test *, struct quark_queue_attr *);
+int t_rule_process_events(const struct test *, struct quark_queue_attr *);
 
 #endif

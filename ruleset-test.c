@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -195,6 +196,8 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		    "pod.namespace is not supported in nova backend" },
 		{ "drop on container.image test\n",
 		    "container.image is not supported in nova backend" },
+		{ "drop on process.operation exec\n",
+		    "process.operation is not supported in nova backend" },
 		/* After a supported field, and in a later rule */
 		{ "drop on process.pid 1 process.sid 1\n",
 		    "process.sid is not supported in nova backend" },
@@ -257,6 +260,14 @@ static const struct rule_field_word want_scope_words[] = {
 	{ NULL,		0 }
 };
 
+/* The words of process.operation, as want_fields[] expects them */
+static const struct rule_field_word want_operation_words[] = {
+	{ "fork",	QUARK_EV_FORK },
+	{ "exec",	QUARK_EV_EXEC },
+	{ "exit",	QUARK_EV_EXIT },
+	{ NULL,		0 }
+};
+
 /*
  * The fields that the tests expect, written out apart from rule_field_defs[]
  * on purpose: a wrong entry then fails t_rule_fields() instead of taking the
@@ -292,6 +303,8 @@ static const struct rule_field_def want_fields[] = {
 	    0, NULL },
 	{ QUARK_RF_POD_NAMESPACE,	"pod.namespace",	RFK_TEXT,
 	    0, NULL },
+	{ QUARK_RF_PROCESS_OPERATION,	"process.operation",	RFK_WORD,
+	    RFF_KPROBE, want_operation_words },
 	{ 0 }
 };
 
@@ -1224,6 +1237,12 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"tag log {\n\ton pod.name\\\n\t    a process.exe /bin/sh\n}\n",
 		"tag log {\n\texcept on pod.name except\n"
 		    "\ton pod.name tag\n}\n",
+		/* process.operation takes words, one or a list */
+		"drop on process.operation fork\n",
+		"pass on process.operation { fork exec exit }\n",
+		"drop on process.operation exec process.exe /usr/bin/*\n",
+		"tag log {\n\texcept on process.operation exit\n"
+		    "\ton process.operation { fork exec }\n}\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1305,6 +1324,10 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"}\n",
 		"on any\n",
 		"except on any\n",
+		"drop on process.operation\n",
+		"drop on process.operation Fork\n",
+		"drop on process.operation { fork clone }\n",
+		"drop on process.operation 1\n",
 		NULL
 	};
 	struct {
@@ -1454,6 +1477,17 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "drop on pod.namespace { a any }\n",
 		    "any is not a value in a list, quote it to match the word "
 		    "any" },
+		/* process.operation takes fork, exec or exit */
+		{ "drop on process.operation\n",
+		    "missing value at line 1 column 26" },
+		{ "drop on process.operation clone\n",
+		    "bad process operation: clone at line 1 column 32" },
+		{ "drop on process.operation { fork exit execve }\n",
+		    "bad process operation: execve at line 1 column" },
+		{ "drop on process.operation any\n",
+		    "any matches every event only after on, leave the field "
+		    "out to match every value, or write on any if it is the "
+		    "only field at line 1" },
 		{ NULL, NULL }
 	};
 	/* v: plain value, f: field name, a: any */
@@ -1480,6 +1514,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "pod.name", 'f' },
 		{ "pod.namespace", 'f' },
 		{ "container.image", 'f' },
+		{ "process.operation", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -3139,6 +3174,253 @@ t_rule_container_image(const struct test *t, struct quark_queue_attr *qa)
 	assert(errno == EINVAL);
 	quark_ruleset_clear(&ruleset);
 
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * process.operation matches the fork, exec and exit bits of the event, each
+ * bit of an aggregated event, and no event without one of them, as the one
+ * that the queue makes at start-up for each process read from /proc.
+ */
+int
+t_rule_process_operation(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_event	 qev;
+	struct quark_process	 qp;
+	struct quark_rule	*rule;
+	struct quark_rule_field	 rf, rfs[2];
+	struct quark_ruleset	 ruleset;
+	char			 exe[] = "/usr/bin/curl";
+	size_t			 i;
+	int			 number;
+	const struct {
+		u64	events;
+		int	number;		/* of the rule that ends, -1 if none */
+		u64	poison;
+	} cases[] = {
+		{ QUARK_EV_FORK,				1, 0 },
+		{ QUARK_EV_EXEC,				2, 0 },
+		{ QUARK_EV_EXIT,				2, 9 },
+		{ QUARK_EV_FORK | QUARK_EV_EXEC,		1, 0 },
+		{ QUARK_EV_FORK | QUARK_EV_EXEC | QUARK_EV_EXIT, 1, 9 },
+		{ QUARK_EV_EXEC | QUARK_EV_EXIT,		2, 9 },
+		{ QUARK_EV_FORK | QUARK_EV_ID_CHANGE,		1, 0 },
+		{ QUARK_EV_EXEC | QUARK_EV_SETPROCTITLE,	2, 0 },
+		{ QUARK_EV_SETPROCTITLE,			-1, 0 },
+		{ QUARK_EV_ID_CHANGE,				-1, 0 },
+		{ QUARK_EV_FILE,				-1, 0 },
+		{ 0,						-1, 0 },
+	};
+	const struct {
+		u64		 events;
+		const char	*exe;
+		u64		 tags;
+	} tag_cases[] = {
+		{ QUARK_EV_FORK, "/bin/sh", QUARK_TAG_LOG },
+		{ QUARK_EV_FORK | QUARK_EV_EXEC, "/bin/sh", QUARK_TAG_LOG },
+		{ QUARK_EV_EXEC | QUARK_EV_SETPROCTITLE, "/bin/sh",
+		    QUARK_TAG_LOG },
+		{ QUARK_EV_FORK | QUARK_EV_EXIT, "/usr/bin/x",
+		    QUARK_TAG_ALERT },
+		{ QUARK_EV_EXIT, "/bin/sh", 0 },
+		{ QUARK_EV_SETPROCTITLE, "/usr/bin/x", 0 },
+		{ 0, "/usr/bin/x", 0 },
+	};
+
+	bzero(&qev, sizeof(qev));
+	bzero(&qp, sizeof(qp));
+	qp.pid = 1;
+	qp.flags = QUARK_F_PROC;
+	qev.process = &qp;
+
+	ruleset_from_string(&ruleset,
+	    "poison 9 on process.operation exit\n"
+	    "pass on process.operation fork\n"
+	    "drop on process.operation { exec exit }\n");
+	assert(ruleset.rules[2].conds[0].n_values == 2);
+	for (i = 0; i < nitems(cases); i++) {
+		qev.events = cases[i].events;
+		qp.poison_tag = 0;
+		rule = quark_ruleset_match(&ruleset, &qev);
+		number = rule == NULL ? -1 : (int)rule->number;
+		if (number != cases[i].number ||
+		    qp.poison_tag != cases[i].poison)
+			errx(1, "case %zu: events 0x%llx: rule %d poison %llu",
+			    i, cases[i].events, number, qp.poison_tag);
+	}
+	quark_ruleset_clear(&ruleset);
+
+	/* An except line, and with process.exe both must match */
+	ruleset_from_string(&ruleset,
+	    "tag log {\n"
+	    "\texcept on process.operation exit\n"
+	    "\ton process.operation { fork exec }\n"
+	    "}\n"
+	    "tag alert {\n"
+	    "\ton process.operation exit process.exe /usr/bin/*\n"
+	    "}\n");
+	for (i = 0; i < nitems(tag_cases); i++) {
+		qev.events = tag_cases[i].events;
+		strlcpy(exe, tag_cases[i].exe, sizeof(exe));
+		qp.exe = exe;
+		assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+		if (qev.tags != tag_cases[i].tags)
+			errx(1, "tag case %zu: tags 0x%llx", i, qev.tags);
+	}
+	quark_ruleset_clear(&ruleset);
+
+	/*
+	 * A fork and the exec after it are one event with the default
+	 * aggregation, which has the executable after the exec
+	 */
+	ruleset_from_string(&ruleset,
+	    "pass on process.operation fork process.exe /usr/bin/curl\n");
+	strlcpy(exe, "/usr/bin/curl", sizeof(exe));
+	qev.events = QUARK_EV_FORK | QUARK_EV_EXEC;
+	assert(quark_ruleset_match(&ruleset, &qev) == &ruleset.rules[0]);
+	qev.events = QUARK_EV_EXEC;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	strlcpy(exe, "/bin/sh", sizeof(exe));
+	qev.events = QUARK_EV_FORK;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	qp.exe = NULL;
+	quark_ruleset_clear(&ruleset);
+
+	/* The field API takes one event bit of a word in id */
+	quark_ruleset_init(&ruleset);
+	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
+	assert(rule != NULL);
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_PROCESS_OPERATION;
+	rf.id = 0;
+	errno = 0;
+	assert(quark_rule_match_field(rule, rf) == -1 && errno == EINVAL);
+	rf.id = QUARK_EV_FORK | QUARK_EV_EXEC;
+	errno = 0;
+	assert(quark_rule_match_field(rule, rf) == -1 && errno == EINVAL);
+	rf.id = QUARK_EV_SETPROCTITLE;
+	errno = 0;
+	assert(quark_rule_match_field(rule, rf) == -1 && errno == EINVAL);
+	assert(rule->n_conds == 0);
+	rfs[0] = rfs[1] = rf;
+	rfs[0].id = QUARK_EV_FORK;
+	rfs[1].id = QUARK_EV_EXIT;
+	assert(quark_rule_match_field_list(rule, rfs, 2) == 0);
+	qev.events = QUARK_EV_EXIT;
+	assert(quark_ruleset_match(&ruleset, &qev) == rule);
+	qev.events = QUARK_EV_EXEC;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
+/*
+ * Fail unless the rule "pass on" fmt matches a copy of qev if want is set,
+ * or misses it if not. what names the event in the error.
+ */
+static void
+expect_rule(const char *what, const struct quark_event *qev, int want,
+    const char *fmt, ...)
+{
+	struct quark_ruleset	 ruleset;
+	struct quark_event	 copy;
+	va_list			 ap;
+	char			 rules[PATH_MAX + 256], fields[PATH_MAX + 128];
+	int			 got;
+
+	va_start(ap, fmt);
+	vsnprintf(fields, sizeof(fields), fmt, ap);
+	va_end(ap);
+	snprintf(rules, sizeof(rules), "pass on %s\n", fields);
+	ruleset_from_string(&ruleset, rules);
+	copy = *qev;
+	got = quark_ruleset_match(&ruleset, &copy) != NULL;
+	quark_ruleset_clear(&ruleset);
+	if (got != want)
+		errx(1, "%s, events 0x%llx: %s%s", what, qev->events,
+		    want ? "no match for " : "unexpected match for ", rules);
+}
+
+/*
+ * The process fields on the events of a child that forks and execs true:
+ * with the default aggregation its fork, exec and exit are one event, with
+ * QQ_MIN_AGG each is an event of its own. The processes that the queue
+ * reads at start-up have no operation.
+ */
+int
+t_rule_process_events(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct quark_ruleset		 ruleset;
+	const struct quark_event	*qev;
+	const struct quark_process	*qp;
+	char				 self_exe[PATH_MAX], rules[PATH_MAX];
+	pid_t				 child;
+
+	/* At start-up our process matches by pid, not by operation */
+	snprintf(rules, sizeof(rules),
+	    "poison 6 on process.pid %d\n"
+	    "poison 5 on process.pid %d process.operation { fork exec exit }\n",
+	    getpid(), getpid());
+	ruleset_from_string(&ruleset, rules);
+	qa->ruleset = &ruleset;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	qp = quark_process_lookup(&qq, getpid());
+	assert(qp != NULL && qp->poison_tag == 6);
+	assert(ruleset.rules[0].hits == 1 && ruleset.rules[1].hits == 0);
+	/* Our exe as quark sees it, valgrind's under valgrind */
+	assert(qp->exe != NULL);
+	strlcpy(self_exe, qp->exe, sizeof(self_exe));
+	quark_queue_close(&qq);
+	quark_ruleset_clear(&ruleset);
+	qa->ruleset = NULL;
+
+	/* One event matches each operation, and the exe after the exec */
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	child = fork_exec_nop();
+	qev = drain_for_pid(&qq, child);
+	assert(qev->events & QUARK_EV_FORK);
+	assert(qev->events & QUARK_EV_EXEC);
+	assert(qev->events & QUARK_EV_EXIT);
+	expect_rule("aggregated", qev, 1, "process.operation fork");
+	expect_rule("aggregated", qev, 1, "process.operation exec");
+	expect_rule("aggregated", qev, 1, "process.operation exit");
+	expect_rule("aggregated", qev, 1,
+	    "process.operation fork process.exe */true");
+	expect_rule("aggregated", qev, 0,
+	    "process.operation fork process.exe \"%s\"", self_exe);
+	quark_queue_close(&qq);
+
+	/* One event per operation, the fork has the exe of the parent */
+	qa->flags |= QQ_MIN_AGG;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	child = fork_exec_nop();
+	qev = drain_for_pid(&qq, child);
+	assert(qev->events & QUARK_EV_FORK);
+	expect_rule("fork", qev, 1, "process.operation fork");
+	expect_rule("fork", qev, 0, "process.operation { exec exit }");
+	expect_rule("fork", qev, 0,
+	    "process.operation fork process.exe */true");
+	expect_rule("fork", qev, 1,
+	    "process.operation fork process.exe \"%s\"", self_exe);
+	qev = drain_for_pid(&qq, child);
+	assert(qev->events & QUARK_EV_EXEC);
+	expect_rule("exec", qev, 1, "process.operation exec");
+	expect_rule("exec", qev, 0, "process.operation { fork exit }");
+	expect_rule("exec", qev, 1,
+	    "process.operation exec process.exe */true");
+	qev = drain_for_pid(&qq, child);
+	assert(qev->events & QUARK_EV_EXIT);
+	expect_rule("exit", qev, 1, "process.operation exit");
+	expect_rule("exit", qev, 0, "process.operation { fork exec }");
+	expect_rule("exit", qev, 1,
+	    "process.operation exit process.exe */true");
 	quark_queue_close(&qq);
 
 	return (0);
