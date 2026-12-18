@@ -70,6 +70,29 @@ The same goes for
 .Em process.parent
 and the leaders of
 .Fl e .
+.Em process.name
+is the file name of the executable, the last component of
+.Em process.executable ,
+not the task name, and is left out for a process without an executable,
+like a kernel thread.
+With the EBPF backend
+.Pa /bin/sh
+linked to busybox has the name busybox, and a script has the name of its
+interpreter.
+With the kprobe backend
+.Em process.executable
+of an exec is the path given to
+.Xr execve 2 ,
+so the name is sh, and the name of the script for a script.
+For a process read from
+.Pa /proc
+whose file was removed, or a fork of one before an exec,
+.Em process.executable
+can end in
+.Dq " (deleted)" ,
+but
+.Em process.name
+never has it.
 The tags of a ruleset, see
 .Fl r ,
 still affect event delivery, and the ECS JSON omits them.

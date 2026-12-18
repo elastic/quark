@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 
 #include <errno.h>
+#include <limits.h>
 #include <string.h>
 #include <time.h>
 
@@ -55,26 +56,6 @@ static const char *cap_to_string[64] = {
 	[40] = S(CAP_CHECKPOINT_RESTORE),
 };
 #undef S
-
-static int
-is_interactive(const struct quark_process *qp)
-{
-	u32	major, minor;
-
-	major = qp->proc_tty_major;
-	minor = qp->proc_tty_minor;
-
-	if (major >= 136 && major <= 143)
-		return (1);
-	if (major == 4) {
-		if (minor <= 63)
-			return (1);
-		else if (minor <= 255)
-			return (1);
-	}
-
-	return (0);
-}
 
 static int
 ecs_date(u64 ns, char *buf, size_t buf_len)
@@ -682,6 +663,8 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 	const struct quark_process	*group_leader;
 	const struct quark_process	*session_leader;
 	const struct quark_process	*entry_leader;
+	const char			*name;
+	char				 name_buf[NAME_MAX + 1];
 
 	hanson_add_key_value_int(h, "pid", qp->pid, first);
 
@@ -694,8 +677,8 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 		ecs_date(qp->proc_time_boot + boottime,
 		    start_time, sizeof(start_time));
 		hanson_add_key_value(h, "start", start_time, first);
-		hanson_add_key_value_bool(h, "interactive", is_interactive(qp),
-		    first);
+		hanson_add_key_value_bool(h, "interactive",
+		    quark_process_interactive(qp) == 1, first);
 		/* process.user.* */
 		ecs_process_user(qq, h, qp, first);
 		/* process.tty.* */
@@ -705,8 +688,9 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 			ecs_thread(qq, h, qp, first);
 	}
 
-	if (qp->comm[0] != 0)
-		hanson_add_key_value(h, "name", qp->comm, first);
+	/* The program, not the task name, which is cut at 15 bytes */
+	if ((name = process_name(qp, name_buf, sizeof(name_buf))) != NULL)
+		hanson_add_key_value(h, "name", name, first);
 
 	if (qp->exe != NULL)
 		hanson_add_key_value(h, "executable", qp->exe, first);

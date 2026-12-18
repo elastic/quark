@@ -61,6 +61,90 @@ where
 links to dash.
 The kprobe backend reports the path given to
 .Xr execve 2 .
+.It Cm process.operation Ar fork | exec | exit
+The event reports a fork, an exec or an exit of the process.
+An aggregated event matches each of its operations, so the event of a
+process that forked, executed a program and exited matches all three.
+An event with none of them, like a file event or a change of the process
+ids alone, does not match.
+The processes found in
+.Pa /proc
+when the queue opens have no operation, see
+.Sx The existing processes :
+there
+.Dq drop on process.operation { fork exec exit }
+matches nothing, and the rules after it are evaluated.
+.It Cm process.comm Ar name
+The task name of the process, at most 15 bytes, which
+.Xr execve 2
+sets from the file name of the program and the process can change, as in
+.Dq process.comm sshd .
+A program run through a symbolic link has the name of the link:
+.Pa /bin/sh
+linked to busybox runs as sh, so
+.Dq process.comm sh
+matches it.
+A kernel thread has a task name too, as in
+.Dq process.comm kworker/* .
+A value with more than 15 bytes besides a
+.Sq *
+would never match and fails to load.
+.It Cm process.name Ar name
+The file name of the executable of the process, the last component of
+.Cm process.exe ,
+as in
+.Dq process.name sshd .
+The value is compared with the file name only, which has no
+.Sq / ,
+so a value with a
+.Sq /
+loads but never matches:
+.Dq process.name busybox
+matches
+.Pa /bin/busybox ,
+and
+.Dq process.name /bin/busybox
+matches nothing.
+Unlike the task name, the name is never cut at 15 bytes, and it is the
+name of the program, not of the link that started it:
+.Pa /bin/sh
+linked to busybox has the name busybox and the task name sh.
+For a script it is the interpreter, and with the kprobe backend it comes
+from the path given to
+.Xr execve 2 ,
+as for
+.Cm process.exe .
+When the file was removed after the process started, as by an upgrade,
+.Cm process.exe
+of a process read from
+.Pa /proc ,
+see
+.Sx The existing processes ,
+or of a fork of one before an exec, can end in
+.Dq " (deleted)" ,
+and the name never has it:
+.Dq process.name sshd
+matches
+.Pa "/usr/sbin/sshd (deleted)" .
+A file whose name really ends in
+.Dq " (deleted)"
+loses it in the name too.
+A process without an executable, like a kernel thread, has no name.
+.It Cm process.interactive Ar true | false
+Whether the controlling terminal of the process is a pseudo terminal, a
+virtual console or a serial line, as in ECS
+.Em process.interactive ,
+see
+.Fn quark_process_interactive
+in
+.Xr quark_queue_get_event 3 .
+A process without a terminal is
+.Cm false ,
+as in
+.Dq drop on process.interactive false .
+Without the process data,
+.Dv QUARK_F_PROC ,
+neither value matches.
 .It Cm file.path Ar path
 The path of the file of a file event.
 .It Cm file.exec_change
@@ -97,6 +181,8 @@ The process has the poison tag
 .El
 .Pp
 .Cm process.exe ,
+.Cm process.comm ,
+.Cm process.name ,
 .Cm file.path ,
 .Cm pod.name
 and
@@ -260,15 +346,56 @@ prints their names.
 .Sh EVALUATION
 Quark evaluates the ruleset once for each event, in
 .Xr quark_queue_get_event 3 .
-A rule sees the aggregated event, where the fork, exec and exit of one
-process can be one event, see
-.Xr quark 7 .
 A queue opened with
 .Dv QQ_BYPASS
 does not evaluate the ruleset, see
 .Xr quark_queue_open 3 .
 The NOVA backend evaluates the rules in the kernel instead, see
 .Sx BACKENDS .
+.Pp
+A rule sees the aggregated event, where the fork, exec and exit of one
+process can be one event, see
+.Xr quark 7 .
+Such an event has the executable that the process has after all of its
+operations.
+A fork and the exec that follows it can be one event, with the new
+program.
+They are two events, and the fork has the program of the parent, when:
+.Bl -bullet
+.It
+The queue has
+.Dv QQ_MIN_AGG ,
+see
+.Xr quark_queue_open 3 .
+.It
+The exec comes after the fork was held for the
+.Em hold_time
+of the queue, which is shorter on a busy queue.
+.It
+With the EBPF backend, the process changes its ids or its session
+between them, as sudo, su, sshd, service managers and terminal emulators
+do, or it executes a set-user-ID or set-group-ID program, and then the
+fork can already have the task name of that program.
+.It
+The process has another event between them, like a file event.
+.El
+.Pp
+So
+.Dq process.operation fork process.exe /usr/bin/curl
+can miss a process that forks and executes curl, and
+.Dq process.operation exec process.exe /usr/bin/curl
+is the way to match the exec of curl.
+.Pp
+The other way round, the one event of a short-lived process can have its
+fork, its exec and its exit, so
+.Dq drop on process.operation exit
+drops its fork and its exec too.
+A rule before it that passes the forks and the execs keeps them, and
+only the exits that come without a fork or an exec are dropped:
+.Bd -literal -offset indent
+pass on process.operation { fork exec }
+drop on process.operation exit
+.Ed
 .Ss Order
 The rules are evaluated from top to bottom, and a tag block where it
 stands.
@@ -408,10 +535,11 @@ on an event that has only the process, so that
 .Cm poison
 rules mark those processes too.
 Nothing is delivered or dropped, and tags are discarded.
-The event has no file, so
-.Cm file.path
-and
+The event has no file and no operation, so
+.Cm file.path ,
 .Cm file.exec_change
+and
+.Cm process.operation
 do not match.
 The order above applies: a
 .Cm pass

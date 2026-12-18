@@ -281,7 +281,20 @@
           must run in the initial time namespace, elsewhere the start times in
           <span class="Pa">/proc</span> differ from those of events. If the boot
           id can't be read a warning is printed, the id is then only unique
-          within one host and boot.</dd>
+          within one host and boot.
+        <p class="Pp" id="quark_process_interactive"><a class="permalink" href="#quark_process_interactive"><code class="Fn">quark_process_interactive</code></a>(<var class="Fa">qp</var>)
+            returns 1 if the controlling terminal of <var class="Fa">qp</var>,
+            in
+            <a class="permalink" href="#proc_tty_major"><i class="Em" id="proc_tty_major">proc_tty_major</i></a>
+            and
+            <a class="permalink" href="#proc_tty_minor"><i class="Em" id="proc_tty_minor">proc_tty_minor</i></a>,
+            is a pseudo terminal, major 136 to 143, or a virtual console or
+            serial line, major 4 and minor 0 to 255, the ECS
+            <a class="permalink" href="#process.interactive"><i class="Em" id="process.interactive">process.interactive</i></a>.
+            It returns 0 for another terminal or none, and -1 if
+            <var class="Fa">qp</var> is <code class="Dv">NULL</code> or has no
+            <code class="Dv">QUARK_F_PROC</code>.</p>
+      </dd>
       <dt id="QUARK_F_EXIT"><a class="permalink" href="#QUARK_F_EXIT"><code class="Dv">QUARK_F_EXIT</code></a></dt>
       <dd><a class="permalink" href="#exit_code"><i class="Em" id="exit_code">exit_code</i></a>
           and <i class="Em">exit_time_event</i> are valid.
@@ -294,7 +307,13 @@
           is valid.</dd>
       <dt id="QUARK_F_FILENAME"><a class="permalink" href="#QUARK_F_FILENAME"><code class="Dv">QUARK_F_FILENAME</code></a></dt>
       <dd><a class="permalink" href="#filename"><i class="Em" id="filename">filename</i></a>
-          is valid.</dd>
+          is valid. For a process read from <span class="Pa">/proc</span>, or a
+          fork of one before an exec, it can end in &#x201C; (deleted)&#x201D;
+          when the file was removed after the process started. ECS
+          <a class="permalink" href="#process.name"><i class="Em" id="process.name">process.name</i></a>
+          and the <code class="Cm">process.name</code> field of
+          <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a> never
+          have it.</dd>
       <dt id="QUARK_F_CMDLINE"><a class="permalink" href="#QUARK_F_CMDLINE"><code class="Dv">QUARK_F_CMDLINE</code></a></dt>
       <dd><a class="permalink" href="#cmdline"><i class="Em" id="cmdline">cmdline</i></a>
           and
@@ -411,7 +430,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 15, 2026</td>
+    <td class="foot-date">December 18, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

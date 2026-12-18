@@ -558,3 +558,62 @@ Changes from 0.11 to 0.12
     had no list: "drop on" fails with "syntax error, unexpected '\n',
     expecting POISON or ANY or FIELD or FLAG" where it said "syntax
     error, unexpected '\n'".
+  o The rule DSL learned the process.operation field, with the values
+    fork, exec and exit, as in "drop on process.operation exit". It
+    matches the QUARK_EV_FORK, QUARK_EV_EXEC and QUARK_EV_EXIT bit of
+    the event, and an aggregated event matches each of its bits. The
+    processes read from /proc when the queue opens have no operation,
+    so the field does not match them. The ebpf and kprobe backends
+    support it, nova rejects it with ENOTSUP. A C program gives the
+    event bit in the id member of quark_rule_field{}.
+  o The rule DSL learned the process.comm field, the task name of the
+    process with one * as a wildcard, as in "drop on process.comm
+    kworker/*". A task name has at most 15 bytes, so a value with more
+    besides the * fails to load, with EINVAL from the C API. busybox run
+    as /bin/sh has the task name sh. The ebpf and kprobe backends
+    support it, nova rejects it with ENOTSUP. QUARK_RF_COMM of the C API
+    is unchanged and still matches the whole task name.
+  o The rule DSL learned the process.name field, the file name of the
+    executable of the process, the last component of process.exe, with
+    one * as a wildcard, as in "drop on process.name sshd". Unlike the
+    task name it is never cut at 15 bytes. With the ebpf backend busybox
+    run as /bin/sh has the name busybox and the task name sh, and a
+    script has the name of its interpreter. With the kprobe backend
+    process.exe of an exec is the path given to execve(2), so the name
+    is sh there, and the name of the script for a script. The value is
+    compared with the file name only, so "process.name /bin/busybox"
+    never matches. process.exe can end in " (deleted)" for a process
+    read from /proc whose file was removed, or a fork of one before an
+    exec, and the name never has it: "process.name sshd" matches
+    "/usr/sbin/sshd (deleted)". A process without an executable, like a
+    kernel thread, has no name and matches no value. The ebpf and kprobe
+    backends support it, nova rejects it with ENOTSUP.
+  o BREAKING: ECS process.name is now the file name of the executable,
+    the last component of process.executable, and no longer the task
+    name, which is cut at 15 bytes: systemd-journald was
+    "systemd-journal". With the ebpf backend process.executable is the
+    program that runs, so busybox run as /bin/sh was "sh" and is now
+    "busybox", and a script now has the name of its interpreter. With
+    the kprobe backend process.executable of an exec is the path given
+    to execve(2), so these keep the name of the link or of the script.
+    process.executable can end in " (deleted)" for a process read from
+    /proc whose file was removed, or a fork of one before an exec, and
+    process.name never has it.
+    A process without an executable, like a kernel thread, now has no
+    process.name, where it had its task name, as in "kworker/0:1". The
+    same goes for process.parent and the process leaders. The task name
+    is no longer in the ECS output, quark_process.comm still has it.
+  o The rule DSL learned the process.interactive field, true or false,
+    as in "drop on process.interactive false". A process is interactive
+    when its controlling terminal is a pseudo terminal, a virtual
+    console or a serial line, as for ECS process.interactive. Without
+    QUARK_F_PROC neither value matches. The ebpf and kprobe backends
+    support it, nova rejects it with ENOTSUP. It takes the bit
+    QUARK_RF_PROCESS_INTERACTIVE, and 1 or 0 in the id member of
+    quark_rule_field{}. The new quark_process_interactive() returns 1, 0,
+    or -1 without QUARK_F_PROC, and the ECS output uses it too. go/quark
+    has it in Proc.Interactive, which is false when Proc.Valid is false.
+  o process.operation, process.comm, process.name and
+    process.interactive are new words of the rule language, so a value
+    spelled like one of them now fails to load unless it is quoted, as
+    in "drop on pod.name "process.comm"".

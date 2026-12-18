@@ -7949,6 +7949,177 @@ t_ecs_action(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * process.name is the file name of the executable, in the process, its
+ * parent and its leaders, not the task name, and there is none without an
+ * executable. busybox run as /bin/sh is busybox, a name longer than a task
+ * name is whole. For a removed file the name drops the " (deleted)" of the
+ * kernel, process.executable keeps it.
+ */
+static int
+t_ecs_process_name(const struct test *t, struct quark_queue_attr *qa)
+{
+	const char		*nested[] = {
+		"parent", "group_leader", "session_leader", "entry_leader"
+	};
+	const struct {
+		const char	*exe;	/* NULL for none */
+		const char	*comm;
+		const char	*name;	/* NULL for no process.name */
+	} procs[] = {
+		{ "/bin/busybox",	"sh",			"busybox" },
+		{ "/usr/lib/systemd/systemd-journald", "systemd-journal",
+		    "systemd-journald" },
+		{ "/usr/bin/python3.12", "renamed",		"python3.12" },
+		{ NULL,			"kworker/0:1",		NULL },
+		{ "/usr/sbin/sshd",	"sshd",			"sshd" },
+	};
+	struct quark_queue	 qq;
+	struct quark_process	*qps[1 + nitems(nested)];
+	struct quark_event	 event;
+	cJSON			*json, *proc, *name, *exe;
+	char			*ecs = NULL, want[PATH_MAX];
+	size_t			 ecs_len = 0, i;
+	const char		*what;
+	int			 pass, kthread, deleted;
+
+	assert(nitems(procs) == nitems(qps));
+	/*
+	 * Then again with the process as a kernel thread, it has no name, and
+	 * with each executable removed, which changes no name
+	 */
+	for (pass = 0; pass < 3; pass++) {
+		kthread = pass == 1;
+		deleted = pass == 2;
+		quark_queue_init_bare(&qq);
+		qq.flags |= QQ_ENTRY_LEADER;
+		/* qps[0] is the process, the others its parent and leaders */
+		for (i = 0; i < nitems(qps); i++) {
+			qps[i] = test_process_event(&qq, 100 + i, "/");
+			qps[i]->flags |= QUARK_F_PROC;
+			free(qps[i]->exe);
+			qps[i]->exe = NULL;
+			if (procs[i].exe != NULL && !(kthread && i == 0) &&
+			    asprintf(&qps[i]->exe, "%s%s", procs[i].exe,
+			    deleted ? " (deleted)" : "") == -1)
+				err(1, "asprintf");
+			strlcpy(qps[i]->comm, procs[i].comm,
+			    sizeof(qps[i]->comm));
+		}
+		qps[0]->proc_ppid = qps[1]->pid;
+		qps[0]->proc_pgid = qps[2]->pid;
+		qps[0]->proc_sid = qps[3]->pid;
+		qps[0]->proc_entry_leader = qps[4]->pid;
+
+		bzero(&event, sizeof(event));
+		event.process = qps[0];
+		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+		json = cJSON_Parse(ecs);
+		assert(json != NULL);
+		for (i = 0; i < nitems(qps); i++) {
+			proc = cJSON_GetObjectItemCaseSensitive(json,
+			    "process");
+			what = "process";
+			if (i > 0) {
+				proc = cJSON_GetObjectItemCaseSensitive(proc,
+				    nested[i - 1]);
+				what = nested[i - 1];
+			}
+			if (proc == NULL)
+				errx(1, "no %s in:\n%s", what, ecs);
+			/* What was set, the name must not change it */
+			if (procs[i].exe == NULL || (kthread && i == 0))
+				want[0] = 0;
+			else
+				snprintf(want, sizeof(want), "%s%s",
+				    procs[i].exe, deleted ? " (deleted)" : "");
+			exe = cJSON_GetObjectItemCaseSensitive(proc,
+			    "executable");
+			if (want[0] == 0 ? exe != NULL : !cJSON_IsString(exe) ||
+			    strcmp(exe->valuestring, want))
+				errx(1, "%s.executable is not \"%s\" in:\n%s",
+				    what, want, ecs);
+			name = cJSON_GetObjectItemCaseSensitive(proc, "name");
+			if (procs[i].name == NULL || (kthread && i == 0)) {
+				if (name != NULL)
+					errx(1, "%s.name in:\n%s", what, ecs);
+				continue;
+			}
+			if (!cJSON_IsString(name) ||
+			    strcmp(name->valuestring, procs[i].name))
+				errx(1, "%s.name is not \"%s\" in:\n%s", what,
+				    procs[i].name, ecs);
+		}
+		cJSON_Delete(json);
+		free(ecs);
+		ecs = NULL;
+		ecs_len = 0;
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
+/*
+ * process.interactive is the value of quark_process_interactive(), and is
+ * left out without QUARK_F_PROC
+ */
+static int
+t_ecs_process_interactive(const struct test *t, struct quark_queue_attr *qa)
+{
+	const struct {
+		u32	major;
+		u32	minor;
+		int	want;	/* -1 for no QUARK_F_PROC and no key */
+	} cases[] = {
+		{ 136,	3,	1 },
+		{ 143,	0,	1 },
+		{ 4,	255,	1 },
+		{ 4,	256,	0 },
+		{ 144,	0,	0 },
+		{ 0,	0,	0 },
+		{ 136,	3,	-1 },
+	};
+	struct quark_queue	 qq;
+	struct quark_process	*qp;
+	struct quark_event	 event;
+	cJSON			*json, *interactive;
+	char			*ecs;
+	size_t			 ecs_len, i;
+
+	for (i = 0; i < nitems(cases); i++) {
+		quark_queue_init_bare(&qq);
+		qp = test_process_event(&qq, 100, "/");
+		if (cases[i].want == -1)
+			qp->flags &= ~QUARK_F_PROC;
+		else
+			qp->flags |= QUARK_F_PROC;
+		qp->proc_tty_major = cases[i].major;
+		qp->proc_tty_minor = cases[i].minor;
+		assert(quark_process_interactive(qp) == cases[i].want);
+		bzero(&event, sizeof(event));
+		event.process = qp;
+		ecs = NULL;
+		ecs_len = 0;
+		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+		json = cJSON_Parse(ecs);
+		assert(json != NULL);
+		interactive = cJSON_GetObjectItemCaseSensitive(
+		    cJSON_GetObjectItemCaseSensitive(json, "process"),
+		    "interactive");
+		if (cases[i].want == -1 ? interactive != NULL :
+		    !cJSON_IsBool(interactive) ||
+		    cJSON_IsTrue(interactive) != cases[i].want)
+			errx(1, "case %zu: bad process.interactive in:\n%s",
+			    i, ecs);
+		cJSON_Delete(json);
+		free(ecs);
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
 static int
 t_trusted_pid(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -9459,6 +9630,8 @@ struct test all_tests[] = {
 	T(t_ecs_process_user),
 	T(t_ecs_file_ids),
 	T(t_ecs_action),
+	T(t_ecs_process_name),
+	T(t_ecs_process_interactive),
 	T_EBPF(t_rule_path),
 	T_EBPF(t_rule_exec_change),
 	T_EBPF(t_rule_path2),
@@ -9478,6 +9651,16 @@ struct test all_tests[] = {
 	T(t_rule_pod_name),
 	T(t_rule_pod_namespace),
 	T(t_rule_container_image),
+	T(t_rule_process_operation),
+	T_EBPF(t_rule_process_events),
+	T_KPROBE(t_rule_process_events),
+	T(t_rule_process_comm),
+	T(t_rule_process_name),
+	T_EBPF(t_rule_process_name_deleted),
+	T_KPROBE(t_rule_process_name_deleted),
+	T(t_rule_process_interactive),
+	T_EBPF(t_rule_process_tty),
+	T_KPROBE(t_rule_process_tty),
 	T_EBPF(t_trusted_pid),
 	T_EBPF(t_trusted_map_rdonly),
 	T_EBPF(t_map_freeze),
