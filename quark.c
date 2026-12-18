@@ -4074,13 +4074,43 @@ sproc_pid_sockets(struct quark_queue *qq,
 	return (0);
 }
 
+static char *
+sproc_exe(int dfd)
+{
+	static const char	 deleted[] = " (deleted)";
+	const ssize_t		 len = sizeof(deleted) - 1;
+	char			 path[PATH_MAX], *exe;
+	struct stat		 st;
+	ssize_t			 n;
+
+	/* Read one byte past the longest path we keep to detect truncation. */
+	n = readlinkat(dfd, "exe", path, sizeof(path));
+	if (n <= 0)
+		return (NULL);
+	if ((size_t)n == sizeof(path))
+		return (strndup(path, sizeof(path) - 1));
+	if ((exe = strndup(path, n)) == NULL)
+		return (NULL);
+
+	/*
+	 * A linked file can have this suffix in its name. If it was
+	 * unlinked between readlinkat and fstatat the link text changed.
+	 */
+	if (n > len && !strcmp(exe + n - len, deleted) &&
+	    fstatat(dfd, "exe", &st, 0) == 0 && st.st_nlink == 0 &&
+	    readlinkat(dfd, "exe", path, sizeof(path)) == n &&
+	    !memcmp(path, exe, n))
+		exe[n - len] = 0;
+
+	return (exe);
+}
+
 static int
 sproc_pid(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode,
     int pid, int dfd)
 {
 	struct quark_process	*qp;
 	char			 path[PATH_MAX];
-	ssize_t			 n;
 
 	/*
 	 * This allocates and inserts it into the cache in case it's not already
@@ -4104,19 +4134,7 @@ sproc_pid(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode,
 	if (readlineat(dfd, "comm", qp->comm, sizeof(qp->comm)) < 1)
 		qp->comm[0] = 0;
 	/* exe */
-	n = qreadlinkat(dfd, "exe", path, sizeof(path));
-	if (n > 0) {
-		static const char	 deleted[] = " (deleted)";
-		const ssize_t		 len = sizeof(deleted) - 1;
-		struct stat		 st;
-
-		/* A linked file can have this suffix in its name. */
-		if (n > len && (size_t)n < sizeof(path) &&
-		    !strcmp(path + n - len, deleted) &&
-		    fstatat(dfd, "exe", &st, 0) == 0 && st.st_nlink == 0)
-			path[n - len] = 0;
-		qp->exe = strdup(path);
-	}
+	qp->exe = sproc_exe(dfd);
 	/* cmdline */
 	sproc_cmdline(qp, dfd);
 	/* cwd */
