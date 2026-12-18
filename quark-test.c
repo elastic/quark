@@ -8283,7 +8283,7 @@ t_rule_path2(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_rule		*suff_rule, *inf_rule, *drop_rule;
 	char				 suff[] = "/tmp/quark-test-suff.XXXXXX";
 	char				 other[] = "/tmp/quark-test-other.XXXXXX";
-	char				 inf[512];
+	char				 inf[] = "/tmp/quark-test-iXXXXXX-infix";
 	int				 suff_fd, other_fd, inf_fd;
 	char				*text_ruleset;
 
@@ -8291,9 +8291,8 @@ t_rule_path2(const struct test *t, struct quark_queue_attr *qa)
 		err(1, "mkstemp");
 	if ((other_fd = mkstemp(other)) == -1)
 		err(1, "mkstemp");
-	snprintf(inf, sizeof(inf), "/tmp/quark-test-%d-infix", getpid());
-	if ((inf_fd = open(inf, O_RDWR | O_CREAT, 0644)) == -1)
-		err(1, "open");
+	if ((inf_fd = mkstemps(inf, strlen("-infix"))) == -1)
+		err(1, "mkstemps");
 
 	if (asprintf(&text_ruleset,
 	    "pass on process.pid %d file.path /tmp/quark-test-suff*\n"
