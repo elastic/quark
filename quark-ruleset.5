@@ -94,7 +94,11 @@ The file name of the executable of the process, the last component of
 .Cm process.exe ,
 as in
 .Dq process.name sshd .
-The value is compared with the file name only:
+The value is compared with the file name only, which has no
+.Sq / ,
+so a value with a
+.Sq /
+loads but never matches:
 .Dq process.name busybox
 matches
 .Pa /bin/busybox ,

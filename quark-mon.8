@@ -75,6 +75,15 @@ is the file name of the executable, the last component of
 .Em process.executable ,
 not the task name, and is left out for a process without an executable,
 like a kernel thread.
+With the EBPF backend
+.Pa /bin/sh
+linked to busybox has the name busybox, and a script has the name of its
+interpreter.
+With the kprobe backend
+.Em process.executable
+of an exec is the path given to
+.Xr execve 2 ,
+so the name is sh, and the name of the script for a script.
 The tags of a ruleset, see
 .Fl r ,
 still affect event delivery, and the ECS JSON omits them.

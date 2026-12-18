@@ -97,9 +97,13 @@ The <code class="Nm">quark-mon</code> program listens to all incoming
       and the leaders of <code class="Fl">-e</code>.
       <a class="permalink" href="#process.name"><i class="Em" id="process.name">process.name</i></a>
       is the file name of the executable, the last component of
-      <a class="permalink" href="#process.executable"><i class="Em" id="process.executable">process.executable</i></a>,
-      not the task name, and is left out for a process without an executable,
-      like a kernel thread. The tags of a ruleset, see
+      <i class="Em">process.executable</i>, not the task name, and is left out
+      for a process without an executable, like a kernel thread. With the EBPF
+      backend <span class="Pa">/bin/sh</span> linked to busybox has the name
+      busybox, and a script has the name of its interpreter. With the kprobe
+      backend <i class="Em">process.executable</i> of an exec is the path given
+      to <a class="Xr" href="https://linux.die.net/man/2/execve">execve(2)</a>, so the name is sh,
+      and the name of the script for a script. The tags of a ruleset, see
       <code class="Fl">-r</code>, still affect event delivery, and the ECS JSON
       omits them.</dd>
   <dt id="e"><a class="permalink" href="#e"><code class="Fl">-e</code></a></dt>

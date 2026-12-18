@@ -113,8 +113,9 @@ pass on any</pre>
     <var class="Ar">name</var></dt>
   <dd>The file name of the executable of the process, the last component of
       <code class="Cm">process.exe</code>, as in &#x201C;process.name
-      sshd&#x201D;. The value is compared with the file name only:
-      &#x201C;process.name busybox&#x201D; matches
+      sshd&#x201D;. The value is compared with the file name only, which has no
+      &#x2018;/&#x2019;, so a value with a &#x2018;/&#x2019; loads but never
+      matches: &#x201C;process.name busybox&#x201D; matches
       <span class="Pa">/bin/busybox</span>, and &#x201C;process.name
       /bin/busybox&#x201D; matches nothing. Unlike the task name, the name is
       never cut at 15 bytes, and it is the name of the program, not of the link
