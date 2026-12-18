@@ -558,3 +558,12 @@ Changes from 0.11 to 0.12
     matches. A process without an executable, like a kernel thread, has
     no name and matches no value. The ebpf and kprobe backends support
     it, nova rejects it with ENOTSUP.
+  o BREAKING: ECS process.name is now the file name of the executable,
+    the last component of process.executable, and no longer the task
+    name, which is cut at 15 bytes and named after the link that started
+    the program: busybox run as /bin/sh was "sh" and is now "busybox",
+    and systemd-journald was "systemd-journal". A process without an
+    executable, like a kernel thread, now has no process.name, where it
+    had its task name, as in "kworker/0:1". The same goes for
+    process.parent and the process leaders. The task name is no longer
+    in the ECS output, quark_process.comm still has it.

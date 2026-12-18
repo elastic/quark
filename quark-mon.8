@@ -70,6 +70,11 @@ The same goes for
 .Em process.parent
 and the leaders of
 .Fl e .
+.Em process.name
+is the file name of the executable, the last component of
+.Em process.executable ,
+not the task name, and is left out for a process without an executable,
+like a kernel thread.
 The tags of a ruleset, see
 .Fl r ,
 still affect event delivery, and the ECS JSON omits them.

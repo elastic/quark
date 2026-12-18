@@ -94,7 +94,12 @@ The <code class="Nm">quark-mon</code> program listens to all incoming
       <a class="permalink" href="#process.saved_group"><i class="Em" id="process.saved_group">process.saved_group</i></a>.
       The same goes for
       <a class="permalink" href="#process.parent"><i class="Em" id="process.parent">process.parent</i></a>
-      and the leaders of <code class="Fl">-e</code>. The tags of a ruleset, see
+      and the leaders of <code class="Fl">-e</code>.
+      <a class="permalink" href="#process.name"><i class="Em" id="process.name">process.name</i></a>
+      is the file name of the executable, the last component of
+      <a class="permalink" href="#process.executable"><i class="Em" id="process.executable">process.executable</i></a>,
+      not the task name, and is left out for a process without an executable,
+      like a kernel thread. The tags of a ruleset, see
       <code class="Fl">-r</code>, still affect event delivery, and the ECS JSON
       omits them.</dd>
   <dt id="e"><a class="permalink" href="#e"><code class="Fl">-e</code></a></dt>
@@ -276,7 +281,7 @@ pass on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 15, 2026</td>
+    <td class="foot-date">December 18, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

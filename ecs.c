@@ -682,6 +682,7 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 	const struct quark_process	*group_leader;
 	const struct quark_process	*session_leader;
 	const struct quark_process	*entry_leader;
+	const char			*name;
 
 	hanson_add_key_value_int(h, "pid", qp->pid, first);
 
@@ -705,8 +706,9 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 			ecs_thread(qq, h, qp, first);
 	}
 
-	if (qp->comm[0] != 0)
-		hanson_add_key_value(h, "name", qp->comm, first);
+	/* The program, not the task name, which is cut at 15 bytes */
+	if ((name = process_name(qp)) != NULL)
+		hanson_add_key_value(h, "name", name, first);
 
 	if (qp->exe != NULL)
 		hanson_add_key_value(h, "executable", qp->exe, first);

@@ -7664,6 +7664,99 @@ t_ecs_action(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * process.name is the file name of the executable, in the process, its
+ * parent and its leaders, not the task name, and there is none without an
+ * executable. busybox run as /bin/sh is busybox, a name longer than a task
+ * name is whole.
+ */
+static int
+t_ecs_process_name(const struct test *t, struct quark_queue_attr *qa)
+{
+	const char		*nested[] = {
+		"parent", "group_leader", "session_leader", "entry_leader"
+	};
+	const struct {
+		const char	*exe;	/* NULL for none */
+		const char	*comm;
+		const char	*name;	/* NULL for no process.name */
+	} procs[] = {
+		{ "/bin/busybox",	"sh",			"busybox" },
+		{ "/usr/lib/systemd/systemd-journald", "systemd-journal",
+		    "systemd-journald" },
+		{ "/usr/bin/python3.12", "renamed",		"python3.12" },
+		{ NULL,			"kworker/0:1",		NULL },
+		{ "/usr/sbin/sshd",	"sshd",			"sshd" },
+	};
+	struct quark_queue	 qq;
+	struct quark_process	*qps[1 + nitems(nested)];
+	struct quark_event	 event;
+	cJSON			*json, *proc, *name;
+	char			*ecs = NULL;
+	size_t			 ecs_len = 0, i;
+	const char		*what;
+	int			 kthread;
+
+	assert(nitems(procs) == nitems(qps));
+	/* Then again with the process as a kernel thread, it has no name */
+	for (kthread = 0; kthread < 2; kthread++) {
+		quark_queue_init_bare(&qq);
+		qq.flags |= QQ_ENTRY_LEADER;
+		/* qps[0] is the process, the others its parent and leaders */
+		for (i = 0; i < nitems(qps); i++) {
+			qps[i] = test_process_event(&qq, 100 + i, "/");
+			qps[i]->flags |= QUARK_F_PROC;
+			free(qps[i]->exe);
+			qps[i]->exe = NULL;
+			if (procs[i].exe != NULL && !(kthread && i == 0)) {
+				qps[i]->exe = strdup(procs[i].exe);
+				assert(qps[i]->exe != NULL);
+			}
+			strlcpy(qps[i]->comm, procs[i].comm,
+			    sizeof(qps[i]->comm));
+		}
+		qps[0]->proc_ppid = qps[1]->pid;
+		qps[0]->proc_pgid = qps[2]->pid;
+		qps[0]->proc_sid = qps[3]->pid;
+		qps[0]->proc_entry_leader = qps[4]->pid;
+
+		bzero(&event, sizeof(event));
+		event.process = qps[0];
+		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+		json = cJSON_Parse(ecs);
+		assert(json != NULL);
+		for (i = 0; i < nitems(qps); i++) {
+			proc = cJSON_GetObjectItemCaseSensitive(json,
+			    "process");
+			what = "process";
+			if (i > 0) {
+				proc = cJSON_GetObjectItemCaseSensitive(proc,
+				    nested[i - 1]);
+				what = nested[i - 1];
+			}
+			if (proc == NULL)
+				errx(1, "no %s in:\n%s", what, ecs);
+			name = cJSON_GetObjectItemCaseSensitive(proc, "name");
+			if (procs[i].name == NULL || (kthread && i == 0)) {
+				if (name != NULL)
+					errx(1, "%s.name in:\n%s", what, ecs);
+				continue;
+			}
+			if (!cJSON_IsString(name) ||
+			    strcmp(name->valuestring, procs[i].name))
+				errx(1, "%s.name is not \"%s\" in:\n%s", what,
+				    procs[i].name, ecs);
+		}
+		cJSON_Delete(json);
+		free(ecs);
+		ecs = NULL;
+		ecs_len = 0;
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
 static int
 t_trusted_pid(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -9160,6 +9253,7 @@ struct test all_tests[] = {
 	T(t_ecs_process_user),
 	T(t_ecs_file_ids),
 	T(t_ecs_action),
+	T(t_ecs_process_name),
 	T_EBPF(t_rule_path),
 	T_EBPF(t_rule_exec_change),
 	T_EBPF(t_rule_path2),
