@@ -442,10 +442,16 @@ raw_event_insert(struct quark_queue *qq, struct raw_event *raw)
 	}
 
 	/*
-	 * A kprobe exec has no task, so no start time to tell which process of
-	 * a reused pid it is of. Its connector, which the kernel sends right
-	 * after it, has. Each CPU has its own ring, so if the process moved to
-	 * another CPU in between, we can read the connector first.
+	 * KPROBE reports an exec as two events: a RAW_EXEC, which has only
+	 * the filename, followed by a RAW_EXEC_CONNECTOR, which has the task
+	 * and so the start time of the process. The start time is how we
+	 * tell apart two processes that had the same pid so we copy it from
+	 * the connector into its exec.
+	 *
+	 * The kernel emits the two back to back but we don't always read them in
+	 * that order: each CPU has its own ring, and if the process changes
+	 * CPU between the two events, the connector can be read first. We look for
+	 * the pair on either insertion order.
 	 */
 	exec = conn = raw;
 	if (raw->type == RAW_EXEC_CONNECTOR)
@@ -3598,8 +3604,8 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
 	/*
-	 * A comm has no start time, nor has a kprobe exec that lost its
-	 * connector, take the first one aggregated to it.
+	 * A comm, or a kprobe exec that lost its connector, has no start time.
+	 * Use the first start time among the events aggregated to src.
 	 */
 	start = raw_event_start(src);
 	for (agg = TAILQ_FIRST(&src->agg_queue); start == 0 && agg != NULL;
