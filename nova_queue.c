@@ -64,7 +64,7 @@ alloc_path(struct nova_queue *nqq, int rule_i, struct quark_rule_field *field)
 		break;
 	default:
 		qwarnx("unhandled code %llu", field->code);
-		return (-1);
+		return (errno = EINVAL, -1);
 	}
 
 	/*
@@ -178,8 +178,9 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 }
 
 /*
- * The ruleset must pass validate_ruleset() before conversion, and the cases
- * here are the fields with RFF_NOVA in rule_field_defs[], keep both alike.
+ * The ruleset must pass validate_ruleset() before conversion. The cases here
+ * are the fields with RFF_NOVA in rule_field_defs[], and a field that takes
+ * a wildcard also has its case in alloc_path(), keep the three alike.
  */
 static int
 nova_rule_from_quark(struct nova_queue *nqq,
