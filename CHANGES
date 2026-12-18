@@ -535,9 +535,10 @@ Changes from 0.11 to 0.12
     reject it with ENOTSUP. A C program gives the value in the new text
     member of quark_rule_field{}, and the rule copies it.
   o The syntax errors of the rule parser name a field by its token,
-    FIELD, or FLAG for a field that takes no value: "drop process.pid"
-    fails with "syntax error, unexpected FIELD, expecting ON" where it
-    said "unexpected PROCESS_PID, expecting ON". Some of them now list
-    the expected tokens where they had no list: "drop on" fails with
-    "syntax error, unexpected '\n', expecting POISON or ANY or FIELD or
-    FLAG" where it said "syntax error, unexpected '\n'".
+    FIELD, or FLAG for a field that takes no value, and poison keeps
+    POISON: "drop process.pid" fails with "syntax error, unexpected
+    FIELD, expecting ON" where it said "unexpected PROCESS_PID,
+    expecting ON". Some of them now list the expected tokens where they
+    had no list: "drop on" fails with "syntax error, unexpected '\n',
+    expecting POISON or ANY or FIELD or FLAG" where it said "syntax
+    error, unexpected '\n'".
