@@ -19,6 +19,7 @@
 
 #include "quark.h"
 #include "nova_skel.h"
+#include "rule_fields.h"
 
 struct nova_queue {
 	struct nova		*nova;
@@ -125,14 +126,14 @@ alloc_path(struct nova_queue *nqq, int rule_i, struct quark_rule_field *field)
  * marks pid, ppid, uid, gid and exe as present in an event, see
  * eval_init_task(), bprm_check1() and task_alloc1(), and a rule matches only
  * when the event has every field of the rule, see eval_loop(). A rule with
- * another field would never match.
+ * another field would never match. Those five have RFF_NOVA.
  */
 static int
 validate_ruleset(const struct quark_ruleset *ruleset)
 {
+	const struct rule_field_def	*fd;
 	const struct quark_rule		*rule;
 	const struct quark_rule_cond	*cond;
-	const char			*name;
 	size_t				 i, j;
 
 	if (ruleset == NULL)
@@ -161,47 +162,15 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 				    "in nova backend");
 				return (errno = ENOTSUP, -1);
 			}
-			switch (cond->values->code) {
-			case QUARK_RF_PID:		/* FALLTHROUGH */
-			case QUARK_RF_PPID:		/* FALLTHROUGH */
-			case QUARK_RF_UID:		/* FALLTHROUGH */
-			case QUARK_RF_GID:		/* FALLTHROUGH */
-			case QUARK_RF_EXE:
-				continue;
-			case QUARK_RF_SID:
-				name = "process.sid";
-				break;
-			case QUARK_RF_COMM:
-				/* No word in the rule language, only the API */
-				name = "QUARK_RF_COMM";
-				break;
-			case QUARK_RF_FILEPATH:
-				name = "file.path";
-				break;
-			case QUARK_RF_POISON:
-				name = "poison";
-				break;
-			case QUARK_RF_FILE_EXEC_CHANGE:
-				name = "file.exec_change";
-				break;
-			case QUARK_RF_EVENT_SCOPE:
-				name = "event.scope";
-				break;
-			case QUARK_RF_POD_NAME:
-				name = "pod.name";
-				break;
-			case QUARK_RF_POD_NAMESPACE:
-				name = "pod.namespace";
-				break;
-			case QUARK_RF_CONTAINER_IMAGE:
-				name = "container.image";
-				break;
-			default:
+			fd = rule_field_def_by_code(cond->values->code);
+			if (fd == NULL) {
 				qwarnx("field code %llu is not supported in "
 				    "nova backend", cond->values->code);
 				return (errno = ENOTSUP, -1);
 			}
-			qwarnx("%s is not supported in nova backend", name);
+			if (fd->flags & RFF_NOVA)
+				continue;
+			qwarnx("%s is not supported in nova backend", fd->name);
 			return (errno = ENOTSUP, -1);
 		}
 	}

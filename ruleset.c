@@ -12,6 +12,83 @@
 #include <strings.h>
 
 #include "quark.h"
+#include "rule_fields.h"
+
+/* The values of event.scope, see event_scope() */
+static const struct rule_field_word scope_words[] = {
+	{ "container",	QUARK_RULE_SCOPE_CONTAINER },
+	{ "host",	QUARK_RULE_SCOPE_HOST },
+	{ "unknown",	QUARK_RULE_SCOPE_UNKNOWN },
+	{ NULL,		0 }
+};
+
+/*
+ * The fields of a rule, one entry per QUARK_RF_* code. The checks of a value
+ * and the checks of the backends at queue open read the field from here. The
+ * kprobe backend has no cgroup for new processes, so it lacks the container
+ * fields, and the nova backend has only the fields that its BPF program
+ * reads, see validate_ruleset().
+ */
+const struct rule_field_def rule_field_defs[] = {
+	/* code				name			kind */
+	{ QUARK_RF_PID,			"process.pid",		RFK_PID,
+	    RFF_KPROBE | RFF_NOVA, NULL },
+	{ QUARK_RF_PPID,		"process.ppid",		RFK_PID,
+	    RFF_KPROBE | RFF_NOVA, NULL },
+	{ QUARK_RF_UID,			"process.uid",		RFK_ID,
+	    RFF_KPROBE | RFF_NOVA, NULL },
+	{ QUARK_RF_GID,			"process.gid",		RFK_ID,
+	    RFF_KPROBE | RFF_NOVA, NULL },
+	{ QUARK_RF_SID,			"process.sid",		RFK_ID,
+	    RFF_KPROBE, NULL },
+	{ QUARK_RF_COMM,		"QUARK_RF_COMM",	RFK_COMM,
+	    RFF_KPROBE | RFF_API, NULL },
+	{ QUARK_RF_EXE,			"process.exe",		RFK_WILD,
+	    RFF_KPROBE | RFF_NOVA, NULL },
+	{ QUARK_RF_FILEPATH,		"file.path",		RFK_WILD,
+	    RFF_KPROBE, NULL },
+	{ QUARK_RF_POISON,		"poison",		RFK_POISON,
+	    RFF_KPROBE, NULL },
+	{ QUARK_RF_FILE_EXEC_CHANGE,	"file.exec_change",	RFK_NONE,
+	    RFF_KPROBE, NULL },
+	{ QUARK_RF_EVENT_SCOPE,		"event.scope",		RFK_WORD,
+	    0, scope_words },
+	{ QUARK_RF_POD_NAME,		"pod.name",		RFK_WILD,
+	    0, NULL },
+	{ QUARK_RF_CONTAINER_IMAGE,	"container.image",	RFK_WILD,
+	    0, NULL },
+	{ QUARK_RF_POD_NAMESPACE,	"pod.namespace",	RFK_TEXT,
+	    0, NULL },
+	{ 0 }
+};
+
+/* The field of a QUARK_RF_* code, or NULL */
+const struct rule_field_def *
+rule_field_def_by_code(u64 code)
+{
+	const struct rule_field_def	*fd;
+
+	for (fd = rule_field_defs; fd->code != 0; fd++) {
+		if (fd->code == code)
+			return (fd);
+	}
+
+	return (NULL);
+}
+
+/* The field of a name in the rule language, or NULL */
+const struct rule_field_def *
+rule_field_def_by_name(const char *name)
+{
+	const struct rule_field_def	*fd;
+
+	for (fd = rule_field_defs; fd->code != 0; fd++) {
+		if (!(fd->flags & RFF_API) && !strcmp(fd->name, name))
+			return (fd);
+	}
+
+	return (NULL);
+}
 
 void
 quark_ruleset_init(struct quark_ruleset *ruleset)
@@ -23,19 +100,25 @@ quark_ruleset_init(struct quark_ruleset *ruleset)
 static void
 rule_field_free(struct quark_rule_field *rf)
 {
-	switch (rf->code) {
-	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
-	case QUARK_RF_EXE:		/* FALLTHROUGH */
-	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
-	case QUARK_RF_CONTAINER_IMAGE:
+	const struct rule_field_def	*fd;
+
+	if ((fd = rule_field_def_by_code(rf->code)) == NULL)
+		return;
+	switch (fd->kind) {
+	case RFK_WILD:
 		free(rf->wild.pre);
 		rf->wild.pre = NULL;
 		break;
-	case QUARK_RF_POD_NAMESPACE:
+	case RFK_TEXT:
 		free(rf->text);
 		rf->text = NULL;
 		break;
-	default:
+	case RFK_NONE:		/* FALLTHROUGH */
+	case RFK_PID:		/* FALLTHROUGH */
+	case RFK_ID:		/* FALLTHROUGH */
+	case RFK_WORD:		/* FALLTHROUGH */
+	case RFK_POISON:	/* FALLTHROUGH */
+	case RFK_COMM:
 		break;
 	}
 }
@@ -525,49 +608,43 @@ text_init(char **text)
 static int
 rule_field_validate(struct quark_rule_field *rf)
 {
-	switch (rf->code) {
-	case QUARK_RF_PID:		/* FALLTHROUGH */
-	case QUARK_RF_PPID:
+	const struct rule_field_def	*fd;
+	const struct rule_field_word	*w;
+
+	if ((fd = rule_field_def_by_code(rf->code)) == NULL)
+		return (errno = EINVAL, -1);
+	switch (fd->kind) {
+	case RFK_NONE:		/* FALLTHROUGH */
+	case RFK_ID:
+		break;
+	case RFK_PID:
 		if (rf->pid == 0)
 			return (errno = EINVAL, -1);
 		break;
-	case QUARK_RF_UID:		/* FALLTHROUGH */
-	case QUARK_RF_GID:		/* FALLTHROUGH */
-	case QUARK_RF_SID:
-		break;
-	case QUARK_RF_COMM:
-		if (strlen(rf->comm) == 0)
+	case RFK_WORD:
+		for (w = fd->words; w->word != NULL; w++) {
+			if (w->value == rf->id)
+				break;
+		}
+		if (w->word == NULL)
 			return (errno = EINVAL, -1);
 		break;
-	case QUARK_RF_EXE:		/* FALLTHROUGH */
-	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
-	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
-	case QUARK_RF_CONTAINER_IMAGE:
+	case RFK_WILD:
 		if (wild_init(&rf->wild) == -1)
 			return (-1);
 		break;
-	case QUARK_RF_POD_NAMESPACE:
+	case RFK_TEXT:
 		if (text_init(&rf->text) == -1)
 			return (-1);
 		break;
-	case QUARK_RF_FILE_EXEC_CHANGE:
-		break;
-	case QUARK_RF_EVENT_SCOPE:
-		switch (rf->id) {
-		case QUARK_RULE_SCOPE_CONTAINER:	/* FALLTHROUGH */
-		case QUARK_RULE_SCOPE_HOST:		/* FALLTHROUGH */
-		case QUARK_RULE_SCOPE_UNKNOWN:
-			break;
-		default:
-			return (errno = EINVAL, -1);
-		}
-		break;
-	case QUARK_RF_POISON:
+	case RFK_POISON:
 		if (rf->poison_tag == 0)
 			return (errno = EINVAL, -1);
 		break;
-	default:
-		return (errno = EINVAL, -1);
+	case RFK_COMM:
+		if (strlen(rf->comm) == 0)
+			return (errno = EINVAL, -1);
+		break;
 	}
 
 	return (0);
