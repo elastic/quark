@@ -3862,8 +3862,13 @@ t_rule_process_name_deleted(const struct test *t, struct quark_queue_attr *qa)
 	}
 	if (waitpid(child, &status, 0) == -1)
 		err(1, "waitpid");
-	if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP)
+	if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP) {
+		/* The exec failed, as on a noexec /tmp: leave nothing there */
+		(void)unlink(path);
+		(void)unlink(keep);
+		(void)rmdir(dir);
 		errx(1, "child didn't stop at its exec, status 0x%x", status);
+	}
 	/* Remove the name it runs from */
 	if (unlink(path) == -1)
 		err(1, "unlink");
