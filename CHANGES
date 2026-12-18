@@ -542,5 +542,7 @@ Changes from 0.11 to 0.12
     privileges. Removing unused named probes still needs write access;
     otherwise a later privileged initialization creates named probes
     and reclaims the unused definitions.
+    Its Go binding exposes the BPF event,
+    including events whose actor is absent from the process cache.
     QUARK_BTF_PATH selects the BTF used for quark's own relocations and
     BPF operation-boundary selection as well as libbpf's relocations.
