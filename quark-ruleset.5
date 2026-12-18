@@ -75,6 +75,17 @@ See
 The name of the Kubernetes pod of the process container, as given to
 .Fn quark_pod_create
 or reported by quark-kube-talker.
+.It Cm pod.namespace Ar namespace
+The Kubernetes namespace of the pod of the process container, as given to
+.Fn quark_pod_create
+or reported by quark-kube-talker, as in
+.Dq pod.namespace kube-system .
+The value matches only the whole namespace, and
+.Sq *
+is no wildcard there:
+.Dq pod.namespace kube-*
+matches only the namespace
+.Ql kube-* .
 .It Cm container.image Ar image
 The image of the process container, as given to
 .Fn quark_container_create
@@ -256,6 +267,8 @@ A queue opened with
 .Dv QQ_BYPASS
 does not evaluate the ruleset, see
 .Xr quark_queue_open 3 .
+The NOVA backend evaluates the rules in the kernel instead, see
+.Sx BACKENDS .
 .Ss Order
 The rules are evaluated from top to bottom, and a tag block where it
 stands.
@@ -276,6 +289,10 @@ It keeps the tag for its later events, and the processes that it forks
 later inherit it.
 The evaluation goes on.
 An event without a process gets no poison tag.
+The NOVA backend rejects
+.Cm poison
+rules, see
+.Sx BACKENDS .
 .It a tag block
 The block may set its tag, and the evaluation goes on with the rule after
 the block.
@@ -505,28 +522,51 @@ container can be
 .Pp
 The field is only supported by the EBPF backend.
 .Sh BACKENDS
+When the backend rejects a rule,
+.Xr quark_queue_open 3
+fails with
+.Er ENOTSUP .
+.Pp
 The EBPF backend supports every rule.
+.Pp
 The kprobe backend does not report the cgroup of new processes, so it
 rejects
 .Cm event.scope ,
-.Cm pod.name
+.Cm pod.name ,
+.Cm pod.namespace
 and
 .Cm container.image .
-The NOVA backend rejects these three fields,
-.Cm file.exec_change ,
-value lists with more than one value and tag blocks.
-It also evaluates the rules in the kernel, on each fork, exec and exit
-before aggregation.
-There the first rule that matches ends the evaluation, and the event is
-dropped unless that rule is
-.Cm pass .
-There only the exec has
-.Cm process.exe .
-The kprobe backend has no file events, so it accepts
+It has no file events, so it accepts
 .Cm file.path
 and
 .Cm file.exec_change ,
 but they never match.
+.Pp
+The NOVA backend evaluates the rules in the kernel, on each fork, exec and
+exit before aggregation.
+There the first rule that matches ends the evaluation: a
+.Cm pass
+rule passes the event on to user space, and a
+.Cm drop
+rule drops it in the kernel.
+When no rule matches, the event is passed on.
+NOVA can't set a tag and go on with the next rule, so it rejects tag
+blocks and
+.Cm poison
+rules.
+It keeps no poison tags either, so it also rejects the
+.Cm poison
+field.
+It only evaluates
+.Cm process.pid ,
+.Cm process.ppid ,
+.Cm process.uid ,
+.Cm process.gid
+and
+.Cm process.exe ,
+and rejects every other field and value lists with more than one value.
+There only the exec has
+.Cm process.exe .
 .Sh EXAMPLES
 Keep only container events, tag new executables outside
 .Pa /tmp
