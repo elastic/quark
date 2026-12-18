@@ -2040,14 +2040,22 @@ process_container_id(struct quark_process *qp)
 	return (qp->container_id);
 }
 
+#define EXE_DELETED	" (deleted)"
+
 /*
  * The file name of the executable, its last component, or NULL without an
  * executable, as for a kernel thread. Unlike comm it is never cut short.
+ * The kernel ends the path in /proc/<pid>/exe with " (deleted)" when the
+ * file was removed, the name drops one such suffix if text is left before
+ * it: "/usr/sbin/sshd (deleted)" gives sshd. The name points into qp->exe,
+ * or into buf without the suffix. A name that doesn't fit in size bytes
+ * keeps the suffix, with NAME_MAX + 1 bytes every file name fits.
  */
 const char *
-process_name(const struct quark_process *qp)
+process_name(const struct quark_process *qp, char *buf, size_t size)
 {
 	const char	*name;
+	size_t		 len, keep;
 
 	if (qp->exe == NULL)
 		return (NULL);
@@ -2055,8 +2063,18 @@ process_name(const struct quark_process *qp)
 		name++;
 	else
 		name = qp->exe;
+	if (*name == 0)
+		return (NULL);
+	len = strlen(name);
+	if (len <= strlen(EXE_DELETED))
+		return (name);
+	keep = len - strlen(EXE_DELETED);
+	if (strcmp(name + keep, EXE_DELETED) || keep >= size)
+		return (name);
+	memcpy(buf, name, keep);
+	buf[keep] = 0;
 
-	return (*name == 0 ? NULL : name);
+	return (buf);
 }
 
 /*

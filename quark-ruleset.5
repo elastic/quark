@@ -114,6 +114,21 @@ from the path given to
 .Xr execve 2 ,
 as for
 .Cm process.exe .
+When the file was removed after the process started, as by an upgrade,
+.Cm process.exe
+of a process read from
+.Pa /proc ,
+see
+.Sx The existing processes ,
+ends in
+.Dq " (deleted)" ,
+and the name leaves it out:
+.Dq process.name sshd
+matches
+.Pa "/usr/sbin/sshd (deleted)" .
+A file whose name really ends in
+.Dq " (deleted)"
+loses it in the name too.
 A process without an executable, like a kernel thread, has no name.
 .It Cm process.interactive Ar true | false
 Whether the controlling terminal of the process is a pseudo terminal, a

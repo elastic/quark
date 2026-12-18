@@ -7668,7 +7668,8 @@ t_ecs_action(const struct test *t, struct quark_queue_attr *qa)
  * process.name is the file name of the executable, in the process, its
  * parent and its leaders, not the task name, and there is none without an
  * executable. busybox run as /bin/sh is busybox, a name longer than a task
- * name is whole.
+ * name is whole. For a removed file the name drops the " (deleted)" of the
+ * kernel, process.executable keeps it.
  */
 static int
 t_ecs_process_name(const struct test *t, struct quark_queue_attr *qa)
@@ -7691,15 +7692,20 @@ t_ecs_process_name(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_queue	 qq;
 	struct quark_process	*qps[1 + nitems(nested)];
 	struct quark_event	 event;
-	cJSON			*json, *proc, *name;
-	char			*ecs = NULL;
+	cJSON			*json, *proc, *name, *exe;
+	char			*ecs = NULL, want[PATH_MAX];
 	size_t			 ecs_len = 0, i;
 	const char		*what;
-	int			 kthread;
+	int			 pass, kthread, deleted;
 
 	assert(nitems(procs) == nitems(qps));
-	/* Then again with the process as a kernel thread, it has no name */
-	for (kthread = 0; kthread < 2; kthread++) {
+	/*
+	 * Then again with the process as a kernel thread, it has no name, and
+	 * with each executable removed, which changes no name
+	 */
+	for (pass = 0; pass < 3; pass++) {
+		kthread = pass == 1;
+		deleted = pass == 2;
 		quark_queue_init_bare(&qq);
 		qq.flags |= QQ_ENTRY_LEADER;
 		/* qps[0] is the process, the others its parent and leaders */
@@ -7708,10 +7714,10 @@ t_ecs_process_name(const struct test *t, struct quark_queue_attr *qa)
 			qps[i]->flags |= QUARK_F_PROC;
 			free(qps[i]->exe);
 			qps[i]->exe = NULL;
-			if (procs[i].exe != NULL && !(kthread && i == 0)) {
-				qps[i]->exe = strdup(procs[i].exe);
-				assert(qps[i]->exe != NULL);
-			}
+			if (procs[i].exe != NULL && !(kthread && i == 0) &&
+			    asprintf(&qps[i]->exe, "%s%s", procs[i].exe,
+			    deleted ? " (deleted)" : "") == -1)
+				err(1, "asprintf");
 			strlcpy(qps[i]->comm, procs[i].comm,
 			    sizeof(qps[i]->comm));
 		}
@@ -7736,6 +7742,18 @@ t_ecs_process_name(const struct test *t, struct quark_queue_attr *qa)
 			}
 			if (proc == NULL)
 				errx(1, "no %s in:\n%s", what, ecs);
+			/* What was set, the name must not change it */
+			if (procs[i].exe == NULL || (kthread && i == 0))
+				want[0] = 0;
+			else
+				snprintf(want, sizeof(want), "%s%s",
+				    procs[i].exe, deleted ? " (deleted)" : "");
+			exe = cJSON_GetObjectItemCaseSensitive(proc,
+			    "executable");
+			if (want[0] == 0 ? exe != NULL : !cJSON_IsString(exe) ||
+			    strcmp(exe->valuestring, want))
+				errx(1, "%s.executable is not \"%s\" in:\n%s",
+				    what, want, ecs);
 			name = cJSON_GetObjectItemCaseSensitive(proc, "name");
 			if (procs[i].name == NULL || (kthread && i == 0)) {
 				if (name != NULL)

@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 
 #include <errno.h>
+#include <limits.h>
 #include <string.h>
 #include <time.h>
 
@@ -663,6 +664,7 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 	const struct quark_process	*session_leader;
 	const struct quark_process	*entry_leader;
 	const char			*name;
+	char				 name_buf[NAME_MAX + 1];
 
 	hanson_add_key_value_int(h, "pid", qp->pid, first);
 
@@ -687,7 +689,7 @@ ecs_process(struct quark_queue *qq, struct hanson *h,
 	}
 
 	/* The program, not the task name, which is cut at 15 bytes */
-	if ((name = process_name(qp)) != NULL)
+	if ((name = process_name(qp, name_buf, sizeof(name_buf))) != NULL)
 		hanson_add_key_value(h, "name", name, first);
 
 	if (qp->exe != NULL)

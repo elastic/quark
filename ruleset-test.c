@@ -3706,7 +3706,9 @@ t_rule_process_comm(const struct test *t, struct quark_queue_attr *qa)
 /*
  * process.name matches the last component of the executable, at any
  * length, with one * as a wildcard, and nothing without an executable.
- * busybox run as /bin/sh has the name busybox and the task name sh.
+ * busybox run as /bin/sh has the name busybox and the task name sh. The
+ * name drops the " (deleted)" that the kernel puts after a removed file,
+ * process.exe keeps it.
  */
 int
 t_rule_process_name(const struct test *t, struct quark_queue_attr *qa)
@@ -3760,6 +3762,36 @@ t_rule_process_name(const struct test *t, struct quark_queue_attr *qa)
 		{ "busybox", "sh", "process.name busybox",		1 },
 		/* No name in a path that ends with a / */
 		{ "/usr/bin/", "x", "process.name *",			0 },
+		/* A removed file, the name without the suffix */
+		{ "/usr/sbin/sshd (deleted)", "sshd", "process.name sshd", 1 },
+		{ "/usr/sbin/sshd (deleted)", "sshd",
+		    "process.name \"sshd (deleted)\"",			0 },
+		{ "/usr/sbin/sshd (deleted)", "sshd",
+		    "process.exe /usr/sbin/sshd",			0 },
+		{ "/usr/sbin/sshd (deleted)", "sshd",
+		    "process.exe \"/usr/sbin/sshd (deleted)\"",		1 },
+		{ "/memfd:helper (deleted)", "helper",
+		    "process.name memfd:helper",			1 },
+		{ "/memfd:helper (deleted)", "helper",
+		    "process.exe \"/memfd:helper (deleted)\"",		1 },
+		{ "sshd (deleted)", "sshd", "process.name sshd",	1 },
+		/* A wildcard where the suffix was */
+		{ "/usr/sbin/sshd (deleted)", "sshd", "process.name ss*", 1 },
+		{ "/usr/sbin/sshd (deleted)", "sshd", "process.name *hd", 1 },
+		{ "/usr/sbin/sshd (deleted)", "sshd",
+		    "process.name \"sshd *\"",				0 },
+		{ "/usr/sbin/sshd (deleted)", "sshd",
+		    "process.name \"*(deleted)\"",			0 },
+		/* One suffix at the end, not in the middle */
+		{ "/bin/a (deleted) (deleted)", "a",
+		    "process.name \"a (deleted)\"",			1 },
+		{ "/bin/a (deleted) (deleted)", "a", "process.name a",	0 },
+		{ "/bin/a (deleted)b", "a",
+		    "process.name \"a (deleted)b\"",			1 },
+		{ "/bin/a (deleted)b", "a", "process.name ab",		0 },
+		/* Only the suffix: nothing left, it stays */
+		{ "/tmp/ (deleted)", "x", "process.name \" (deleted)\"", 1 },
+		{ "/tmp/x (deleted)", "x", "process.name x",		1 },
 	};
 
 	bzero(&qev, sizeof(qev));
@@ -3786,6 +3818,20 @@ t_rule_process_name(const struct test *t, struct quark_queue_attr *qa)
 	fields[strlen(fields) - 1] = 0;
 	expect_rule("long", &qev, 0, "%s", fields);
 	expect_rule("long", &qev, 1, "%s*", fields);
+
+	/* The longest file name, removed */
+	memset(exe, 'a', sizeof(exe));
+	exe[0] = '/';
+	strlcpy(exe + 1 + NAME_MAX, " (deleted)", sizeof(exe) - 1 - NAME_MAX);
+	expect_rule("longest", &qev, 1, "process.name %.*s", NAME_MAX, exe + 1);
+	expect_rule("longest", &qev, 0, "process.name \"%s\"", exe + 1);
+	/* Longer than any file name, only a test can set it: kept whole */
+	memset(exe, 'a', sizeof(exe));
+	exe[0] = '/';
+	strlcpy(exe + 2 + NAME_MAX, " (deleted)", sizeof(exe) - 2 - NAME_MAX);
+	expect_rule("too long", &qev, 1, "process.name \"%s\"", exe + 1);
+	expect_rule("too long", &qev, 0, "process.name %.*s", NAME_MAX + 1,
+	    exe + 1);
 
 	/*
 	 * No executable, as for a kernel thread: no name, but a task name,

@@ -345,6 +345,18 @@ is valid.
 .It Dv QUARK_F_FILENAME
 .Em filename
 is valid.
+For a process read from
+.Pa /proc
+it ends in
+.Dq " (deleted)"
+when the file was removed after the process started.
+ECS
+.Em process.name
+and the
+.Cm process.name
+field of
+.Xr quark-ruleset 5
+leave it out.
 .It Dv QUARK_F_CMDLINE
 .Em cmdline
 and

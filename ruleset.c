@@ -292,6 +292,7 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 {
 	const struct quark_process	*qp;
 	const char			*name;
+	char				 name_buf[NAME_MAX + 1];
 
 	qp = qev->process;
 
@@ -325,7 +326,8 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 			return (path_match(field, qp->comm));
 		break;
 	case QUARK_RF_PROCESS_NAME:
-		if (qp != NULL && (name = process_name(qp)) != NULL)
+		if (qp != NULL && (name = process_name(qp, name_buf,
+		    sizeof(name_buf))) != NULL)
 			return (path_match(field, name));
 		break;
 	case QUARK_RF_PROCESS_INTERACTIVE:
