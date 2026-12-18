@@ -503,6 +503,8 @@ Changes from 0.11 to 0.12
     no longer includes the kernel's " (deleted)" suffix if the executable
     has no links left. This also applies to process.exe rules and ECS
     process.executable.
+  o proc_tty_major now reports terminal major numbers above 255 correctly
+    for processes found in /proc.
   o KPROBE: an exec updates proc_ppid, proc_pgid and proc_sid.
   o KPROBE with QQ_THREAD_EVENTS: a process that starts a thread no
     longer shows the executable and command line of its parent, and the

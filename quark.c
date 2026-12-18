@@ -3790,8 +3790,8 @@ sproc_stat(struct quark_process *qp, int dfd)
 	if (r == 4) {
 		qp->proc_pgid = pgid;
 		qp->proc_sid = sid;
-		/* See proc(5) */
-		qp->proc_tty_major = (tty >> 8) & 0xff;
+		/* tty_nr packs the major in bits 8 to 19, the minor around it. */
+		qp->proc_tty_major = (tty >> 8) & 0xfff;
 		qp->proc_tty_minor = ((tty >> 12) & 0xfff00) | (tty & 0xff);
 		hz = quark_hz();
 		qp->proc_time_boot =
