@@ -327,26 +327,55 @@ prints their names.
 .Sh EVALUATION
 Quark evaluates the ruleset once for each event, in
 .Xr quark_queue_get_event 3 .
-A rule sees the aggregated event, where the fork, exec and exit of one
-process can be one event, see
-.Xr quark 7 .
-Such an event has the executable that the process has after all of its
-operations: by default, a fork and the exec that follows it are one event
-with the new program, so
-.Dq process.operation fork process.exe /usr/bin/curl
-matches when a process forks and executes curl.
-With
-.Dv QQ_MIN_AGG ,
-see
-.Xr quark_queue_open 3 ,
-the fork is an event of its own, with the program of the parent, and
-only the exec event has curl.
 A queue opened with
 .Dv QQ_BYPASS
 does not evaluate the ruleset, see
 .Xr quark_queue_open 3 .
 The NOVA backend evaluates the rules in the kernel instead, see
 .Sx BACKENDS .
+.Pp
+A rule sees the aggregated event, where the fork, exec and exit of one
+process can be one event, see
+.Xr quark 7 .
+Such an event has the executable that the process has after all of its
+operations.
+A fork and the exec that follows it can be one event, with the new
+program.
+They are two events, and the fork has the program of the parent, when:
+.Bl -bullet
+.It
+The queue has
+.Dv QQ_MIN_AGG ,
+see
+.Xr quark_queue_open 3 .
+.It
+The exec comes after the fork was held for the
+.Em hold_time
+of the queue, which is shorter on a busy queue.
+.It
+With the EBPF backend, the process changes its ids or its session
+between them, as sudo, su, sshd, service managers and terminal emulators
+do, or it executes a set-user-ID or set-group-ID program.
+.It
+The process has another event between them, like a file event.
+.El
+.Pp
+So
+.Dq process.operation fork process.exe /usr/bin/curl
+can miss a process that forks and executes curl, and
+.Dq process.operation exec process.exe /usr/bin/curl
+is the way to match the exec of curl.
+.Pp
+The other way round, the one event of a short-lived process can have its
+fork, its exec and its exit, so
+.Dq drop on process.operation exit
+drops its fork and its exec too.
+A rule before it that passes the forks and the execs keeps them, and
+only the exits that come without a fork or an exec are dropped:
+.Bd -literal -offset indent
+pass on process.operation { fork exec }
+drop on process.operation exit
+.Ed
 .Ss Order
 The rules are evaluated from top to bottom, and a tag block where it
 stands.
