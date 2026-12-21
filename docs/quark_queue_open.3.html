@@ -350,7 +350,15 @@
         leaves out <code class="Dv">QQ_FE_CHMOD</code> and a rule of
         <i class="Em">ruleset</i> has
         <a class="permalink" href="#file.exec_change"><i class="Em">file.exec_change</i></a>,
-        which matches the chmod that makes a file executable.</p>
+        which matches the chmod that makes a file executable. With
+        <code class="Dv">QQ_FILE</code> and <code class="Dv">QQ_EBPF</code>, it
+        fails with <code class="Er">EINVAL</code> if a field of a rule of
+        <i class="Em">ruleset</i> can only match the events of classes that
+        <i class="Em">file_events</i> leaves out, as
+        <a class="permalink" href="#file.operation"><i class="Em" id="file.operation">file.operation
+        link</i></a> without <code class="Dv">QQ_FE_LINK</code>, see the File
+        event classes section of
+        <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>.</p>
   </dd>
 </dl>
 <section class="Sh">

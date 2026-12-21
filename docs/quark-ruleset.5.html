@@ -25,6 +25,7 @@
   <li><a href="#DESCRIPTION">DESCRIPTION</a>
     <ul class="Bl-compact">
       <li><a href="#Fields">Fields</a></li>
+      <li><a href="#File_event_classes">File event classes</a></li>
       <li><a href="#Quoting">Quoting</a></li>
       <li><a href="#Line_continuation">Line continuation</a></li>
     </ul>
@@ -151,6 +152,48 @@ pass on any</pre>
       file has an execute bit, for the user, the group or others, afterwards.
       The field takes no value, it is the whole condition, as in &#x201C;on
       file.exec_change&#x201D;.</dd>
+  <dt id="file.operation"><a class="permalink" href="#file.operation"><code class="Cm">file.operation</code></a>
+    <var class="Ar">create</var> | <var class="Ar">modify</var> |
+    <var class="Ar">delete</var> | <var class="Ar">rename</var> |
+    <var class="Ar">link</var></dt>
+  <dd>The operation of a file event: <code class="Cm">create</code> makes a
+      file, <code class="Cm">modify</code> changes a file,
+      <code class="Cm">delete</code> removes a file,
+      <code class="Cm">rename</code> moves a file to a new path, and
+      <code class="Cm">link</code> makes a hard link. An aggregated file event
+      matches each of its operations: the event of a file that a process created
+      and wrote matches &#x201C;file.operation create&#x201D; and
+      &#x201C;file.operation modify&#x201D;.</dd>
+  <dt id="file.change"><a class="permalink" href="#file.change"><code class="Cm">file.change</code></a>
+    <var class="Ar">open_write</var> | <var class="Ar">content</var> |
+    <var class="Ar">perms</var> | <var class="Ar">owner</var></dt>
+  <dd>The change of a modify event: <code class="Cm">open_write</code> is an
+      open for write, <code class="Cm">content</code> is a write or a truncate,
+      <code class="Cm">perms</code> is a change of the permissions, and
+      <code class="Cm">owner</code> is a change of the owner or the group. An
+      aggregated modify event matches each of its changes. A create, delete,
+      rename or link event alone has no change and matches no value.</dd>
+  <dt id="file.executable"><a class="permalink" href="#file.executable"><code class="Cm">file.executable</code></a>
+    <var class="Ar">true</var> | <var class="Ar">false</var></dt>
+  <dd>Whether the file has an execute bit, for the user, the group or others,
+      after the operation. The field looks at the mode of any type of file:
+      &#x201C;file.executable true&#x201D; matches a directory with an execute
+      bit too, and &#x201C;file.executable true file.type file&#x201D; matches
+      only a regular file. A file event without a mode matches neither value.
+      The field needs a value: &#x201C;on file.executable&#x201D; fails to
+    load.</dd>
+  <dt id="file.type"><a class="permalink" href="#file.type"><code class="Cm">file.type</code></a>
+    <var class="Ar">file</var> | <var class="Ar">dir</var> |
+    <var class="Ar">symlink</var></dt>
+  <dd>The type of the file: a regular file, a directory or a symbolic link, as
+      in ECS <i class="Em">file.type</i>. A device, a FIFO and a socket match no
+      value. The modify events report regular files only.</dd>
+  <dt id="file.old_path"><a class="permalink" href="#file.old_path"><code class="Cm">file.old_path</code></a>
+    <var class="Ar">path</var></dt>
+  <dd>The old path of a rename, or the path of the linked file of a hard link,
+      as in &#x201C;file.operation rename file.old_path /tmp/*&#x201D;.
+      <code class="Cm">file.path</code> is the new path of the rename or the
+      link. An event without an old path does not match.</dd>
   <dt id="event.scope"><a class="permalink" href="#event.scope"><code class="Cm">event.scope</code></a>
     <var class="Ar">container</var> | <var class="Ar">host</var> |
     <var class="Ar">unknown</var></dt>
@@ -180,14 +223,80 @@ pass on any</pre>
 </dl>
 <p class="Pp"><code class="Cm">process.exe</code>,
     <code class="Cm">process.comm</code>, <code class="Cm">process.name</code>,
-    <code class="Cm">file.path</code>, <code class="Cm">pod.name</code> and
-    <code class="Cm">container.image</code> accept one &#x2018;*&#x2019;
-    wildcard at any position, it matches any text, including &#x2018;/&#x2019;.
-    So &#x201C;file.path /etc/*&#x201D; matches every file under
-    <span class="Pa">/etc</span>, &#x201C;file.path /etc/*/config&#x201D;
-    matches <span class="Pa">/etc/a/config</span> and
+    <code class="Cm">file.path</code>, <code class="Cm">file.old_path</code>,
+    <code class="Cm">pod.name</code> and <code class="Cm">container.image</code>
+    accept one &#x2018;*&#x2019; wildcard at any position, it matches any text,
+    including &#x2018;/&#x2019;. So &#x201C;file.path /etc/*&#x201D; matches
+    every file under <span class="Pa">/etc</span>, &#x201C;file.path
+    /etc/*/config&#x201D; matches <span class="Pa">/etc/a/config</span> and
     <span class="Pa">/etc/a/b/config</span>, and &#x201C;container.image
     */nginx:1.25&#x201D; matches that image from any registry.</p>
+</section>
+<section class="Ss">
+<h2 class="Ss" id="File_event_classes"><a class="permalink" href="#File_event_classes">File
+  event classes</a></h2>
+<p class="Pp">The fields that start with <code class="Cm">file.</code> match
+    only file events. Only the EBPF backend reports file events, with
+    <code class="Dv">QQ_FILE</code>, see
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.
+    Without <code class="Dv">QQ_FILE</code>, a rule with a file field loads and
+    matches nothing.</p>
+<p class="Pp" id="file_events">The
+    <a class="permalink" href="#file_events"><i class="Em">file_events</i></a>
+    member of the queue attributes selects the classes of modify and link
+    events. Some values match only the events of a class:</p>
+<table class="Bl-column">
+  <tr id="Value">
+    <td><a class="permalink" href="#Value"><b class="Sy">Value</b></a></td>
+    <td><a class="permalink" href="#Class"><b class="Sy" id="Class">Class</b></a></td>
+  </tr>
+  <tr id="file.operation~2">
+    <td><a class="permalink" href="#file.operation~2"><code class="Cm">file.operation
+      modify</code></a></td>
+    <td>any class but <code class="Dv">QQ_FE_LINK</code></td>
+  </tr>
+  <tr id="file.operation~3">
+    <td><a class="permalink" href="#file.operation~3"><code class="Cm">file.operation
+      link</code></a></td>
+    <td><a class="permalink" href="#QQ_FE_LINK"><code class="Dv" id="QQ_FE_LINK">QQ_FE_LINK</code></a></td>
+  </tr>
+  <tr id="file.change~2">
+    <td><a class="permalink" href="#file.change~2"><code class="Cm">file.change
+      open_write</code></a></td>
+    <td><a class="permalink" href="#QQ_FE_OPEN_WRITE"><code class="Dv" id="QQ_FE_OPEN_WRITE">QQ_FE_OPEN_WRITE</code></a></td>
+  </tr>
+  <tr id="file.change~3">
+    <td><a class="permalink" href="#file.change~3"><code class="Cm">file.change
+      content</code></a></td>
+    <td><a class="permalink" href="#QQ_FE_WRITE"><code class="Dv" id="QQ_FE_WRITE">QQ_FE_WRITE</code></a>
+      <span class="No">or</span> <code class="Dv">QQ_FE_TRUNCATE</code></td>
+  </tr>
+  <tr id="file.change~4">
+    <td><a class="permalink" href="#file.change~4"><code class="Cm">file.change
+      perms</code></a></td>
+    <td><a class="permalink" href="#QQ_FE_CHMOD"><code class="Dv" id="QQ_FE_CHMOD">QQ_FE_CHMOD</code></a></td>
+  </tr>
+  <tr id="file.change~5">
+    <td><a class="permalink" href="#file.change~5"><code class="Cm">file.change
+      owner</code></a></td>
+    <td><a class="permalink" href="#QQ_FE_CHOWN"><code class="Dv" id="QQ_FE_CHOWN">QQ_FE_CHOWN</code></a></td>
+  </tr>
+</table>
+<p class="Pp">A rule with <code class="Cm">file.exec_change</code> needs
+    <code class="Dv">QQ_FE_CHMOD</code> too. The default classes,
+    <code class="Dv">QQ_FE_DEFAULT</code>, have no
+    <code class="Dv">QQ_FE_OPEN_WRITE</code> and no
+    <code class="Dv">QQ_FE_LINK</code>. When the queue leaves out the class of
+    every value of a field,
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a> fails
+    with <code class="Er">EINVAL</code>. A value list needs the class of one of
+    its values: &#x201C;file.change { open_write content }&#x201D; opens with
+    <code class="Dv">QQ_FE_TRUNCATE</code> alone, and fails with
+    <code class="Dv">QQ_FE_CHMOD</code> alone. The check uses the classes that
+    the queue asks for. On a kernel without a link hook, the queue opens without
+    link events, and &#x201C;file.operation link&#x201D; matches nothing, see
+    <code class="Dv">QQ_FE_LINK</code> in
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.</p>
 </section>
 <section class="Ss">
 <h2 class="Ss" id="Quoting"><a class="permalink" href="#Quoting">Quoting</a></h2>
@@ -439,9 +548,9 @@ drop on any</pre>
     the ruleset once for each process found in <span class="Pa">/proc</span>, on
     an event that has only the process, so that <code class="Cm">poison</code>
     rules mark those processes too. Nothing is delivered or dropped, and tags
-    are discarded. The event has no file and no operation, so
-    <code class="Cm">file.path</code>, <code class="Cm">file.exec_change</code>
-    and <code class="Cm">process.operation</code> do not match. The order above
+    are discarded. The event has no file and no operation, so the fields that
+    start with <code class="Cm">file.</code> and
+    <code class="Cm">process.operation</code> do not match. The order above
     applies: a <code class="Cm">pass</code> or <code class="Cm">drop</code> rule
     that matches before a <code class="Cm">poison</code> rule ends the
     evaluation for the process. The rules do not filter the processes that
@@ -528,9 +637,12 @@ drop on any</pre>
 <p class="Pp">The kprobe backend does not report the cgroup of new processes, so
     it rejects <code class="Cm">event.scope</code>,
     <code class="Cm">pod.name</code>, <code class="Cm">pod.namespace</code> and
-    <code class="Cm">container.image</code>. It has no file events, so it
-    accepts <code class="Cm">file.path</code> and
-    <code class="Cm">file.exec_change</code>, but they never match.</p>
+    <code class="Cm">container.image</code>. It has no file events. It accepts
+    <code class="Cm">file.path</code> and
+    <code class="Cm">file.exec_change</code>, but they never match. It rejects
+    <code class="Cm">file.operation</code>, <code class="Cm">file.change</code>,
+    <code class="Cm">file.executable</code>, <code class="Cm">file.type</code>
+    and <code class="Cm">file.old_path</code>.</p>
 <p class="Pp">The NOVA backend evaluates the rules in the kernel, on each fork,
     exec and exit before aggregation. There the first rule that matches ends the
     evaluation: a <code class="Cm">pass</code> rule passes the event on to user
@@ -579,7 +691,7 @@ drop on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 18, 2026</td>
+    <td class="foot-date">December 21, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
