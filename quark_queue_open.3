@@ -234,7 +234,7 @@ it fails with
 .Er EFBIG
 when the ruleset has more rules than the NOVA backend supports.
 .It Em file_events
-Which modify events the file events of
+Which modify and link events the file events of
 .Dv QQ_FILE
 collect, a bitmask of:
 .Bl -tag -width QQ_FE_TRUNCATE
@@ -250,6 +250,7 @@ that writes at least one byte.
 This is the most frequent file event.
 .It Dv QQ_FE_TRUNCATE
 Each truncate by
+.Lk https://man7.org/linux/man-pages/man2/truncate.2.html truncate(2) ,
 .Lk https://man7.org/linux/man-pages/man2/ftruncate.2.html ftruncate(2)
 or by an open with
 .Dv O_TRUNC .
@@ -287,23 +288,55 @@ makes, like a shared
 .Lk https://man7.org/linux/man-pages/man2/fallocate.2.html fallocate(2)
 or io_uring.
 It does not cover every truncation.
-An open with
+.Lk https://man7.org/linux/man-pages/man2/truncate.2.html truncate(2)
+opens no file, and an open with
 .Dv O_RDONLY
 and
 .Dv O_TRUNC
 empties the file without opening it for write;
 .Dv QQ_FE_TRUNCATE
-reports that one.
-.Lk https://man7.org/linux/man-pages/man2/truncate.2.html truncate(2)
-opens no file and is reported by no class.
+reports both.
 The open that creates the file gives the create event only.
 An open with
 .Dv O_TMPFILE ,
 which makes a file without a name, gives neither a create nor an open
 for write event.
+.It Dv QQ_FE_LINK
+A hard link made by
+.Lk https://man7.org/linux/man-pages/man2/link.2.html link(2)
+or
+.Lk https://man7.org/linux/man-pages/man2/linkat.2.html linkat(2) ,
+also of a file opened with
+.Dv O_TMPFILE .
+The event has the operation
+.Dv QUARK_FILE_OP_LINK ,
+.Em path
+is the new name and
+.Em old_path
+the file that was linked.
+For a file opened with
+.Dv O_TMPFILE ,
+.Em old_path
+is
+.Ar dir Ns /# Ns Ar inode ,
+the name the kernel gave the file, which never showed in
+.Ar dir .
+A link is reported for a file of any type, such as a symlink, a FIFO or a
+device.
+On a kernel that has neither
+.Fn do_linkat
+nor
+.Fn filename_linkat
+to probe, as when the compiler inlined it, the queue opens without link
+events, logs a warning and clears
+.Dv QQ_FE_LINK
+in
+.Fa qq Ns -> Ns Em file_events .
 .El
 .Pp
-Every class reports operations on regular files only, a
+The classes other than
+.Dv QQ_FE_LINK
+report operations on regular files only, a
 .Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2)
 of a directory gives no event.
 An event means that the operation succeeded, not that it changed the file: a
@@ -311,13 +344,29 @@ An event means that the operation succeeded, not that it changed the file: a
 to the mode the file already has gives an event too.
 .Pp
 These are the operations that give an event, not one event per operation:
-file events on the same file close in time are aggregated into one
-.Dv QUARK_EV_FILE
-whose
-.Em change_mask
-joins them, unless
+file events of one process on one file, close in time, are aggregated into
+one
+.Dv QUARK_EV_FILE ,
+unless
 .Dv QQ_MIN_AGG
 is set.
+Events merge when they have the same
+.Em path
+and
+.Em inode
+and follow each other, with no other event of the process in between.
+The first must be a create or a modify, the others a modify or a remove.
+A move or a link never merges, and neither does an event whose
+.Em mode
+differs from the first one's in whether the file is executable.
+The merged event has the
+.Em op_mask
+and the
+.Em change_mask
+of all of them, and every other field, such as
+.Em mode ,
+.Em size
+and the times, from the last one.
 .Pp
 .Xr quark_queue_default_attr 3
 sets it to zero, which means
@@ -329,11 +378,36 @@ and
 .Dv QQ_FE_CHOWN .
 There is no way to select no class at all.
 .Dv QQ_FE_ALL
-is all the classes there are.
+is all the classes there are, and gains the classes that later versions add.
+.Dv QQ_FE_DRIFT ,
+for drift detection, is now
+.Dv QQ_FE_OPEN_WRITE ,
+.Dv QQ_FE_TRUNCATE ,
+.Dv QQ_FE_CHMOD ,
+.Dv QQ_FE_CHOWN
+and
+.Dv QQ_FE_LINK ,
+and gains the classes that later versions add for drift detection.
+Both are macros, so a program gets the new classes when it is built again.
+A caller that wants a fixed set of events lists the classes instead.
 Create, remove and move events are always collected.
 A class that is not selected does not load its probes, except
 .Dv QQ_FE_OPEN_WRITE ,
 which shares a probe with the create events and is turned off in it.
+Once
+.Nm
+succeeds,
+.Fa qq Ns -> Ns Em file_events
+has the classes the queue collects:
+.Fa qa Ns -> Ns Em file_events
+or
+.Dv QQ_FE_DEFAULT ,
+less those the kernel can't give, see
+.Dv QQ_FE_LINK .
+It is zero without
+.Dv QQ_FILE
+or with a backend other than
+.Dv QQ_EBPF .
 .Nm
 fails with
 .Er EINVAL
