@@ -617,10 +617,8 @@ Changes from 0.11 to 0.12
     process.interactive are new words of the rule language, so a value
     spelled like one of them now fails to load unless it is quoted, as
     in "drop on pod.name "process.comm"".
-  o The entry leader type now compares the names of the process and of
-    its parent as process.name, without a trailing " (deleted)", so
-    sshd, login and ssm-session-worker are recognised when the
-    executable was removed. With the kprobe backend an executable given
-    to execve(2) without a directory is now compared by that name in
-    every check of the entry leader type, as for sshd or a runc parent,
-    where it matched none of them.
+  o The entry leader type now ignores a trailing " (deleted)" in the
+    executable names, so a removed sshd, login or ssm-session-worker
+    is still recognised. The kprobe backend can report an executable
+    without a directory, like "sshd". The entry leader type ignored a
+    name without a directory and now uses the name.
