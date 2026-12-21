@@ -24,10 +24,15 @@ enum rule_field_kind {
 	RFK_COMM,	/* text in comm, matched whole */
 };
 
-/* A word that an RFK_WORD field takes, and its value */
+/*
+ * A word that an RFK_WORD field takes, its value, and the file event
+ * classes of which the queue must collect one for the word to match, see
+ * rule_check_file_events()
+ */
 struct rule_field_word {
 	const char	*word;
 	u32		 value;
+	int		 fe;		/* QQ_FE_*, 0 if it needs none */
 };
 
 struct rule_field_def {
@@ -53,5 +58,7 @@ const struct rule_field_def		*rule_field_def_by_name(const char *);
 int					 rule_field_text_fits(
 					     const struct rule_field_def *,
 					     const char *);
+int					 rule_check_file_events(
+					     const struct quark_ruleset *, int);
 
 #endif /* _RULE_FIELDS_H_ */

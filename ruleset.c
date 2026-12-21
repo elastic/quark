@@ -16,18 +16,18 @@
 
 /* The values of event.scope, see event_scope() */
 static const struct rule_field_word scope_words[] = {
-	{ "container",	QUARK_RULE_SCOPE_CONTAINER },
-	{ "host",	QUARK_RULE_SCOPE_HOST },
-	{ "unknown",	QUARK_RULE_SCOPE_UNKNOWN },
-	{ NULL,		0 }
+	{ "container",	QUARK_RULE_SCOPE_CONTAINER,	0 },
+	{ "host",	QUARK_RULE_SCOPE_HOST,		0 },
+	{ "unknown",	QUARK_RULE_SCOPE_UNKNOWN,	0 },
+	{ NULL,		0,				0 }
 };
 
 /* The values of process.operation, each an event bit */
 static const struct rule_field_word operation_words[] = {
-	{ "fork",	QUARK_EV_FORK },
-	{ "exec",	QUARK_EV_EXEC },
-	{ "exit",	QUARK_EV_EXIT },
-	{ NULL,		0 }
+	{ "fork",	QUARK_EV_FORK,	0 },
+	{ "exec",	QUARK_EV_EXEC,	0 },
+	{ "exit",	QUARK_EV_EXIT,	0 },
+	{ NULL,		0,		0 }
 };
 
 /*
@@ -35,36 +35,46 @@ static const struct rule_field_word operation_words[] = {
  * of file.executable
  */
 static const struct rule_field_word boolean_words[] = {
-	{ "true",	1 },
-	{ "false",	0 },
-	{ NULL,		0 }
+	{ "true",	1,	0 },
+	{ "false",	0,	0 },
+	{ NULL,		0,	0 }
 };
 
-/* The values of file.operation, each a QUARK_FILE_OP_* bit */
+/* Every class but QQ_FE_LINK gives modify events */
+#define FE_MODIFY	(QQ_FE_WRITE | QQ_FE_TRUNCATE | QQ_FE_CHMOD |	\
+			 QQ_FE_CHOWN | QQ_FE_OPEN_WRITE)
+
+/*
+ * The values of file.operation, each a QUARK_FILE_OP_* bit. Create, remove
+ * and move events are always collected.
+ */
 static const struct rule_field_word file_operation_words[] = {
-	{ "create",	QUARK_FILE_OP_CREATE },
-	{ "modify",	QUARK_FILE_OP_MODIFY },
-	{ "delete",	QUARK_FILE_OP_REMOVE },
-	{ "rename",	QUARK_FILE_OP_MOVE },
-	{ "link",	QUARK_FILE_OP_LINK },
-	{ NULL,		0 }
+	{ "create",	QUARK_FILE_OP_CREATE,	0 },
+	{ "modify",	QUARK_FILE_OP_MODIFY,	FE_MODIFY },
+	{ "delete",	QUARK_FILE_OP_REMOVE,	0 },
+	{ "rename",	QUARK_FILE_OP_MOVE,	0 },
+	{ "link",	QUARK_FILE_OP_LINK,	QQ_FE_LINK },
+	{ NULL,		0,			0 }
 };
 
-/* The values of file.change, each a QUARK_FILE_CH_* bit, xattrs has none */
+/*
+ * The values of file.change, each a QUARK_FILE_CH_* bit, xattrs has none.
+ * A write and a truncate change the content.
+ */
 static const struct rule_field_word file_change_words[] = {
-	{ "open_write",	QUARK_FILE_CH_OPEN_WRITE },
-	{ "content",	QUARK_FILE_CH_CONTENT },
-	{ "perms",	QUARK_FILE_CH_PERMS },
-	{ "owner",	QUARK_FILE_CH_OWNER },
-	{ NULL,		0 }
+	{ "open_write",	QUARK_FILE_CH_OPEN_WRITE, QQ_FE_OPEN_WRITE },
+	{ "content",	QUARK_FILE_CH_CONTENT,	QQ_FE_WRITE | QQ_FE_TRUNCATE },
+	{ "perms",	QUARK_FILE_CH_PERMS,	QQ_FE_CHMOD },
+	{ "owner",	QUARK_FILE_CH_OWNER,	QQ_FE_CHOWN },
+	{ NULL,		0,			0 }
 };
 
 /* The values of file.type, the type bits of a mode, named as in ECS */
 static const struct rule_field_word file_type_words[] = {
-	{ "file",	S_IFREG },
-	{ "dir",	S_IFDIR },
-	{ "symlink",	S_IFLNK },
-	{ NULL,		0 }
+	{ "file",	S_IFREG,	0 },
+	{ "dir",	S_IFDIR,	0 },
+	{ "symlink",	S_IFLNK,	0 },
+	{ NULL,		0,		0 }
 };
 
 /*
@@ -151,6 +161,20 @@ rule_field_def_by_code(u64 code)
 	return (NULL);
 }
 
+/* The word of a value of an RFK_WORD field, or NULL */
+static const struct rule_field_word *
+rule_field_word_by_value(const struct rule_field_def *def, u32 value)
+{
+	const struct rule_field_word	*w;
+
+	for (w = def->words; w->word != NULL; w++) {
+		if (w->value == value)
+			return (w);
+	}
+
+	return (NULL);
+}
+
 /* The field of a name in the rule language, or NULL */
 const struct rule_field_def *
 rule_field_def_by_name(const char *name)
@@ -163,6 +187,56 @@ rule_field_def_by_name(const char *name)
 	}
 
 	return (NULL);
+}
+
+/*
+ * Fail if a condition of the ruleset matches no event that the file event
+ * classes fe, QQ_FE_*, collect: each value is a word that needs a class
+ * that fe leaves out. A value list with one value that can match passes.
+ * Returns -1 with errno set to EINVAL, and a warning that names the
+ * condition.
+ */
+int
+rule_check_file_events(const struct quark_ruleset *ruleset, int fe)
+{
+	const struct rule_field_def	*def;
+	const struct rule_field_word	*w;
+	const struct quark_rule_cond	*cond;
+	char				 words[256];
+	size_t				 i, j, k;
+
+	if (ruleset == NULL)
+		return (0);
+	for (i = 0; i < ruleset->n_rules; i++) {
+		for (j = 0; j < ruleset->rules[i].n_conds; j++) {
+			cond = &ruleset->rules[i].conds[j];
+			def = rule_field_def_by_code(cond->code);
+			if (def == NULL || def->kind != RFK_WORD)
+				continue;
+			words[0] = 0;
+			for (k = 0; k < cond->n_values; k++) {
+				w = rule_field_word_by_value(def,
+				    cond->values[k].id);
+				if (w == NULL || w->fe == 0 || (w->fe & fe))
+					break;
+				strlcat(words, " ", sizeof(words));
+				strlcat(words, w->word, sizeof(words));
+			}
+			if (k < cond->n_values)
+				continue;
+			if (cond->n_values > 1)
+				qwarnx("%s {%s } matches no event, file_events "
+				    "leaves out the classes it needs", def->name,
+				    words);
+			else
+				qwarnx("%s%s matches no event, file_events "
+				    "leaves out the classes it needs", def->name,
+				    words);
+			return (errno = EINVAL, -1);
+		}
+	}
+
+	return (0);
 }
 
 /*
@@ -743,7 +817,6 @@ static int
 rule_field_validate(struct quark_rule_field *rf)
 {
 	const struct rule_field_def	*def;
-	const struct rule_field_word	*w;
 
 	if ((def = rule_field_def_by_code(rf->code)) == NULL)
 		return (errno = EINVAL, -1);
@@ -756,11 +829,7 @@ rule_field_validate(struct quark_rule_field *rf)
 			return (errno = EINVAL, -1);
 		break;
 	case RFK_WORD:
-		for (w = def->words; w->word != NULL; w++) {
-			if (w->value == rf->id)
-				break;
-		}
-		if (w->word == NULL)
+		if (rule_field_word_by_value(def, rf->id) == NULL)
 			return (errno = EINVAL, -1);
 		break;
 	case RFK_WILD:

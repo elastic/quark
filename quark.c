@@ -52,6 +52,7 @@
 
 #include "quark.h"
 #include "file_access.h"
+#include "rule_fields.h"
 
 #define AGE(_ts, _now) 		((_ts) > (_now) ? 0 : (_now) - (_ts))
 
@@ -5415,6 +5416,16 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 			return (errno = EINVAL, -1);
 		}
 	}
+	/*
+	 * A value of a file field can need a class, as file.operation link
+	 * needs QQ_FE_LINK. This checks the classes asked for: the kernel can
+	 * still leave one out, see QQ_FE_LINK. Without QQ_FILE a file field
+	 * loads and never matches, as file.path does.
+	 */
+	if ((qa->flags & (QQ_FILE | QQ_EBPF)) == (QQ_FILE | QQ_EBPF) &&
+	    rule_check_file_events(qa->ruleset, qa->file_events != 0 ?
+	    qa->file_events : QQ_FE_DEFAULT) == -1)
+		return (-1);
 
 	if (quark_init() == -1)
 		return (-1);
