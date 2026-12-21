@@ -17,7 +17,8 @@
 <div class="manual-text">
 <section class="Sh">
 <h1 class="Sh" id="NAME"><a class="permalink" href="#NAME">NAME</a></h1>
-<p class="Pp"><code class="Nm">quark_queue_get_event</code> &#x2014;
+<p class="Pp"><code class="Nm">quark_queue_get_event</code>,
+    <code class="Nm">quark_process_interactive</code> &#x2014;
     <span class="Nd">main quark driver</span></p>
 </section>
 <section class="Sh">
@@ -28,6 +29,10 @@
   <br/>
   <code class="Fn">quark_queue_get_event</code>(<var class="Fa" style="white-space: nowrap;">struct
     quark_queue *qq</var>);</p>
+<p class="Pp"><var class="Ft">int</var>
+  <br/>
+  <code class="Fn">quark_process_interactive</code>(<var class="Fa" style="white-space: nowrap;">const
+    struct quark_process *qp</var>);</p>
 </section>
 <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
 <code class="Nm">quark_queue_get_event</code> returns a pointer to the next
@@ -430,7 +435,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 18, 2026</td>
+    <td class="foot-date">December 21, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

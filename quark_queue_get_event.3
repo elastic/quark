@@ -2,12 +2,15 @@
 .Dt QUARK_QUEUE_GET_EVENT 3
 .Os
 .Sh NAME
-.Nm quark_queue_get_event
+.Nm quark_queue_get_event ,
+.Nm quark_process_interactive
 .Nd main quark driver
 .Sh SYNOPSIS
 .In quark.h
 .Ft const struct quark_event *
 .Fn quark_queue_get_event "struct quark_queue *qq"
+.Ft int
+.Fn quark_process_interactive "const struct quark_process *qp"
 .Sh DESCRIPTION
 .Nm
 returns a pointer to the next
