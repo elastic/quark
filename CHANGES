@@ -620,4 +620,7 @@ Changes from 0.11 to 0.12
   o The entry leader type now compares the names of the process and of
     its parent as process.name, without a trailing " (deleted)", so
     sshd, login and ssm-session-worker are recognised when the
-    executable was removed.
+    executable was removed. With the kprobe backend an executable given
+    to execve(2) without a directory is now compared by that name in
+    every check of the entry leader type, as for sshd or a runc parent,
+    where it matched none of them.
