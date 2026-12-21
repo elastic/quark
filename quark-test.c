@@ -8684,8 +8684,8 @@ assert_ecs_string(const cJSON *obj, const char *key, const char *want,
 
 /*
  * The old path of a rename or a link is file.Ext.original.path, with its
- * extension, and the target of a symlink is file.target_path. A file event
- * without them has neither.
+ * file name and extension, and the target of a symlink is
+ * file.target_path. A file event without them has neither.
  */
 static int
 t_ecs_file_paths(const struct test *t, struct quark_queue_attr *qa)
@@ -8694,14 +8694,19 @@ t_ecs_file_paths(const struct test *t, struct quark_queue_attr *qa)
 		u32		 op_mask;
 		const char	*path;
 		const char	*old_path;
+		const char	*old_name;
 		const char	*old_ext;
 		const char	*sym_target;
 	} cases[] = {
-		{ QUARK_FILE_OP_MOVE, "/tmp/run.sh", "/tmp/x.tmp", "tmp", NULL },
-		{ QUARK_FILE_OP_LINK, "/tmp/link", "/tmp/file", NULL, NULL },
-		{ QUARK_FILE_OP_LINK, "/tmp/s2", "/tmp/s", NULL, "/etc/hosts" },
-		{ QUARK_FILE_OP_REMOVE, "/tmp/s", NULL, NULL, "/etc/hosts" },
-		{ QUARK_FILE_OP_MODIFY, "/tmp/file", NULL, NULL, NULL },
+		{ QUARK_FILE_OP_MOVE, "/tmp/run.sh", "/tmp/x.tmp", "x.tmp",
+		    "tmp", NULL },
+		{ QUARK_FILE_OP_LINK, "/tmp/link", "/tmp/file", "file", NULL,
+		    NULL },
+		{ QUARK_FILE_OP_LINK, "/tmp/s2", "/tmp/s", "s", NULL,
+		    "/etc/hosts" },
+		{ QUARK_FILE_OP_REMOVE, "/tmp/s", NULL, NULL, NULL,
+		    "/etc/hosts" },
+		{ QUARK_FILE_OP_MODIFY, "/tmp/file", NULL, NULL, NULL, NULL },
 	};
 	size_t		 i;
 
@@ -8741,6 +8746,8 @@ t_ecs_file_paths(const struct test *t, struct quark_queue_attr *qa)
 				errx(1, "case %zu: no Ext.original in:\n%s",
 				    i, ecs);
 			assert_ecs_string(original, "path", cases[i].old_path,
+			    i, ecs);
+			assert_ecs_string(original, "name", cases[i].old_name,
 			    i, ecs);
 			assert_ecs_string(original, "extension",
 			    cases[i].old_ext, i, ecs);
