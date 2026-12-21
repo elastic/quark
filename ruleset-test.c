@@ -1312,6 +1312,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on file.operation { create link }\n",
 		"pass on file.change open_write file.operation modify\n",
 		"drop on file.executable { true false }\n",
+		"drop on file.type { file dir symlink } file.executable true\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1410,6 +1411,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on file.operation move\n",
 		"drop on file.change xattrs\n",
 		"drop on file.executable yes\n",
+		"drop on file.type regular\n",
 		NULL
 	};
 	struct {
@@ -1654,6 +1656,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "file.operation", 'f' },
 		{ "file.change", 'f' },
 		{ "file.executable", 'f' },
+		{ "file.type", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -4130,7 +4133,8 @@ t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
 /*
  * The file fields on a file event made up here. A file.operation or a
  * file.change value matches its bit, and an aggregated event each of its
- * bits. file.executable matches an execute bit of any inode type. An event
+ * bits. file.executable matches an execute bit of any inode type, file.type
+ * a regular file, a directory or a symbolic link. An event
  * without a file, or a file without the data of a field, matches no value
  * of the field. Only the EBPF backend takes the file fields.
  */
@@ -4155,6 +4159,7 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		{ "file.change", "content",
 		    "{ open_write content perms owner }" },
 		{ "file.executable", "true", "{ true false }" },
+		{ "file.type", "file", "{ file dir symlink }" },
 	};
 #define OP(_o)	QUARK_FILE_OP_ ## _o
 #define CH(_c)	QUARK_FILE_CH_ ## _c
@@ -4199,6 +4204,16 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		    "file.executable true", 0 },
 		/* A mode without a type is unknown */
 		{ OP(REMOVE), 0, 0755, "file.executable { true false }", 0 },
+		/* The type bits of the mode, whole */
+		{ OP(MOVE), 0, S_IFREG | 0644, "file.type file", 1 },
+		{ OP(MOVE), 0, S_IFDIR | 0755, "file.type dir", 1 },
+		{ OP(MOVE), 0, S_IFLNK | 0777, "file.type symlink", 1 },
+		{ OP(MOVE), 0, S_IFLNK | 0777, "file.type { file dir }", 0 },
+		{ OP(MOVE), 0, S_IFBLK | 0660, "file.type dir", 0 },
+		{ OP(LINK), 0, S_IFCHR | 0666,
+		    "file.type { file dir symlink }", 0 },
+		{ OP(MOVE), 0, S_IFDIR | 0755,
+		    "file.executable true file.type { file symlink }", 0 },
 	};
 #undef OP
 #undef CH

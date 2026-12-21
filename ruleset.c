@@ -59,6 +59,14 @@ static const struct rule_field_word file_change_words[] = {
 	{ NULL,		0 }
 };
 
+/* The values of file.type, the type bits of a mode, named as in ECS */
+static const struct rule_field_word file_type_words[] = {
+	{ "file",	S_IFREG },
+	{ "dir",	S_IFDIR },
+	{ "symlink",	S_IFLNK },
+	{ NULL,		0 }
+};
+
 /*
  * The fields of a rule, one entry per QUARK_RF_* code. The parser, the
  * checks of a value and the checks of the backends at queue open read the
@@ -122,6 +130,8 @@ const struct rule_field_def rule_field_defs[] = {
 	    0, file_change_words },
 	{ QUARK_RF_FILE_EXECUTABLE,	"file.executable",	RFK_WORD,
 	    0, boolean_words },
+	{ QUARK_RF_FILE_TYPE,		"file.type",		RFK_WORD,
+	    0, file_type_words },
 	{ 0 }
 };
 
@@ -384,6 +394,10 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		if (qev->file != NULL && (qev->file->mode & S_IFMT) != 0)
 			return (!!(qev->file->mode &
 			    (S_IXUSR | S_IXGRP | S_IXOTH)) == (int)field->id);
+		break;
+	case QUARK_RF_FILE_TYPE:
+		if (qev->file != NULL)
+			return ((qev->file->mode & S_IFMT) == field->id);
 		break;
 	case QUARK_RF_POD_NAME:
 		if (qp != NULL && qp->container != NULL &&

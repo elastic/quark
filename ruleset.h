@@ -40,7 +40,8 @@ struct quark_wild {
  * and QUARK_EV_EXIT in id, QUARK_RF_PROCESS_INTERACTIVE 1 or 0.
  * QUARK_RF_FILE_OPERATION takes one QUARK_FILE_OP_* bit in id,
  * QUARK_RF_FILE_CHANGE one QUARK_FILE_CH_* bit other than
- * QUARK_FILE_CH_XATTRS, QUARK_RF_FILE_EXECUTABLE 1 or 0.
+ * QUARK_FILE_CH_XATTRS, QUARK_RF_FILE_EXECUTABLE 1 or 0, QUARK_RF_FILE_TYPE
+ * S_IFREG, S_IFDIR or S_IFLNK.
  */
 struct quark_rule_field {
 	u64		 code;
