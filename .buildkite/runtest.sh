@@ -16,6 +16,9 @@ download quark-test .
 chmod +x quark-test
 
 # The agent kernel loads the overlay module on demand, the kernel test
-# guests have no modules and skip the overlayfs tests.
+# guests have no modules and skip the overlayfs tests. So the eBPF
+# kprobe fallback steps skip them too: run them here with it.
 sudo env QUARK_TEST_OVERLAY_REQUIRED=1 ./quark-test
+sudo env QUARK_TEST_OVERLAY_REQUIRED=1 ./quark-test -b -K \
+	t_file_link_overlay t_file_truncate_overlay
 exit $?
