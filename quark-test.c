@@ -8417,8 +8417,6 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		    "tag blocks are not supported in nova backend" },
 		{ "drop on process.pid { 1 2 }\n",
 		    "value lists are not supported in nova backend" },
-		{ "drop on process.sid 1\n",
-		    "process.sid is not supported in nova backend" },
 		{ "drop on file.path /tmp/x\n",
 		    "file.path is not supported in nova backend" },
 		{ "drop on poison 1\n",
@@ -8437,8 +8435,8 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		{ "drop on container.image test\n",
 		    "container.image is not supported in nova backend" },
 		/* After a supported field, and in a later rule */
-		{ "drop on process.pid 1 process.sid 1\n",
-		    "process.sid is not supported in nova backend" },
+		{ "drop on process.sid 1 file.path /tmp/x\n",
+		    "file.path is not supported in nova backend" },
 		{ "drop on process.exe /bin/sh\ndrop on file.path /tmp/x\n",
 		    "file.path is not supported in nova backend" },
 		/*
@@ -8446,7 +8444,7 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		 * tag block after them.
 		 */
 		{ "drop on process.pid 1 process.ppid 1 process.uid 0 "
-		    "process.gid 0 process.exe /bin/*\n"
+		    "process.gid 0 process.sid 1 process.exe /bin/*\n"
 		    "tag log {\n on any\n}\n",
 		    "tag blocks are not supported in nova backend" },
 	};
@@ -8485,6 +8483,85 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 	errno = 0;
 	assert(quark_queue_open(&qq, &attr) == -1);
 	assert(errno == EFBIG);
+	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
+/*
+ * Fork a child that starts a session with setsid(2) and waits until a byte
+ * is written to *go, then runs n fork_exec_nop() and exits. Returns the pid
+ * of the child, which is the sid of the session.
+ */
+static pid_t
+sid_session_fork(int n, int *go)
+{
+	pid_t	child;
+	int	fds[2];
+	char	c;
+
+	if (pipe(fds) == -1)
+		err(1, "pipe");
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		close(fds[1]);
+		if (setsid() == -1 || read(fds[0], &c, 1) != 1)
+			_exit(1);
+		while (n-- > 0)
+			fork_exec_nop();
+		_exit(0);
+	}
+	close(fds[0]);
+	*go = fds[1];
+
+	return (child);
+}
+
+/*
+ * A process.sid rule matches the events of its session only. A session
+ * leader has its new sid on exit, and its children inherit the sid. In the
+ * kernel, each child is one task_alloc, fork, exec and exit, and the leader
+ * one exit.
+ */
+static int
+t_nova_rule_sid(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct quark_queue_stats	 stats;
+	struct quark_ruleset		 ruleset;
+	char				*rules;
+	pid_t				 sid[2];
+	int				 go[2], n[2] = { 1, 2 }, i, status;
+
+	for (i = 0; i < 2; i++)
+		sid[i] = sid_session_fork(n[i], &go[i]);
+	if (asprintf(&rules, "drop on process.sid %d\ndrop on process.sid %d\n",
+	    sid[0], sid[1]) == -1)
+		err(1, "asprintf");
+	ruleset_from_string(&ruleset, rules);
+	free(rules);
+	qa->ruleset = &ruleset;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	for (i = 0; i < 2; i++) {
+		if (write(go[i], "", 1) != 1)
+			err(1, "write");
+		close(go[i]);
+		if (waitpid(sid[i], &status, 0) == -1)
+			err(1, "waitpid");
+		if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+			errx(1, "session %d failed", sid[i]);
+	}
+
+	quark_queue_get_stats(&qq, &stats);
+	for (i = 0; i < 2; i++)
+		if (ruleset.rules[i].hits != (u64)(4 * n[i] + 1))
+			errx(1, "sid %d: %llu hits, want %d", sid[i],
+			    ruleset.rules[i].hits, 4 * n[i] + 1);
+
+	quark_queue_close(&qq);
 	quark_ruleset_clear(&ruleset);
 
 	return (0);
@@ -12674,6 +12751,7 @@ struct test all_tests[] = {
 	T_KPROBE(t_stats),
 	T(t_backend_flags),
 	T(t_nova_ruleset_validation),
+	T_NOVA(t_nova_rule_sid),
 	T(t_bpf_call_stack),
 	T(t_bpf_telemetry),
 	T(t_bpf_telemetry_retprobe),
