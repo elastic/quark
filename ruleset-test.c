@@ -1310,6 +1310,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "\ton process.uid 0 process.interactive true\n}\n",
 		/* the file fields take words, one or a list */
 		"drop on file.operation { create link }\n",
+		"pass on file.change open_write file.operation modify\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1406,6 +1407,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on process.interactive 1\n",
 		"drop on process.interactive TRUE\n",
 		"drop on file.operation move\n",
+		"drop on file.change xattrs\n",
 		NULL
 	};
 	struct {
@@ -1646,6 +1648,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "process.name", 'f' },
 		{ "process.interactive", 'f' },
 		{ "file.operation", 'f' },
+		{ "file.change", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -4120,8 +4123,9 @@ t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * The file fields on a file event made up here. A file.operation value
- * matches its bit, and an aggregated event each of its bits. An event
+ * The file fields on a file event made up here. A file.operation or a
+ * file.change value matches its bit, and an aggregated event each of its
+ * bits. An event
  * without a file, or a file without the data of a field, matches no value
  * of the field. Only the EBPF backend takes the file fields.
  */
@@ -4143,6 +4147,8 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 	} fields[] = {
 		{ "file.operation", "link",
 		    "{ create modify delete rename link }" },
+		{ "file.change", "content",
+		    "{ open_write content perms owner }" },
 	};
 #define OP(_o)	QUARK_FILE_OP_ ## _o
 #define CH(_c)	QUARK_FILE_CH_ ## _c
@@ -4164,6 +4170,17 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		    "file.operation create file.operation modify", 1 },
 		{ OP(CREATE) | OP(MODIFY), CH(CONTENT),
 		    "file.operation { delete rename link }", 0 },
+		{ OP(MODIFY), CH(OPEN_WRITE), "file.change open_write", 1 },
+		{ OP(MODIFY), CH(CONTENT), "file.change content", 1 },
+		{ OP(MODIFY), CH(PERMS), "file.change perms", 1 },
+		{ OP(MODIFY), CH(OWNER), "file.change owner", 1 },
+		{ OP(MODIFY), CH(OWNER),
+		    "file.change { open_write content perms }", 0 },
+		{ OP(MODIFY), CH(XATTRS),
+		    "file.change { open_write content perms owner }", 0 },
+		{ OP(MODIFY), CH(CONTENT) | CH(PERMS),
+		    "file.change content file.change perms", 1 },
+		{ OP(CREATE), 0, "file.change { content perms }", 0 },
 	};
 #undef OP
 #undef CH
