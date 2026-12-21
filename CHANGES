@@ -269,6 +269,24 @@ Changes from 0.11 to 0.12
 ~~~~~~~~~~~~~~~~~~~~~~~~~
   o quark.h now exposes QUARK_BPF_RETPROBE_MAXACTIVE, the limit of
     4096 concurrent instances per named BPF telemetry return probe.
+  o quark_event{} gained a bpf member for BPF_PROG_LOAD attempts
+    (QUARK_EV_BPF) and a file_access member for successful opens
+    (experimental QUARK_EV_FILE_ACCESS). These are event formats only.
+    No queue flag enables their capture in this release.
+  o quark_queue_stats{} and the Go Stats type gained counters for BPF
+    telemetry loss. bpf_state_lost and bpf_retprobe_missed can overlap.
+    Check bpf_retprobe_stats_valid before using bpf_retprobe_missed.
+    bpf_metadata_lost counts operations with missing metadata.
+    See quark_queue_get_stats(3).
+  o quark_queue_open() now works with QQ_KPROBE on Linux 7.3. It used
+    to fail with E2BIG when the kernel rejected the probes that read
+    the working directory.
+  o The KPROBE backend now closes its perf descriptors on exec. A child
+    that inherited them across exec could prevent quark from removing
+    its probes when the queue closed.
+  o The EBPF exec probe now reads at most quark_queue_attr.max_env
+    bytes of the environment and skips it when max_env is zero.
+    QQ_BYPASS is unchanged.
   o File-backed executable mprotect() transitions use the inode generation
     on ext2, ext3, ext4, XFS and tmpfs when it is nonzero. A new file that
     reuses an inode number with a different generation is reported again.
@@ -559,5 +577,8 @@ Changes from 0.11 to 0.12
     vfs_truncate() reports it, in the QQ_FE_TRUNCATE class. Kernel
     callers of vfs_truncate(), like ksmbd and cachefiles, are reported
     too, attributed to the task that runs them.
+
+Changes from 0.12 to 0.13
+~~~~~~~~~~~~~~~~~~~~~~~~~
   o Building quark-kube-talker and the Go bindings from source now
     requires Go 1.25.0 or later.
