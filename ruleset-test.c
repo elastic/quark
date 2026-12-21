@@ -1311,6 +1311,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		/* the file fields take words, one or a list */
 		"drop on file.operation { create link }\n",
 		"pass on file.change open_write file.operation modify\n",
+		"drop on file.executable { true false }\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1408,6 +1409,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on process.interactive TRUE\n",
 		"drop on file.operation move\n",
 		"drop on file.change xattrs\n",
+		"drop on file.executable yes\n",
 		NULL
 	};
 	struct {
@@ -1617,6 +1619,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "bad process interactive: 1 at line 1 column 30" },
 		{ "drop on process.interactive { true yes }\n",
 		    "bad process interactive: yes at line 1 column" },
+		{ "drop on file.executable\n",
+		    "missing value at line 1 column 24" },
 		{ NULL, NULL }
 	};
 	/* v: plain value, f: field name, a: any */
@@ -1649,6 +1653,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "process.interactive", 'f' },
 		{ "file.operation", 'f' },
 		{ "file.change", 'f' },
+		{ "file.executable", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -4125,7 +4130,7 @@ t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
 /*
  * The file fields on a file event made up here. A file.operation or a
  * file.change value matches its bit, and an aggregated event each of its
- * bits. An event
+ * bits. file.executable matches an execute bit of any inode type. An event
  * without a file, or a file without the data of a field, matches no value
  * of the field. Only the EBPF backend takes the file fields.
  */
@@ -4149,38 +4154,51 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		    "{ create modify delete rename link }" },
 		{ "file.change", "content",
 		    "{ open_write content perms owner }" },
+		{ "file.executable", "true", "{ true false }" },
 	};
 #define OP(_o)	QUARK_FILE_OP_ ## _o
 #define CH(_c)	QUARK_FILE_CH_ ## _c
 	const struct {
 		u32		 op_mask;
 		u32		 change_mask;
+		u32		 mode;
 		const char	*fields;
 		int		 want;
 	} cases[] = {
-		{ OP(CREATE), 0,	"file.operation create", 1 },
-		{ OP(CREATE), 0,	"file.operation modify", 0 },
-		{ OP(MODIFY), CH(CONTENT), "file.operation modify", 1 },
-		{ OP(REMOVE), 0,	"file.operation delete", 1 },
-		{ OP(MOVE), 0,		"file.operation rename", 1 },
-		{ OP(LINK), 0,		"file.operation link", 1 },
-		{ OP(LINK), 0,
+		{ OP(CREATE), 0, 0,	"file.operation create", 1 },
+		{ OP(CREATE), 0, 0,	"file.operation modify", 0 },
+		{ OP(MODIFY), CH(CONTENT), 0, "file.operation modify", 1 },
+		{ OP(REMOVE), 0, 0,	"file.operation delete", 1 },
+		{ OP(MOVE), 0, 0,	"file.operation rename", 1 },
+		{ OP(LINK), 0, 0,	"file.operation link", 1 },
+		{ OP(LINK), 0, 0,
 		    "file.operation { create modify delete rename }", 0 },
-		{ OP(CREATE) | OP(MODIFY), CH(CONTENT),
+		{ OP(CREATE) | OP(MODIFY), CH(CONTENT), 0,
 		    "file.operation create file.operation modify", 1 },
-		{ OP(CREATE) | OP(MODIFY), CH(CONTENT),
+		{ OP(CREATE) | OP(MODIFY), CH(CONTENT), 0,
 		    "file.operation { delete rename link }", 0 },
-		{ OP(MODIFY), CH(OPEN_WRITE), "file.change open_write", 1 },
-		{ OP(MODIFY), CH(CONTENT), "file.change content", 1 },
-		{ OP(MODIFY), CH(PERMS), "file.change perms", 1 },
-		{ OP(MODIFY), CH(OWNER), "file.change owner", 1 },
-		{ OP(MODIFY), CH(OWNER),
+		{ OP(MODIFY), CH(OPEN_WRITE), 0, "file.change open_write", 1 },
+		{ OP(MODIFY), CH(CONTENT), 0, "file.change content", 1 },
+		{ OP(MODIFY), CH(PERMS), 0, "file.change perms", 1 },
+		{ OP(MODIFY), CH(OWNER), 0, "file.change owner", 1 },
+		{ OP(MODIFY), CH(OWNER), 0,
 		    "file.change { open_write content perms }", 0 },
-		{ OP(MODIFY), CH(XATTRS),
+		{ OP(MODIFY), CH(XATTRS), 0,
 		    "file.change { open_write content perms owner }", 0 },
-		{ OP(MODIFY), CH(CONTENT) | CH(PERMS),
+		{ OP(MODIFY), CH(CONTENT) | CH(PERMS), 0,
 		    "file.change content file.change perms", 1 },
-		{ OP(CREATE), 0, "file.change { content perms }", 0 },
+		{ OP(CREATE), 0, 0, "file.change { content perms }", 0 },
+		/* An execute bit of any inode type */
+		{ OP(CREATE), 0, S_IFREG | 0755, "file.executable true", 1 },
+		{ OP(CREATE), 0, S_IFREG | 0644, "file.executable true", 0 },
+		{ OP(CREATE), 0, S_IFREG | 0644, "file.executable false", 1 },
+		{ OP(CREATE), 0, S_IFREG | 0100, "file.executable false", 0 },
+		{ OP(MOVE), 0, S_IFDIR | 0010, "file.executable true", 1 },
+		{ OP(MOVE), 0, S_IFLNK | 0001, "file.executable true", 1 },
+		{ OP(MODIFY), CH(PERMS), S_IFREG | 06666,
+		    "file.executable true", 0 },
+		/* A mode without a type is unknown */
+		{ OP(REMOVE), 0, 0755, "file.executable { true false }", 0 },
 	};
 #undef OP
 #undef CH
@@ -4193,6 +4211,7 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		file.path = "/b";
 		file.op_mask = cases[i].op_mask;
 		file.change_mask = cases[i].change_mask;
+		file.mode = cases[i].mode;
 		expect_rule("file", &qev, cases[i].want, "%s",
 		    cases[i].fields);
 	}

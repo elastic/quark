@@ -30,8 +30,11 @@ static const struct rule_field_word operation_words[] = {
 	{ NULL,		0 }
 };
 
-/* The values of process.interactive, see quark_process_interactive() */
-static const struct rule_field_word interactive_words[] = {
+/*
+ * The values of process.interactive, see quark_process_interactive(), and
+ * of file.executable
+ */
+static const struct rule_field_word boolean_words[] = {
 	{ "true",	1 },
 	{ "false",	0 },
 	{ NULL,		0 }
@@ -112,11 +115,13 @@ const struct rule_field_def rule_field_defs[] = {
 	{ QUARK_RF_PROCESS_NAME,	"process.name",		RFK_WILD,
 	    RFF_KPROBE, NULL },
 	{ QUARK_RF_PROCESS_INTERACTIVE,	"process.interactive",	RFK_WORD,
-	    RFF_KPROBE, interactive_words },
+	    RFF_KPROBE, boolean_words },
 	{ QUARK_RF_FILE_OPERATION,	"file.operation",	RFK_WORD,
 	    0, file_operation_words },
 	{ QUARK_RF_FILE_CHANGE,		"file.change",		RFK_WORD,
 	    0, file_change_words },
+	{ QUARK_RF_FILE_EXECUTABLE,	"file.executable",	RFK_WORD,
+	    0, boolean_words },
 	{ 0 }
 };
 
@@ -373,6 +378,12 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 	case QUARK_RF_FILE_CHANGE:
 		if (qev->file != NULL)
 			return ((qev->file->change_mask & field->id) != 0);
+		break;
+	case QUARK_RF_FILE_EXECUTABLE:
+		/* A mode without a type is unknown, no value matches */
+		if (qev->file != NULL && (qev->file->mode & S_IFMT) != 0)
+			return (!!(qev->file->mode &
+			    (S_IXUSR | S_IXGRP | S_IXOTH)) == (int)field->id);
 		break;
 	case QUARK_RF_POD_NAME:
 		if (qp != NULL && qp->container != NULL &&
