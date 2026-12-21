@@ -40,6 +40,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <ifaddrs.h>
 #include <limits.h>
 #include <poll.h>
@@ -11802,9 +11803,8 @@ t_bpf_load_fixture(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
-/* A closed queue must leave none of its named return probes in tracefs. */
-static void
-bpf_load_assert_no_retprobes(void)
+static unsigned int
+bpf_load_retprobe_count(pid_t pid)
 {
 	const char *paths[] = {
 		"/sys/kernel/tracing/kprobe_events",
@@ -11812,16 +11812,16 @@ bpf_load_assert_no_retprobes(void)
 	};
 	char group[64], *line = NULL;
 	size_t capacity = 0, i;
+	unsigned int count = 0;
 	FILE *fp;
 
-	snprintf(group, sizeof(group), ":quark_bpf_%ld_", (long)getpid());
+	snprintf(group, sizeof(group), ":quark_bpf_%ld_", (long)pid);
 	for (i = 0; i < nitems(paths); i++) {
 		if ((fp = fopen(paths[i], "r")) == NULL)
 			continue;
 		while (getline(&line, &capacity, fp) != -1) {
 			if (strstr(line, group) != NULL)
-				errx(1, "return probe left after close: %s",
-				    line);
+				count++;
 		}
 		if (ferror(fp))
 			err(1, "read %s", paths[i]);
@@ -11831,6 +11831,96 @@ bpf_load_assert_no_retprobes(void)
 	if (i == nitems(paths))
 		err(1, "open kprobe_events to check return-probe cleanup");
 	free(line);
+	return (count);
+}
+
+/* Privileged close must leave none of the queue's named return probes. */
+static void
+bpf_load_assert_no_retprobes(pid_t pid)
+{
+	if (bpf_load_retprobe_count(pid) != 0)
+		errx(1, "return probes left after close for pid %ld", (long)pid);
+}
+
+static void
+bpf_load_assert_no_command_fds(void)
+{
+	DIR *dir;
+	struct dirent *entry;
+	char path[PATH_MAX], *name;
+	int flags;
+
+	if ((dir = opendir("/proc/self/fd")) == NULL)
+		err(1, "opendir /proc/self/fd");
+	while ((entry = readdir(dir)) != NULL) {
+		if (!isnumber(entry->d_name))
+			continue;
+		if (qreadlinkat(dirfd(dir), entry->d_name, path, sizeof(path)) == -1)
+			err(1, "readlink /proc/self/fd/%s", entry->d_name);
+		name = strrchr(path, '/');
+		if (name == NULL || strcmp(name, "/kprobe_events") != 0)
+			continue;
+		if ((flags = fcntl(atoi(entry->d_name), F_GETFL)) == -1)
+			err(1, "fcntl kprobe_events");
+		assert((flags & O_ACCMODE) == O_RDONLY);
+	}
+	closedir(dir);
+}
+
+/* Statistics survive a uid drop; a later privileged open reclaims probes. */
+static int
+t_bpf_priv_drop(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue qq;
+	struct quark_queue_stats stats;
+	pid_t child, dropped;
+	int status, i, valid = 1;
+
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		/* Keep exercising named probes when the trampoline adapter lands. */
+		if (setenv("QUARK_BPF_ADAPTER", "kprobe", 1) == -1)
+			err(1, "setenv");
+		qa->flags |= QQ_BPF;
+		if (quark_queue_open(&qq, qa) != 0)
+			err(1, "quark_queue_open");
+		bpf_load_assert_no_command_fds();
+		quark_queue_get_stats(&qq, &stats);
+		assert(stats.bpf_retprobe_stats_valid);
+		if (setgroups(0, NULL) == -1 || setresgid(65534, 65534, 65534) == -1 ||
+		    setresuid(65534, 65534, 65534) == -1)
+			err(1, "drop privileges");
+		for (i = 0; i < 2; i++) {
+			quark_queue_get_stats(&qq, &stats);
+			valid &= stats.bpf_retprobe_stats_valid != 0;
+		}
+		quark_queue_close(&qq);
+		_exit(valid ? 0 : 1);
+	}
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	dropped = child;
+	assert(bpf_load_retprobe_count(dropped) > 0);
+	/* A separate privileged consumer must reclaim the inactive definitions. */
+	if ((child = fork()) == -1)
+		err(1, "fork sweep");
+	if (child == 0) {
+		if (setenv("QUARK_BPF_ADAPTER", "kprobe", 1) == -1)
+			err(1, "setenv");
+		qa->flags |= QQ_BPF;
+		if (quark_queue_open(&qq, qa) != 0)
+			err(1, "quark_queue_open sweep");
+		bpf_load_assert_no_retprobes(dropped);
+		quark_queue_close(&qq);
+		bpf_load_assert_no_retprobes(getpid());
+		_exit(0);
+	}
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid sweep");
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	return (0);
 }
 
 /* LOAD metadata/results, copied attrs, failures, and trust selection. */
@@ -11953,7 +12043,7 @@ t_bpf_load(const struct test *t, struct quark_queue_attr *qa)
 	assert(stats.bpf_retprobe_stats_valid);
 	assert(stats.bpf_retprobe_missed == 0);
 	quark_queue_close(&qq);
-	bpf_load_assert_no_retprobes();
+	bpf_load_assert_no_retprobes(getpid());
 	return (0);
 }
 
@@ -12625,6 +12715,8 @@ struct test all_tests[] = {
 	T_EBPF(t_trusted_map_rdonly),
 	T_EBPF(t_map_freeze),
 	T_EBPF(t_bpf_load),
+	T_EBPF(t_bpf_priv_drop),
+	T_EBPF(t_bpf_trust_change),
 	T_EBPF(t_bpf_load_fixture),
 	T_NOVA(t_nova),		/* XXX temporary XXX */
 	/* Last: after a suspend BOOTTIME stays ahead of MONOTONIC */
