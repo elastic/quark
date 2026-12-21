@@ -43,6 +43,7 @@
 	u64	lost;
 	u64	garbage_collections;
 	u64	retained_processes;
+	u64	stale_process_events;
 	u64	bpf_state_lost;
 	u64	bpf_metadata_lost;
 	u64	bpf_retprobe_missed;
@@ -70,17 +71,16 @@
   <dd>A counter of missed backend events. This can happen if the user didn't
       call
       <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>
-      fast enough or if
-      <a class="permalink" href="#quark"><i class="Em" id="quark">quark</i></a>
-      simply can't handle the load, the former is way more likely. It is a state
-      counter representing total loss, the user should compare to an old reading
-      to know if it increased. On <code class="Dv">QQ_EBPF</code>,
-      <i class="Em">lost</i>, <i class="Em">bpf_state_lost</i> and
-      <i class="Em">bpf_metadata_lost</i> are read from a BPF map on every call.
-      Upstream Linux before 5.19 refuses that read after the caller drops
-      privileges when <var class="Va">kernel.unprivileged_bpf_disabled</var> is
-      nonzero; distribution kernels can differ through backports. If the map
-      read fails, all three counters keep their previous values. No member of
+      fast enough or if <i class="Em">quark</i> simply can't handle the load,
+      the former is way more likely. It is a state counter representing total
+      loss, the user should compare to an old reading to know if it increased.
+      On <code class="Dv">QQ_EBPF</code>, <i class="Em">lost</i>,
+      <i class="Em">bpf_state_lost</i> and <i class="Em">bpf_metadata_lost</i>
+      are read from a BPF map on every call. Upstream Linux before 5.19 refuses
+      that read after the caller drops privileges when
+      <var class="Va">kernel.unprivileged_bpf_disabled</var> is nonzero;
+      distribution kernels can differ through backports. If the map read fails,
+      all three counters keep their previous values. No member of
       <var class="Vt">struct quark_queue_stats</var> marks these counters as
       stale.</dd>
   <dt id="garbage_collections"><a class="permalink" href="#garbage_collections"><i class="Em">garbage_collections</i></a></dt>
@@ -96,6 +96,12 @@
       <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>. It
       is at most four times the number of other processes in the cache, as each
       has one parent and three leaders.</dd>
+  <dt id="stale_process_events"><a class="permalink" href="#stale_process_events"><i class="Em">stale_process_events</i></a></dt>
+  <dd>A counter of process events dropped because they are of a process that
+      already exited and gave its pid to a newer process quark knows about. The
+      two are told apart by their start times, so <i class="Em">quark</i> must
+      run in the initial time namespace, where <span class="Pa">/proc</span> and
+      events agree on start times.</dd>
   <dt id="bpf_state_lost"><a class="permalink" href="#bpf_state_lost"><i class="Em">bpf_state_lost</i></a></dt>
   <dd>Discarded or rejected BPF invocation frames: bounded-depth or map
       exhaustion, missed-return recovery, task exit with pending state, or
@@ -148,7 +154,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 14, 2026</td>
+    <td class="foot-date">December 18, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
