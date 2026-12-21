@@ -154,8 +154,10 @@
           referenced-program hooks are required: queue initialization fails if a
           required symbol, prototype or attachment is unavailable. The initial
           implementation requires readable kernel symbol names and BTF, and
-          writable, already mounted tracefs with kprobe events and profiles. It
-          uses named return probes with
+          writable, already mounted tracefs with kprobe events and profiles.
+          Queue initialization also fails if kprobes are disabled in
+          <span class="Pa">/sys/kernel/debug/kprobes/enabled</span>, where a
+          kprobe attaches but never fires. It uses named return probes with
           <code class="Dv">QUARK_BPF_RETPROBE_MAXACTIVE</code> concurrent
           instances per boundary. The queue retains read-only tracefs profile
           descriptors to refresh statistics after the caller drops privileges.
@@ -418,7 +420,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 17, 2026</td>
+    <td class="foot-date">December 21, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

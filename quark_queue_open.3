@@ -165,6 +165,9 @@ required: queue initialization fails if a required symbol, prototype or
 attachment is unavailable.
 The initial implementation requires readable kernel symbol names and BTF,
 and writable, already mounted tracefs with kprobe events and profiles.
+Queue initialization also fails if kprobes are disabled in
+.Pa /sys/kernel/debug/kprobes/enabled ,
+where a kprobe attaches but never fires.
 It uses named return probes with
 .Dv QUARK_BPF_RETPROBE_MAXACTIVE
 concurrent instances per boundary.

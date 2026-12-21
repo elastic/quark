@@ -1493,11 +1493,11 @@ bpf_maps_freeze(struct bpf_probes *p)
 }
 
 /*
- * The exit kprobe, or fentry if kprobes are disabled, where a kprobe attaches
- * but never fires, or if the kprobe can't be attached.
+ * A kprobe attaches but never fires while kprobes are disabled.
+ * Without debugfs, assume they are enabled.
  */
 static int
-bpf_attach_exit(struct bpf_probes *p)
+kprobes_enabled(void)
 {
 	int	fd;
 	char	c;
@@ -1509,7 +1509,18 @@ bpf_attach_exit(struct bpf_probes *p)
 			c = '1';
 		close(fd);
 	}
-	if (c != '0') {
+
+	return (c != '0');
+}
+
+/*
+ * The exit kprobe, or fentry if kprobes are disabled, where a kprobe attaches
+ * but never fires, or if the kprobe can't be attached.
+ */
+static int
+bpf_attach_exit(struct bpf_probes *p)
+{
+	if (kprobes_enabled()) {
 		p->links.kprobe__disassociate_ctty =
 		    bpf_program__attach(p->progs.kprobe__disassociate_ctty);
 		if (p->links.kprobe__disassociate_ctty != NULL)
@@ -1553,6 +1564,11 @@ bpf_telemetry_prepare(struct bpf_queue *bqq, struct btf *btf)
 	struct bpf_program *entry;
 	size_t i;
 
+	/* All the BPF telemetry hooks are kprobes. */
+	if (!kprobes_enabled()) {
+		qwarnx("QQ_BPF: kprobes are disabled");
+		return (errno = EOPNOTSUPP, -1);
+	}
 	if (bpf_telemetry_select_boundaries(btf, bqq->bpf_boundary,
 	    nitems(bqq->bpf_boundary), &bqq->bpf_boundary_count) == -1) {
 		qwarn("QQ_BPF: required operation/security hooks unavailable");
