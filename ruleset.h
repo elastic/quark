@@ -32,8 +32,8 @@ struct quark_wild {
  * Rule Field. A text value is user input, copied when the rule takes it:
  * wild.pre for QUARK_RF_EXE, QUARK_RF_FILEPATH, QUARK_RF_POD_NAME,
  * QUARK_RF_CONTAINER_IMAGE, QUARK_RF_PROCESS_COMM, QUARK_RF_PROCESS_NAME and
- * QUARK_RF_FILE_OLD_PATH, where one * is a wildcard; text for QUARK_RF_POD_NAMESPACE, which matches
- * the whole text, * included.
+ * QUARK_RF_FILE_OLD_PATH, where one * is a wildcard; text for
+ * QUARK_RF_POD_NAMESPACE, which matches the whole text, * included.
  * A QUARK_RF_PROCESS_COMM value with more than 15 bytes besides the * fails
  * with EINVAL, a task name is never longer.
  * QUARK_RF_PROCESS_OPERATION takes one of QUARK_EV_FORK, QUARK_EV_EXEC
