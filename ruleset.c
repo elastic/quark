@@ -226,14 +226,10 @@ rule_check_file_events(const struct quark_ruleset *ruleset, int fe)
 			}
 			if (k < cond->n_values)
 				continue;
-			if (cond->n_values > 1)
-				qwarnx("%s {%s } matches no event, file_events "
-				    "leaves out the classes it needs", def->name,
-				    words);
-			else
-				qwarnx("%s%s matches no event, file_events "
-				    "leaves out the classes it needs", def->name,
-				    words);
+			qwarnx("%s%s%s%s matches no event, file_events leaves "
+			    "out the classes it needs", def->name,
+			    cond->n_values > 1 ? " {" : "", words,
+			    cond->n_values > 1 ? " }" : "");
 			return (errno = EINVAL, -1);
 		}
 	}
