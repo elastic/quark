@@ -150,9 +150,9 @@ An exited process is kept in the cache for as long as another process needs it,
 see
 .Em cache_grace_time .
 .It Dv QQ_BPF
-Enable EBPF-only
+Enable events for
 .Xr bpf 2
-program load attempts and results.
+program load attempts and their results (EBPF only).
 Combining this flag with a non-EBPF backend fails with
 .Er EINVAL .
 Every non-consumer

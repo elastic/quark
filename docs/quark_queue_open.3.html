@@ -144,18 +144,19 @@
           An exited process is kept in the cache for as long as another process
           needs it, see <i class="Em">cache_grace_time</i>.</dd>
       <dt id="QQ_BPF"><a class="permalink" href="#QQ_BPF"><code class="Dv">QQ_BPF</code></a></dt>
-      <dd>Enable EBPF-only <a class="Xr" href="bpf.2.html">bpf(2)</a> program
-          load attempts and results. Combining this flag with a non-EBPF backend
-          fails with <code class="Er">EINVAL</code>. Every non-consumer
-          <a class="Xr" href="bpf.2.html">bpf(2)</a> call incurs probe and frame
-          bookkeeping overhead, including trusted processes and commands whose
-          events are suppressed. This can affect programs that frequently look
-          up or update BPF maps. The operation boundary, copied-attribute and
-          referenced-program hooks are required: queue initialization fails if a
-          required symbol, prototype or attachment is unavailable. The initial
-          implementation requires readable kernel symbol names and BTF, and
-          writable, already mounted tracefs with kprobe events and profiles.
-          Queue initialization also fails if kprobes are disabled in
+      <dd>Enable events for <a class="Xr" href="bpf.2.html">bpf(2)</a> program
+          load attempts and their results (EBPF only). Combining this flag with
+          a non-EBPF backend fails with <code class="Er">EINVAL</code>. Every
+          non-consumer <a class="Xr" href="bpf.2.html">bpf(2)</a> call incurs
+          probe and frame bookkeeping overhead, including trusted processes and
+          commands whose events are suppressed. This can affect programs that
+          frequently look up or update BPF maps. The operation boundary,
+          copied-attribute and referenced-program hooks are required: queue
+          initialization fails if a required symbol, prototype or attachment is
+          unavailable. The initial implementation requires readable kernel
+          symbol names and BTF, and writable, already mounted tracefs with
+          kprobe events and profiles. Queue initialization also fails if kprobes
+          are disabled in
           <span class="Pa">/sys/kernel/debug/kprobes/enabled</span>, where a
           kprobe attaches but never fires. It uses named return probes with
           <code class="Dv">QUARK_BPF_RETPROBE_MAXACTIVE</code> concurrent

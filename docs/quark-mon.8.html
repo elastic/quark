@@ -61,9 +61,9 @@ The <code class="Nm">quark-mon</code> program listens to all incoming
 <p class="Pp">The options are as follows:</p>
 <dl class="Bl-tag">
   <dt id="a"><a class="permalink" href="#a"><code class="Fl">-a</code></a></dt>
-  <dd>Enable <a class="Xr" href="bpf.2.html">bpf(2)</a> program load attempts
-      and results (EBPF only). Combining this option with a non-EBPF backend
-      fails with <code class="Er">EINVAL</code>.</dd>
+  <dd>Enable events for <a class="Xr" href="bpf.2.html">bpf(2)</a> program load
+      attempts and their results (EBPF only). Combining this option with a
+      non-EBPF backend fails with <code class="Er">EINVAL</code>.</dd>
   <dt id="B"><a class="permalink" href="#B"><code class="Fl">-B</code></a></dt>
   <dd>Test bypass mode, where EBPF events are passed up directly without any
       processing. A
@@ -281,7 +281,7 @@ pass on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 16, 2026</td>
+    <td class="foot-date">December 21, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
