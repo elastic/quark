@@ -617,8 +617,7 @@ Changes from 0.11 to 0.12
     process.interactive are new words of the rule language, so a value
     spelled like one of them now fails to load unless it is quoted, as
     in "drop on pod.name "process.comm"".
-  o The entry leader type now takes the names of the process and of its
-    parent from process.name, so without the " (deleted)" of a process
-    read from /proc whose file was removed. A session leader under an
-    sshd upgraded before the queue opened was not of type sshd and now
-    is, and the same goes for login and ssm-session-worker.
+  o The entry leader type now compares the names of the process and of
+    its parent as process.name, without a trailing " (deleted)", so
+    sshd, login and ssm-session-worker are recognised when the
+    executable was removed.
