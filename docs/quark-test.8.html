@@ -116,6 +116,11 @@ The <code class="Nm">quark-test</code> program runs tests for
   <dd>If set, failure to set up the test filesystem is an error. Otherwise,
       tests that require it print an explicit skip message. Set this variable
       for kernel runs which must exercise inode reuse.</dd>
+  <dt id="QUARK_TEST_OVERLAY_REQUIRED"><a class="permalink" href="#QUARK_TEST_OVERLAY_REQUIRED"><code class="Ev">QUARK_TEST_OVERLAY_REQUIRED</code></a></dt>
+  <dd>If set, failure to mount the test overlayfs is an error. Otherwise, tests
+      that require it print an explicit skip message. Set this variable on hosts
+      that can mount overlayfs. The kernel test guests load no modules, so they
+      can't mount it when the kernel has it as a module.</dd>
 </dl>
 </section>
 <section class="Sh">
@@ -157,7 +162,7 @@ failed tests 0</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 4, 2026</td>
+    <td class="foot-date">December 18, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
