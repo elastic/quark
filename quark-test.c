@@ -7196,6 +7196,78 @@ t_relations_entry_reuse(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
+ * The entry leader type is decided on the name of the executable, without the
+ * " (deleted)" the kernel gives to a removed one, as with sessions still
+ * running an sshd that was upgraded when quark starts. Child c execs as the
+ * leader of its session under p, both children of init.
+ */
+static int
+t_entry_leader_name(const struct test *t, struct quark_queue_attr *qa)
+{
+	const struct {
+		const char	*p_exe;
+		const char	*c_exe;
+		u32		 tty_major;
+		u32		 tty_minor;
+		u32		 type;	/* of c, an inherited one is init's */
+	} cases[] = {
+		{ "/usr/sbin/sshd", "/bin/bash", 0, 0, QUARK_ELT_SSHD },
+		{ "/usr/sbin/sshd (deleted)", "/bin/bash", 0, 0,
+		    QUARK_ELT_SSHD },
+		{ "/usr/sbin/sshd", "/usr/sbin/sshd", 0, 0, QUARK_ELT_INIT },
+		{ "/usr/sbin/sshd", "/usr/sbin/sshd (deleted)", 0, 0,
+		    QUARK_ELT_INIT },
+		{ "/usr/bin/ssm-session-worker", "/bin/bash", 136, 0,
+		    QUARK_ELT_SSM },
+		{ "/usr/bin/ssm-session-worker (deleted)", "/bin/bash", 136, 0,
+		    QUARK_ELT_SSM },
+		{ "/usr/bin/ssm-session-worker (deleted)", "/bin/bash", 0, 0,
+		    QUARK_ELT_INIT },
+		{ "/sbin/agetty", "/bin/login", 4, 1, QUARK_ELT_TERM },
+		{ "/sbin/agetty", "/bin/login (deleted)", 4, 1, QUARK_ELT_TERM },
+		{ "/sbin/agetty", "/bin/bash", 4, 1, QUARK_ELT_INIT },
+	};
+	struct quark_queue	 qq;
+	struct quark_process	*c;
+	struct raw_event	*raw;
+	size_t			 i;
+	u32			 leader;
+
+	for (i = 0; i < nitems(cases); i++) {
+		quark_queue_init_bare(&qq);
+		qq.flags |= QQ_ENTRY_LEADER;
+
+		raw = test_ids_raw(RAW_WAKE_UP_NEW_TASK, 1, 0, 1, 1, 0);
+		assert(test_raw_event(&qq, raw)->proc_entry_leader_type ==
+		    QUARK_ELT_INIT);
+		test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 100, 1, 1, 1, 0);
+		raw = test_ids_raw(RAW_EXEC, 100, 1, 1, 1, 0);
+		raw->exec.filename = strdup(cases[i].p_exe);
+		assert(raw->exec.filename != NULL);
+		test_raw_event(&qq, raw);
+		test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 101, 100, 101, 101, 0);
+		raw = test_ids_raw(RAW_EXEC, 101, 100, 101, 101, 0);
+		raw->exec.filename = strdup(cases[i].c_exe);
+		assert(raw->exec.filename != NULL);
+		raw->exec.ext.task.tty_major = cases[i].tty_major;
+		raw->exec.ext.task.tty_minor = cases[i].tty_minor;
+		c = test_raw_event(&qq, raw);
+
+		leader = cases[i].type == QUARK_ELT_INIT ? 1 : 101;
+		if (c->proc_entry_leader_type != cases[i].type ||
+		    c->proc_entry_leader != leader)
+			errx(1, "%s under %s: type %u leader %u, want %u %u",
+			    cases[i].c_exe, cases[i].p_exe,
+			    c->proc_entry_leader_type, c->proc_entry_leader,
+			    cases[i].type, leader);
+
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
+/*
  * Test the parsed container ID cache and cgroup replacement.
  */
 static int
@@ -9594,6 +9666,7 @@ struct test all_tests[] = {
 	T(t_relations_ids),
 	T(t_relations_entry_reuse),
 	T(t_relations_off),
+	T(t_entry_leader_name),
 	T_EBPF(t_namespace),
 	T_KPROBE(t_namespace),
 	T_EBPF(t_cache_grace),

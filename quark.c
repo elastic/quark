@@ -2304,7 +2304,8 @@ static int
 entry_leader_eval(struct quark_queue *qq, struct quark_process *qp)
 {
 	struct quark_process	*parent;
-	char			*basename, *p_basename;
+	const char		*basename, *p_basename;
+	char			 buf[NAME_MAX + 1], p_buf[NAME_MAX + 1];
 	int			 tty;
 	int			 is_ses_leader;
 
@@ -2332,13 +2333,9 @@ entry_leader_eval(struct quark_queue *qq, struct quark_process *qp)
 
 	tty = tty_type(qp->proc_tty_major, qp->proc_tty_minor);
 
-	basename = NULL;
-	if (qp->exe != NULL)
-		basename = strrchr(qp->exe, '/');
-	if (basename == NULL)
+	/* Without the " (deleted)" of a removed executable read from /proc */
+	if ((basename = process_name(qp, buf, sizeof(buf))) == NULL)
 		basename = "";
-	else
-		basename++;
 
 	/*
 	 * CONSOLE only considers the login process, keep the same behaviour
@@ -2391,13 +2388,8 @@ entry_leader_eval(struct quark_queue *qq, struct quark_process *qp)
 	    STARTS_WITH(basename, "conmon"))
 		return (1);
 
-	p_basename = NULL;
-	if (parent->exe != NULL)
-		p_basename = strrchr(parent->exe, '/');
-	if (p_basename == NULL)
+	if ((p_basename = process_name(parent, p_buf, sizeof(p_buf))) == NULL)
 		p_basename = "";
-	else
-		p_basename++;
 
 	/*
 	 * SSM.
