@@ -10502,6 +10502,7 @@ struct test all_tests[] = {
 	T(t_rule_process_interactive),
 	T_EBPF(t_rule_process_tty),
 	T_KPROBE(t_rule_process_tty),
+	T(t_rule_file),
 	T_EBPF(t_trusted_pid),
 	T_EBPF(t_trusted_map_rdonly),
 	T_EBPF(t_map_freeze),

@@ -37,6 +37,16 @@ static const struct rule_field_word interactive_words[] = {
 	{ NULL,		0 }
 };
 
+/* The values of file.operation, each a QUARK_FILE_OP_* bit */
+static const struct rule_field_word file_operation_words[] = {
+	{ "create",	QUARK_FILE_OP_CREATE },
+	{ "modify",	QUARK_FILE_OP_MODIFY },
+	{ "delete",	QUARK_FILE_OP_REMOVE },
+	{ "rename",	QUARK_FILE_OP_MOVE },
+	{ "link",	QUARK_FILE_OP_LINK },
+	{ NULL,		0 }
+};
+
 /*
  * The fields of a rule, one entry per QUARK_RF_* code. The parser, the
  * checks of a value and the checks of the backends at queue open read the
@@ -94,6 +104,8 @@ const struct rule_field_def rule_field_defs[] = {
 	    RFF_KPROBE, NULL },
 	{ QUARK_RF_PROCESS_INTERACTIVE,	"process.interactive",	RFK_WORD,
 	    RFF_KPROBE, interactive_words },
+	{ QUARK_RF_FILE_OPERATION,	"file.operation",	RFK_WORD,
+	    0, file_operation_words },
 	{ 0 }
 };
 
@@ -341,6 +353,11 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 			return (((qev->file->op_mask & QUARK_FILE_OP_CREATE) ||
 			    (qev->file->change_mask & QUARK_FILE_CH_PERMS)) &&
 			    (qev->file->mode & (S_IXUSR | S_IXGRP | S_IXOTH)));
+		break;
+	case QUARK_RF_FILE_OPERATION:
+		/* An aggregated event has several, each one matches */
+		if (qev->file != NULL)
+			return ((qev->file->op_mask & field->id) != 0);
 		break;
 	case QUARK_RF_POD_NAME:
 		if (qp != NULL && qp->container != NULL &&

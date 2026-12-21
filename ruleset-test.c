@@ -1308,6 +1308,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"pass on process.interactive { true false }\n",
 		"tag alert {\n\texcept on process.interactive false\n"
 		    "\ton process.uid 0 process.interactive true\n}\n",
+		/* the file fields take words, one or a list */
+		"drop on file.operation { create link }\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1403,6 +1405,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on process.interactive yes\n",
 		"drop on process.interactive 1\n",
 		"drop on process.interactive TRUE\n",
+		"drop on file.operation move\n",
 		NULL
 	};
 	struct {
@@ -1642,6 +1645,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "process.comm", 'f' },
 		{ "process.name", 'f' },
 		{ "process.interactive", 'f' },
+		{ "file.operation", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -4111,6 +4115,96 @@ t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
 	}
 	qa->ruleset = NULL;
 	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
+/*
+ * The file fields on a file event made up here. A file.operation value
+ * matches its bit, and an aggregated event each of its bits. An event
+ * without a file, or a file without the data of a field, matches no value
+ * of the field. Only the EBPF backend takes the file fields.
+ */
+int
+t_rule_file(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue_attr	 attr;
+	struct quark_queue	 qq;
+	struct quark_event	 qev;
+	struct quark_file	 file;
+	struct quark_ruleset	 ruleset;
+	char			 rules[128];
+	size_t			 i, j;
+	const int		 backends[] = { QQ_KPROBE, QQ_NOVA };
+	const struct {
+		const char	*name;
+		const char	*one;		/* a value */
+		const char	*every;		/* every value */
+	} fields[] = {
+		{ "file.operation", "link",
+		    "{ create modify delete rename link }" },
+	};
+#define OP(_o)	QUARK_FILE_OP_ ## _o
+#define CH(_c)	QUARK_FILE_CH_ ## _c
+	const struct {
+		u32		 op_mask;
+		u32		 change_mask;
+		const char	*fields;
+		int		 want;
+	} cases[] = {
+		{ OP(CREATE), 0,	"file.operation create", 1 },
+		{ OP(CREATE), 0,	"file.operation modify", 0 },
+		{ OP(MODIFY), CH(CONTENT), "file.operation modify", 1 },
+		{ OP(REMOVE), 0,	"file.operation delete", 1 },
+		{ OP(MOVE), 0,		"file.operation rename", 1 },
+		{ OP(LINK), 0,		"file.operation link", 1 },
+		{ OP(LINK), 0,
+		    "file.operation { create modify delete rename }", 0 },
+		{ OP(CREATE) | OP(MODIFY), CH(CONTENT),
+		    "file.operation create file.operation modify", 1 },
+		{ OP(CREATE) | OP(MODIFY), CH(CONTENT),
+		    "file.operation { delete rename link }", 0 },
+	};
+#undef OP
+#undef CH
+
+	bzero(&qev, sizeof(qev));
+	qev.events = QUARK_EV_FILE;
+	qev.file = &file;
+	for (i = 0; i < nitems(cases); i++) {
+		bzero(&file, sizeof(file));
+		file.path = "/b";
+		file.op_mask = cases[i].op_mask;
+		file.change_mask = cases[i].change_mask;
+		expect_rule("file", &qev, cases[i].want, "%s",
+		    cases[i].fields);
+	}
+
+	/* No data, no file, or a backend other than EBPF */
+	quark_queue_default_attr(&attr);
+	attr.ruleset = &ruleset;
+	for (i = 0; i < nitems(fields); i++) {
+		bzero(&file, sizeof(file));
+		file.path = "/b";
+		qev.file = &file;
+		expect_rule("no data", &qev, 0, "%s %s", fields[i].name,
+		    fields[i].every);
+		qev.file = NULL;
+		expect_rule("no file", &qev, 0, "%s %s", fields[i].name,
+		    fields[i].every);
+		snprintf(rules, sizeof(rules), "drop on %s %s\n",
+		    fields[i].name, fields[i].one);
+		for (j = 0; j < nitems(backends); j++) {
+			ruleset_from_string(&ruleset, rules);
+			attr.flags = backends[j];
+			errno = 0;
+			if (quark_queue_open(&qq, &attr) != -1 ||
+			    errno != ENOTSUP)
+				errx(1, "backend 0x%x took %s", backends[j],
+				    rules);
+			quark_ruleset_clear(&ruleset);
+		}
+	}
 
 	return (0);
 }
