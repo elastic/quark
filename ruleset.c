@@ -132,6 +132,8 @@ const struct rule_field_def rule_field_defs[] = {
 	    0, boolean_words },
 	{ QUARK_RF_FILE_TYPE,		"file.type",		RFK_WORD,
 	    0, file_type_words },
+	{ QUARK_RF_FILE_OLD_PATH,	"file.old_path",	RFK_WILD,
+	    0, NULL },
 	{ 0 }
 };
 
@@ -398,6 +400,10 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 	case QUARK_RF_FILE_TYPE:
 		if (qev->file != NULL)
 			return ((qev->file->mode & S_IFMT) == field->id);
+		break;
+	case QUARK_RF_FILE_OLD_PATH:
+		if (qev->file != NULL && qev->file->old_path != NULL)
+			return (path_match(field, qev->file->old_path));
 		break;
 	case QUARK_RF_POD_NAME:
 		if (qp != NULL && qp->container != NULL &&

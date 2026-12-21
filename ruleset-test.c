@@ -1313,6 +1313,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"pass on file.change open_write file.operation modify\n",
 		"drop on file.executable { true false }\n",
 		"drop on file.type { file dir symlink } file.executable true\n",
+		"drop on file.old_path { /tmp/* */.bashrc } file.path /x\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1412,6 +1413,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on file.change xattrs\n",
 		"drop on file.executable yes\n",
 		"drop on file.type regular\n",
+		"drop on file.old_path a**\n",
 		NULL
 	};
 	struct {
@@ -1657,6 +1659,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "file.change", 'f' },
 		{ "file.executable", 'f' },
 		{ "file.type", 'f' },
+		{ "file.old_path", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -4134,7 +4137,8 @@ t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
  * The file fields on a file event made up here. A file.operation or a
  * file.change value matches its bit, and an aggregated event each of its
  * bits. file.executable matches an execute bit of any inode type, file.type
- * a regular file, a directory or a symbolic link. An event
+ * a regular file, a directory or a symbolic link, file.old_path the old path
+ * of a rename or a link. An event
  * without a file, or a file without the data of a field, matches no value
  * of the field. Only the EBPF backend takes the file fields.
  */
@@ -4160,6 +4164,7 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		    "{ open_write content perms owner }" },
 		{ "file.executable", "true", "{ true false }" },
 		{ "file.type", "file", "{ file dir symlink }" },
+		{ "file.old_path", "/a", "*" },
 	};
 #define OP(_o)	QUARK_FILE_OP_ ## _o
 #define CH(_c)	QUARK_FILE_CH_ ## _c
@@ -4214,6 +4219,12 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		    "file.type { file dir symlink }", 0 },
 		{ OP(MOVE), 0, S_IFDIR | 0755,
 		    "file.executable true file.type { file symlink }", 0 },
+		/* A rename and a link have the old path /a/x, path is /b */
+		{ OP(MOVE), 0, 0,	"file.old_path /a/*", 1 },
+		{ OP(MOVE), 0, 0,	"file.old_path /b", 0 },
+		{ OP(LINK), 0, 0,	"file.old_path { /c /a/x }", 1 },
+		{ OP(LINK), 0, 0,	"file.path /b file.old_path *x", 1 },
+		{ OP(CREATE), 0, 0,	"file.old_path *", 0 },
 	};
 #undef OP
 #undef CH
@@ -4227,6 +4238,8 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		file.op_mask = cases[i].op_mask;
 		file.change_mask = cases[i].change_mask;
 		file.mode = cases[i].mode;
+		if (file.op_mask & (QUARK_FILE_OP_MOVE | QUARK_FILE_OP_LINK))
+			file.old_path = "/a/x";
 		expect_rule("file", &qev, cases[i].want, "%s",
 		    cases[i].fields);
 	}

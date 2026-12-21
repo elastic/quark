@@ -47,6 +47,7 @@
 #define QUARK_RF_FILE_CHANGE	(1ULL << 19)
 #define QUARK_RF_FILE_EXECUTABLE (1ULL << 20)
 #define QUARK_RF_FILE_TYPE	(1ULL << 21)
+#define QUARK_RF_FILE_OLD_PATH	(1ULL << 22)
 
 /*
  * event.scope, every event has exactly one of the valid values.
