@@ -7199,7 +7199,7 @@ t_relations_entry_reuse(const struct test *t, struct quark_queue_attr *qa)
  * The entry leader type is decided on the name of the executable, without the
  * " (deleted)" the kernel gives to a removed one. An exe without a directory,
  * as kprobe gives for a relative path passed to execve(2), is the name. Child
- * c execs as the leader of its session under p, both children of init.
+ * c of p execs as the leader of its session, p is a child of init.
  */
 static int
 t_entry_leader_name(const struct test *t, struct quark_queue_attr *qa)
@@ -7214,7 +7214,10 @@ t_entry_leader_name(const struct test *t, struct quark_queue_attr *qa)
 		{ "/usr/sbin/sshd", "/bin/bash", 0, 0, QUARK_ELT_SSHD },
 		{ "/usr/sbin/sshd (deleted)", "/bin/bash", 0, 0,
 		    QUARK_ELT_SSHD },
+		{ "/usr/sbin/sshd (deleted)", "/bin/bash (deleted)", 0, 0,
+		    QUARK_ELT_SSHD },
 		{ "sshd", "/bin/bash", 0, 0, QUARK_ELT_SSHD },
+		{ "sshd", "sshd", 0, 0, QUARK_ELT_INIT },
 		{ "/usr/sbin/sshd", "/usr/sbin/sshd", 0, 0, QUARK_ELT_INIT },
 		{ "/usr/sbin/sshd", "/usr/sbin/sshd (deleted)", 0, 0,
 		    QUARK_ELT_INIT },
@@ -7226,6 +7229,7 @@ t_entry_leader_name(const struct test *t, struct quark_queue_attr *qa)
 		    QUARK_ELT_INIT },
 		{ "/sbin/agetty", "/bin/login", 4, 1, QUARK_ELT_TERM },
 		{ "/sbin/agetty", "/bin/login (deleted)", 4, 1, QUARK_ELT_TERM },
+		{ "/sbin/agetty", "login", 4, 1, QUARK_ELT_TERM },
 		{ "/sbin/agetty", "/bin/bash", 4, 1, QUARK_ELT_INIT },
 	};
 	struct quark_queue	 qq;
