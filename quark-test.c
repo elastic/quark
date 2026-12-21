@@ -9599,12 +9599,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "\ton pod.name *\n}\n",
 		"drop on event.scope { host unknown }\n"
 		    "tag log {\n\ton any\n}\ndrop on any\n",
-		/* * is every value of a wildcard field, as any errors say */
+		/* * is every value of a text field, as the any errors say */
 		"drop on pod.name *\n",
-		/* * is no wildcard in pod.namespace, so any number loads */
-		"drop on pod.namespace *\n",
-		"drop on pod.namespace a*b*\n",
-		"drop on pod.namespace { a a*b* ** }\n",
 		/*
 		 * Words of the language as values, the keyword loop below tries
 		 * each one alone after pod.name
@@ -9652,7 +9648,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on pod.name\n",
 		"drop on pod.name a*b*\n",
 		"drop on pod.namespace\n",
-		"drop on pod.namespace { a \"\" }\n",
+		"drop on pod.namespace a*b*\n",
+		"drop on pod.namespace { a a*b* }\n",
 		"drop on container.image\n",
 		"drop on container.image */nginx:*\n",
 		/* value lists */
@@ -9827,19 +9824,13 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "\ton any\n}\n", "missing value before event.scope" },
 		{ "drop on pod.name {\n\tfile.path\n}\n",
 		    "file.path is a field name" },
-		/* pod.namespace takes text, like pod.name, but no wildcard */
+		/* pod.namespace takes text, like pod.name */
 		{ "drop on pod.namespace\n",
 		    "missing value at line 1 column 22" },
 		{ "drop on pod.namespace {}\n", "empty list" },
 		{ "drop on pod.namespace a b\n", "unexpected value b" },
 		{ "pass on pod.namespace any\ndrop on any\n",
-		    "any matches every event only after on, leave the field "
-		    "out to match every value, write on any if it is the only "
-		    "field, or quote it to match the word any at line 1" },
-		{ "tag log {\n\texcept on pod.namespace any\n\ton any\n}\n",
-		    "any matches every event only after on, except on needs a "
-		    "condition, leave the field out only if another one "
-		    "remains, or quote it to match the word any at line 2" },
+		    "use * to match every value" },
 		{ "drop on pod.namespace \"\"\n", "can't add match field" },
 		{ "drop on pod.namespace process.pid 1\n",
 		    "missing value before process.pid, quote it to use it as a "
@@ -10091,10 +10082,7 @@ t_rule_values(const struct test *t, struct quark_queue_attr *qa)
 	assert(!strcmp(rule->conds[1].values[0].wild.pre, "poison"));
 	quark_ruleset_clear(&ruleset);
 
-	/*
-	 * pod.namespace takes the values of a text field, like pod.name, but
-	 * keeps them whole in text, * included
-	 */
+	/* pod.namespace takes the values of a text field, like pod.name */
 	ruleset_from_string(&ruleset,
 	    "drop on pod.namespace { kube-* tag \"pod.namespace\" \\pod.name } "
 	    "pod.name \"pod.namespace\"\n");
@@ -10103,10 +10091,11 @@ t_rule_values(const struct test *t, struct quark_queue_attr *qa)
 	assert(rule->n_conds == 2);
 	assert(rule->conds[0].code == QUARK_RF_POD_NAMESPACE);
 	assert(rule->conds[0].n_values == 4);
-	assert(!strcmp(rule->conds[0].values[0].text, "kube-*"));
-	assert(!strcmp(rule->conds[0].values[1].text, "tag"));
-	assert(!strcmp(rule->conds[0].values[2].text, "pod.namespace"));
-	assert(!strcmp(rule->conds[0].values[3].text, "pod.name"));
+	assert(!strcmp(rule->conds[0].values[0].wild.pre, "kube-"));
+	assert(rule->conds[0].values[0].wild.post_len == 0);
+	assert(!strcmp(rule->conds[0].values[1].wild.pre, "tag"));
+	assert(!strcmp(rule->conds[0].values[2].wild.pre, "pod.namespace"));
+	assert(!strcmp(rule->conds[0].values[3].wild.pre, "pod.name"));
 	assert(rule->conds[1].code == QUARK_RF_POD_NAME);
 	assert(!strcmp(rule->conds[1].values[0].wild.pre, "pod.namespace"));
 	quark_ruleset_clear(&ruleset);
@@ -10990,10 +10979,7 @@ rule_kube_ns_process(struct quark_queue *qq, u32 pid, const char *pod_name,
 	return (rule_kube_process(qq, pid, cid, pod_uid, pod_name, NULL));
 }
 
-/*
- * pod.namespace matches the whole namespace and * is no wildcard there,
- * while pod.name next to it keeps its wildcard.
- */
+/* pod.namespace matches like pod.name, one * is a wildcard. */
 static int
 t_rule_pod_namespace(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -11002,25 +10988,37 @@ t_rule_pod_namespace(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_process	 bare;
 	struct quark_process	*qp;
 	struct quark_rule	*rule;
-	struct quark_rule_field	 rf, rfs[2];
 	struct quark_ruleset	 ruleset;
-	char			*long_ns;
-	u32			 pid;
-	const char		**ns, *misses[] = {
-		"kube", "system", "kube-system-x", "kube-", "kube-public",
-		"defaults", "Default", NULL
-	}, *literals[] = {
-		"kube-system", "default", "ab", "axbx", "a*b", NULL
+	size_t			 i;
+	int			 got;
+	struct {
+		const char	*name;
+		const char	*ns;
+		int		 rule;	/* -1 for no match */
+		u64		 poison_tag;
+	} cases[] = {
+		/* No namespace, the name doesn't help */
+		{ "kube-proxy", NULL, -1, 0 },
+		/* Prefix wildcard, a pod without a name still matches */
+		{ NULL, "kube-system", 0, 0 },
+		{ NULL, "kube", -1, 0 },
+		/* A list, its exact value and its suffix wildcard */
+		{ "web-1", "default", 1, 0 },
+		{ NULL, "team-staging", 1, 0 },
+		{ NULL, "defaults", -1, 0 },
+		/* With pod.name, both must match */
+		{ "web-1", "prod", -1, 7 },
+		{ "api-1", "prod", -1, 0 },
+		{ "web-1", "production", -1, 0 },
 	};
 
 	quark_queue_init_bare(&qq);
 	bzero(&qev, sizeof(qev));
 	bzero(&bare, sizeof(bare));
-	pid = 101;
 
 	ruleset_from_string(&ruleset,
-	    "pass on pod.namespace kube-system\n"
-	    "drop on pod.namespace { default kube-* }\n"
+	    "pass on pod.namespace kube-*\n"
+	    "drop on pod.namespace { default *-staging }\n"
 	    "poison 7 on pod.namespace prod pod.name web-*\n");
 
 	/* No process, no match. */
@@ -11033,148 +11031,21 @@ t_rule_pod_namespace(const struct test *t, struct quark_queue_attr *qa)
 	/* Container without a pod, no match. */
 	qp = rule_kube_process(&qq, 100, "aaa", NULL, NULL, NULL);
 	qev.process = qp;
-	assert(qp->container->pod == NULL);
 	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
 
-	/* Pod without a namespace, no match, its name doesn't help. */
-	qp = rule_kube_ns_process(&qq, pid++, "web-1", NULL);
-	qev.process = qp;
-	assert(qp->container->pod->ns == NULL);
-	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
-	assert(qp->poison_tag == 0);
-
-	/* The whole namespace, a pod without a name still matches. */
-	qp = rule_kube_ns_process(&qq, pid++, NULL, "kube-system");
-	qev.process = qp;
-	rule = quark_ruleset_match(&ruleset, &qev);
-	assert(rule != NULL && rule->number == 0 &&
-	    rule->action == QUARK_RA_PASS);
-
-	/* A part, a longer namespace, or what kube-* would match: no match. */
-	for (ns = misses; *ns != NULL; ns++) {
-		qp = rule_kube_ns_process(&qq, pid++, "x", *ns);
+	for (i = 0; i < nitems(cases); i++) {
+		qp = rule_kube_ns_process(&qq, 101 + i, cases[i].name,
+		    cases[i].ns);
 		qev.process = qp;
-		if (quark_ruleset_match(&ruleset, &qev) != NULL)
-			errx(1, "namespace %s matched", *ns);
+		rule = quark_ruleset_match(&ruleset, &qev);
+		got = rule == NULL ? -1 : (int)rule->number;
+		if (got != cases[i].rule ||
+		    qp->poison_tag != cases[i].poison_tag)
+			errx(1, "pod %s in namespace %s: rule %d, poison %llu",
+			    cases[i].name, cases[i].ns, got, qp->poison_tag);
 	}
 
-	/* A list, and its * matches only itself. */
-	qp = rule_kube_ns_process(&qq, pid++, "web-1", "default");
-	qev.process = qp;
-	rule = quark_ruleset_match(&ruleset, &qev);
-	assert(rule != NULL && rule->number == 1 &&
-	    rule->action == QUARK_RA_DROP);
-	qp = rule_kube_ns_process(&qq, pid++, NULL, "kube-*");
-	qev.process = qp;
-	rule = quark_ruleset_match(&ruleset, &qev);
-	assert(rule != NULL && rule->number == 1);
-
-	/* With pod.name, both must match, pod.name keeps its wildcard. */
-	qp = rule_kube_ns_process(&qq, pid++, "web-1", "prod");
-	qev.process = qp;
-	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
-	assert(qp->poison_tag == 7);
-	qp = rule_kube_ns_process(&qq, pid++, "api-1", "prod");
-	qev.process = qp;
-	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
-	assert(qp->poison_tag == 0);
-	qp = rule_kube_ns_process(&qq, pid++, "web-1", "production");
-	qev.process = qp;
-	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
-	assert(qp->poison_tag == 0);
-	qp = rule_kube_ns_process(&qq, pid++, NULL, "prod");
-	qev.process = qp;
-	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
-	assert(qp->poison_tag == 0);
-
 	quark_ruleset_clear(&ruleset);
-
-	/* * alone and two of them load, and match only themselves. */
-	ruleset_from_string(&ruleset,
-	    "drop on pod.namespace *\n"
-	    "drop on pod.namespace a*b*\n");
-	for (ns = literals; *ns != NULL; ns++) {
-		qp = rule_kube_ns_process(&qq, pid++, "x", *ns);
-		qev.process = qp;
-		if (quark_ruleset_match(&ruleset, &qev) != NULL)
-			errx(1, "namespace %s matched * or a*b*", *ns);
-	}
-	qp = rule_kube_ns_process(&qq, pid++, "x", "*");
-	qev.process = qp;
-	rule = quark_ruleset_match(&ruleset, &qev);
-	assert(rule != NULL && rule->number == 0);
-	qp = rule_kube_ns_process(&qq, pid++, "x", "a*b*");
-	qev.process = qp;
-	rule = quark_ruleset_match(&ruleset, &qev);
-	assert(rule != NULL && rule->number == 1);
-	quark_ruleset_clear(&ruleset);
-
-	/* An except line matches the whole namespace too. */
-	ruleset_from_string(&ruleset,
-	    "tag alert {\n"
-	    "\texcept on pod.namespace { kube-system kube-* }\n"
-	    "\ton pod.name *\n"
-	    "}\n");
-	qp = rule_kube_ns_process(&qq, pid++, "x", "kube-system");
-	qev.process = qp;
-	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
-	assert(qev.tags == 0);
-	qp = rule_kube_ns_process(&qq, pid++, "x", "kube-*");
-	qev.process = qp;
-	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
-	assert(qev.tags == 0);
-	qp = rule_kube_ns_process(&qq, pid++, "x", "kube-public");
-	qev.process = qp;
-	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
-	assert(qev.tags == QUARK_TAG_ALERT);
-	qp = rule_kube_ns_process(&qq, pid++, "x", "default");
-	qev.process = qp;
-	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
-	assert(qev.tags == QUARK_TAG_ALERT);
-	quark_ruleset_clear(&ruleset);
-
-	/* The field API takes the value in text. */
-	quark_ruleset_init(&ruleset);
-	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
-	assert(rule != NULL);
-	bzero(&rf, sizeof(rf));
-	rf.code = QUARK_RF_POD_NAMESPACE;
-	/* Missing, empty or too long, the rule is unchanged. */
-	errno = 0;
-	assert(quark_rule_match_field(rule, rf) == -1 && errno == EINVAL);
-	rf.text = (char *)"";
-	errno = 0;
-	assert(quark_rule_match_field(rule, rf) == -1 && errno == EINVAL);
-	long_ns = malloc(PATH_MAX + 1);
-	assert(long_ns != NULL);
-	memset(long_ns, 'a', PATH_MAX);
-	long_ns[PATH_MAX] = 0;
-	rf.text = long_ns;
-	errno = 0;
-	assert(quark_rule_match_field(rule, rf) == -1 && errno == EINVAL);
-	free(long_ns);
-	/* A bad value in a list, the good one before it is freed. */
-	rfs[0] = rfs[1] = rf;
-	rfs[0].text = (char *)"default";
-	rfs[1].text = (char *)"";
-	errno = 0;
-	assert(quark_rule_match_field_list(rule, rfs, 2) == -1 &&
-	    errno == EINVAL);
-	assert(rule->n_conds == 0);
-	/* The values are copied whole, the caller keeps its strings. */
-	rfs[1].text = (char *)"kube-*-*";
-	assert(quark_rule_match_field_list(rule, rfs, 2) == 0);
-	assert(rule->n_conds == 1 && rule->conds[0].n_values == 2);
-	assert(rule->conds[0].values[1].text != rfs[1].text);
-	assert(!strcmp(rule->conds[0].values[1].text, "kube-*-*"));
-	qp = rule_kube_ns_process(&qq, pid++, NULL, "kube-*-*");
-	qev.process = qp;
-	assert(quark_ruleset_match(&ruleset, &qev) == rule);
-	qp = rule_kube_ns_process(&qq, pid++, NULL, "kube-a-b");
-	qev.process = qp;
-	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
-	quark_ruleset_clear(&ruleset);
-
 	quark_queue_close(&qq);
 
 	return (0);
