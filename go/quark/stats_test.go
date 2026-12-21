@@ -25,6 +25,7 @@ func TestStatsConversion(t *testing.T) {
 	cStats.lost = 5<<32 + 13
 	cStats.garbage_collections = 6<<32 + 17
 	cStats.retained_processes = 11<<32 + 37
+	cStats.stale_process_events = 12<<32 + 41
 	cStats.bpf_state_lost = 7<<32 + 19
 	cStats.bpf_metadata_lost = 8<<32 + 23
 	cStats.bpf_retprobe_missed = 9<<32 + 29
@@ -39,6 +40,7 @@ func TestStatsConversion(t *testing.T) {
 		Lost:                  5<<32 + 13,
 		GarbageCollections:    6<<32 + 17,
 		RetainedProcesses:     11<<32 + 37,
+		StaleProcessEvents:    12<<32 + 41,
 		BPFStateLost:          7<<32 + 19,
 		BPFMetadataLost:       8<<32 + 23,
 		BPFRetprobeMissed:     9<<32 + 29,
