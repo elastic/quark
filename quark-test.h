@@ -66,5 +66,6 @@ int t_rule_process_interactive(const struct test *,
     struct quark_queue_attr *);
 int t_rule_process_tty(const struct test *, struct quark_queue_attr *);
 int t_rule_file(const struct test *, struct quark_queue_attr *);
+int t_rule_file_ops(const struct test *, struct quark_queue_attr *);
 
 #endif

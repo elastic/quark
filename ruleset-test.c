@@ -23,6 +23,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <cjson/cJSON.h>
+
 #include "quark.h"
 #include "quark-test.h"
 #include "rule_fields.h"
@@ -4269,6 +4271,171 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 			quark_ruleset_clear(&ruleset);
 		}
 	}
+
+	return (0);
+}
+
+/* The next file event of ours under dir, which must be of path */
+static const struct quark_event *
+drain_file_under(struct quark_queue *qq, const char *dir, const char *path)
+{
+	const struct quark_event	*qev;
+
+	for (;;) {
+		qev = drain_for_pid(qq, getpid());
+		if (qev->file == NULL ||
+		    strncmp(qev->file->path, dir, strlen(dir)) != 0)
+			continue;
+		if (strcmp(qev->file->path, path) != 0)
+			errx(1, "file event of %s, want %s", qev->file->path,
+			    path);
+		return (qev);
+	}
+}
+
+/*
+ * The ECS file.path and file.Ext.original.path of qev are the texts that
+ * file.path and file.old_path match
+ */
+static void
+expect_ecs_paths(struct quark_queue *qq, const struct quark_event *qev)
+{
+	cJSON	*json, *file, *path, *old_path;
+	char	*ecs = NULL;
+	size_t	 ecs_len = 0;
+
+	if (quark_event_to_ecs(qq, qev, &ecs, &ecs_len) == -1)
+		err(1, "quark_event_to_ecs");
+	if ((json = cJSON_Parse(ecs)) == NULL)
+		errx(1, "bad json:\n%s", ecs);
+	file = cJSON_GetObjectItemCaseSensitive(json, "file");
+	path = cJSON_GetObjectItemCaseSensitive(file, "path");
+	old_path = cJSON_GetObjectItemCaseSensitive(
+	    cJSON_GetObjectItemCaseSensitive(
+	    cJSON_GetObjectItemCaseSensitive(file, "Ext"), "original"), "path");
+	if (!cJSON_IsString(path) || !cJSON_IsString(old_path))
+		errx(1, "no paths in:\n%s", ecs);
+	expect_rule("ecs", qev, 1, "file.path \"%s\" file.old_path \"%s\"",
+	    path->valuestring, old_path->valuestring);
+	expect_rule("ecs", qev, 0, "file.old_path \"%s\"", path->valuestring);
+	cJSON_Delete(json);
+	free(ecs);
+}
+
+/*
+ * The file fields on the events of real file operations, one event each
+ * with QQ_MIN_AGG. A link and a rename have the paths of their ECS output.
+ */
+int
+t_rule_file_ops(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	char				 dir[] = "/tmp/quark-test.XXXXXX";
+	char				 exe[64], lnk[64], moved[64];
+	char				 sub[64], submoved[64];
+	char				 sym[64], symmoved[64];
+	mode_t				 omask;
+	int				 fd;
+
+	if (mkdtemp(dir) == NULL)
+		err(1, "mkdtemp");
+	snprintf(exe, sizeof(exe), "%s/exe", dir);
+	snprintf(lnk, sizeof(lnk), "%s/link", dir);
+	snprintf(moved, sizeof(moved), "%s/moved", dir);
+	snprintf(sub, sizeof(sub), "%s/sub", dir);
+	snprintf(submoved, sizeof(submoved), "%s/submoved", dir);
+	snprintf(sym, sizeof(sym), "%s/sym", dir);
+	snprintf(symmoved, sizeof(symmoved), "%s/symmoved", dir);
+	/* Before the queue, so they give no event */
+	if (mkdir(sub, 0755) == -1)
+		err(1, "mkdir");
+	if (symlink(exe, sym) == -1)
+		err(1, "symlink");
+
+	/* No write events: an open for write and a truncate tell content */
+	qa->flags |= QQ_FILE | QQ_MIN_AGG;
+	qa->file_events = QQ_FE_OPEN_WRITE | QQ_FE_TRUNCATE | QQ_FE_CHMOD |
+	    QQ_FE_CHOWN | QQ_FE_LINK;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	omask = umask(022);
+	if ((fd = open(exe, O_CREAT | O_EXCL | O_WRONLY, 0755)) == -1)
+		err(1, "open %s", exe);
+	umask(omask);
+	close(fd);
+	qev = drain_file_under(&qq, dir, exe);
+	expect_rule("create", qev, 1,
+	    "file.operation create file.executable true file.type file");
+	expect_rule("create", qev, 0,
+	    "file.operation { modify delete rename link }");
+	expect_rule("create", qev, 0, "file.old_path *");
+
+	if ((fd = open(exe, O_WRONLY)) == -1)
+		err(1, "open %s", exe);
+	close(fd);
+	qev = drain_file_under(&qq, dir, exe);
+	expect_rule("open", qev, 1,
+	    "file.operation modify file.change open_write");
+	expect_rule("open", qev, 0, "file.change { content perms owner }");
+
+	if (truncate(exe, 1) == -1)
+		err(1, "truncate");
+	qev = drain_file_under(&qq, dir, exe);
+	expect_rule("truncate", qev, 1, "file.change content");
+	expect_rule("truncate", qev, 0,
+	    "file.change { open_write perms owner }");
+
+	if (chmod(exe, 0644) == -1)
+		err(1, "chmod");
+	qev = drain_file_under(&qq, dir, exe);
+	expect_rule("chmod", qev, 1, "file.change perms file.executable false");
+	expect_rule("chmod", qev, 0,
+	    "file.change { open_write content owner }");
+	if (chmod(exe, 0755) == -1)
+		err(1, "chmod");
+	qev = drain_file_under(&qq, dir, exe);
+	expect_rule("chmod", qev, 1, "file.change perms file.executable true");
+
+	if (chown(exe, getuid(), getgid()) == -1)
+		err(1, "chown");
+	qev = drain_file_under(&qq, dir, exe);
+	expect_rule("chown", qev, 1, "file.change owner");
+	expect_rule("chown", qev, 0,
+	    "file.change { open_write content perms }");
+
+	if (link(exe, lnk) == -1)
+		err(1, "link");
+	qev = drain_file_under(&qq, dir, lnk);
+	expect_rule("link", qev, 1, "file.operation link file.old_path \"%s\"",
+	    exe);
+	expect_ecs_paths(&qq, qev);
+
+	if (rename(exe, moved) == -1)
+		err(1, "rename");
+	qev = drain_file_under(&qq, dir, moved);
+	expect_rule("rename", qev, 1,
+	    "file.operation rename file.executable true file.type file");
+	expect_ecs_paths(&qq, qev);
+
+	if (rename(sub, submoved) == -1)
+		err(1, "rename");
+	qev = drain_file_under(&qq, dir, submoved);
+	expect_rule("rename dir", qev, 1,
+	    "file.operation rename file.executable true file.type dir");
+	expect_rule("rename dir", qev, 0,
+	    "file.operation rename file.executable true file.type file");
+
+	if (rename(sym, symmoved) == -1)
+		err(1, "rename");
+	qev = drain_file_under(&qq, dir, symmoved);
+	expect_rule("rename symlink", qev, 1, "file.type symlink");
+	quark_queue_close(&qq);
+
+	if (unlink(lnk) == -1 || unlink(moved) == -1 ||
+	    unlink(symmoved) == -1 || rmdir(submoved) == -1 || rmdir(dir) == -1)
+		err(1, "clean up %s", dir);
 
 	return (0);
 }
