@@ -1595,7 +1595,6 @@ bpf_telemetry_attach(struct bpf_queue *bqq)
 {
 	struct bpf_telemetry_boundary *boundary;
 	size_t i;
-	long error;
 
 	for (i = 0; i < bqq->bpf_boundary_count; i++) {
 		boundary = &bqq->bpf_boundary[i];
@@ -1609,11 +1608,7 @@ bpf_telemetry_attach(struct bpf_queue *bqq)
 		bqq->bpf_entry[i] = bpf_program__attach_kprobe(
 		    bpf_boundary_program(bqq->probes, boundary->abi), false,
 		    boundary->symbol);
-		error = libbpf_get_error(bqq->bpf_entry[i]);
-		if (bqq->bpf_entry[i] == NULL || error != 0) {
-			bqq->bpf_entry[i] = NULL;
-			if (error != 0)
-				errno = (int)-error;
+		if (bqq->bpf_entry[i] == NULL) {
 			qwarn("QQ_BPF: required entry hook %s", boundary->symbol);
 			return (-1);
 		}
@@ -1661,10 +1656,6 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 	 */
 	btf_path = getenv("QUARK_BTF_PATH");
 	btf = btf_path ? btf__parse(btf_path, NULL) : btf__load_vmlinux_btf();
-	if (libbpf_get_error(btf) != 0) {
-		errno = (int)-libbpf_get_error(btf);
-		btf = NULL;
-	}
 	if (btf == NULL) {
 		qwarn("load kernel BTF%s%s", btf_path ? " from " : "",
 		    btf_path ? btf_path : "");
