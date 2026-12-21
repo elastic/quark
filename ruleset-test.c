@@ -4152,7 +4152,7 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_event	 qev;
 	struct quark_file	 file;
 	struct quark_ruleset	 ruleset;
-	char			 rules[128];
+	char			 rules[128], what[32];
 	size_t			 i, j;
 	const int		 backends[] = { QQ_KPROBE, QQ_NOVA };
 	const struct {
@@ -4242,8 +4242,8 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		file.mode = cases[i].mode;
 		if (file.op_mask & (QUARK_FILE_OP_MOVE | QUARK_FILE_OP_LINK))
 			file.old_path = "/a/x";
-		expect_rule("file", &qev, cases[i].want, "%s",
-		    cases[i].fields);
+		snprintf(what, sizeof(what), "case %zu", i);
+		expect_rule(what, &qev, cases[i].want, "%s", cases[i].fields);
 	}
 
 	/* No data, no file, or a backend other than EBPF */
