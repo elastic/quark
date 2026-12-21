@@ -37,7 +37,10 @@ struct bpf_queue {
 	struct ring_buffer	*ringbuf;
 	struct bpf_telemetry_boundary bpf_boundary[2];
 	size_t bpf_boundary_count;
+	int bpf_trampoline;
+	struct bpf_program *bpf_fexit_program[2];
 	struct bpf_link *bpf_entry[2];
+	struct bpf_link *bpf_exit[2];
 	struct bpf_telemetry_retprobe *bpf_return[2];
 };
 
@@ -1558,14 +1561,64 @@ bpf_boundary_program(struct bpf_probes *p, enum bpf_telemetry_abi abi)
 }
 
 static int
-bpf_telemetry_prepare(struct bpf_queue *bqq, struct btf *btf)
+bpf_trampoline_prepare(struct bpf_queue *bqq, struct btf *btf, size_t i)
+{
+	struct bpf_telemetry_boundary *boundary = &bqq->bpf_boundary[i];
+	struct bpf_telemetry_trampoline_layout layout;
+	struct bpf_probes *p = bqq->probes;
+	struct bpf_program *entry = p->progs.bpf_call_fentry;
+	struct bpf_program *exit;
+
+	if (bpf_telemetry_trampoline_layout(btf, boundary, &layout) == -1) {
+		qwarn("BPF trampoline signature %s", boundary->symbol);
+		return (-1);
+	}
+	switch (layout.result_slot) {
+	case 1:
+		exit = p->progs.bpf_call_fexit1;
+		break;
+	case 3:
+		exit = p->progs.bpf_call_fexit3;
+		break;
+	case 4:
+		exit = p->progs.bpf_call_fexit4;
+		break;
+	case 7:
+		exit = p->progs.bpf_call_fexit7;
+		break;
+	default:
+		return (errno = EOPNOTSUPP, -1);
+	}
+#if defined(__x86_64__)
+	if (boundary->abi == BPF_TELEMETRY_ABI_X86_COMPAT) {
+		entry = p->progs.bpf_call_fentry_compat;
+		exit = p->progs.bpf_call_fexit_compat;
+	}
+#endif
+	if (boundary->abi != BPF_TELEMETRY_ABI_X86_COMPAT)
+		p->rodata->bpf_trampoline_wrapper =
+		    boundary->abi != BPF_TELEMETRY_ABI_DIRECT;
+	bqq->bpf_fexit_program[i] = exit;
+	if (bpf_program__set_attach_target(entry, 0, boundary->symbol) != 0 ||
+	    bpf_program__set_attach_target(exit, 0, boundary->symbol) != 0)
+		return (-1);
+	bpf_program__set_autoload(entry, true);
+	bpf_program__set_autoload(exit, true);
+	/* Attach the pair manually, return first, as for the kprobe adapter. */
+	bpf_program__set_autoattach(entry, false);
+	bpf_program__set_autoattach(exit, false);
+	return (0);
+}
+
+static int
+bpf_telemetry_prepare(struct bpf_queue *bqq, struct btf *btf, int trampoline)
 {
 	struct bpf_probes *p = bqq->probes;
 	struct bpf_program *entry;
 	size_t i;
 
-	/* All the BPF telemetry hooks are kprobes. */
-	if (!kprobes_enabled()) {
+	/* All the hooks of the kprobe adapter are kprobes. */
+	if (!trampoline && !kprobes_enabled()) {
 		qwarnx("QQ_BPF: kprobes are disabled");
 		return (errno = EOPNOTSUPP, -1);
 	}
@@ -1574,18 +1627,30 @@ bpf_telemetry_prepare(struct bpf_queue *bqq, struct btf *btf)
 		qwarn("QQ_BPF: required operation/security hooks unavailable");
 		return (-1);
 	}
+	bqq->bpf_trampoline = trampoline;
 	for (i = 0; i < bqq->bpf_boundary_count; i++) {
+		qdebugx("BPF operation boundary %s (%s)", bqq->bpf_boundary[i].symbol,
+		    trampoline ? "fentry/fexit" : "kprobe/kretprobe");
+		if (trampoline) {
+			if (bpf_trampoline_prepare(bqq, btf, i) == -1)
+				return (-1);
+			continue;
+		}
 		entry = bpf_boundary_program(p, bqq->bpf_boundary[i].abi);
 		if (entry == NULL)
 			return (errno = EOPNOTSUPP, -1);
 		bpf_program__set_autoload(entry, true);
 		bpf_program__set_autoattach(entry, false);
-		qdebugx("BPF operation boundary %s", bqq->bpf_boundary[i].symbol);
 	}
-	bpf_program__set_autoload(p->progs.bpf_call_exit, true);
-	bpf_program__set_autoattach(p->progs.bpf_call_exit, false);
-	bpf_program__set_autoload(p->progs.bpf_load__security, true);
-	bpf_program__set_autoload(p->progs.bpf_load__prog, true);
+	if (trampoline) {
+		bpf_program__set_autoload(p->progs.bpf_load_fentry_security, true);
+		bpf_program__set_autoload(p->progs.bpf_load_fentry_prog, true);
+	} else {
+		bpf_program__set_autoload(p->progs.bpf_call_exit, true);
+		bpf_program__set_autoattach(p->progs.bpf_call_exit, false);
+		bpf_program__set_autoload(p->progs.bpf_load__security, true);
+		bpf_program__set_autoload(p->progs.bpf_load__prog, true);
+	}
 	bpf_program__set_autoload(p->progs.bpf_call_task_exit, true);
 	return (0);
 }
@@ -1594,20 +1659,36 @@ static int
 bpf_telemetry_attach(struct bpf_queue *bqq)
 {
 	struct bpf_telemetry_boundary *boundary;
+	struct bpf_program *entry, *exit;
 	size_t i;
 
 	for (i = 0; i < bqq->bpf_boundary_count; i++) {
 		boundary = &bqq->bpf_boundary[i];
 		/* Arm the return before the entry to avoid stranded startup frames. */
-		if (bpf_telemetry_retprobe_attach(&bqq->bpf_return[i],
-		    bqq->probes->progs.bpf_call_exit, boundary->symbol,
-		    QUARK_BPF_RETPROBE_MAXACTIVE) == -1) {
-			qwarn("QQ_BPF: required return hook %s", boundary->symbol);
-			return (-1);
+		if (bqq->bpf_trampoline) {
+			entry = bqq->probes->progs.bpf_call_fentry;
+			exit = bqq->bpf_fexit_program[i];
+#if defined(__x86_64__)
+			if (boundary->abi == BPF_TELEMETRY_ABI_X86_COMPAT)
+				entry = bqq->probes->progs.bpf_call_fentry_compat;
+#endif
+			bqq->bpf_exit[i] = bpf_program__attach_trace(exit);
+			if (bqq->bpf_exit[i] == NULL) {
+				qwarn("QQ_BPF: required fexit hook %s", boundary->symbol);
+				return (-1);
+			}
+			bqq->bpf_entry[i] = bpf_program__attach_trace(entry);
+		} else {
+			if (bpf_telemetry_retprobe_attach(&bqq->bpf_return[i],
+			    bqq->probes->progs.bpf_call_exit, boundary->symbol,
+			    QUARK_BPF_RETPROBE_MAXACTIVE) == -1) {
+				qwarn("QQ_BPF: required return hook %s", boundary->symbol);
+				return (-1);
+			}
+			bqq->bpf_entry[i] = bpf_program__attach_kprobe(
+			    bpf_boundary_program(bqq->probes, boundary->abi), false,
+			    boundary->symbol);
 		}
-		bqq->bpf_entry[i] = bpf_program__attach_kprobe(
-		    bpf_boundary_program(bqq->probes, boundary->abi), false,
-		    boundary->symbol);
 		if (bqq->bpf_entry[i] == NULL) {
 			qwarn("QQ_BPF: required entry hook %s", boundary->symbol);
 			return (-1);
@@ -1617,7 +1698,7 @@ bpf_telemetry_attach(struct bpf_queue *bqq)
 }
 
 static int
-bpf_queue_open1(struct quark_queue *qq, int use_fentry,
+bpf_queue_open1(struct quark_queue *qq, int use_fentry, int bpf_fentry,
     const struct link_kallsyms *ks, bool *bpf_failure)
 {
 	int				 harden;
@@ -1984,7 +2065,7 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 		bpf_program__set_autoload(p->progs.module_load, 1);
 
 	if (qq->flags & QQ_BPF) {
-		if (bpf_telemetry_prepare(bqq, btf) == -1) {
+		if (bpf_telemetry_prepare(bqq, btf, bpf_fentry) == -1) {
 			*bpf_failure = true;
 			goto fail;
 		}
@@ -2223,14 +2304,41 @@ fail:
 	return (-1);
 }
 
+/* Retry unrelated fentry hooks without repeating a failed BPF attachment. */
+static int
+bpf_queue_open_adapter(struct quark_queue *qq, int bpf_fentry,
+    const struct link_kallsyms *ks)
+{
+	bool bpf_failure;
+
+	if (bpf_queue_open1(qq, 1, bpf_fentry, ks, &bpf_failure) == 0)
+		return (0);
+	if (bpf_failure)
+		return (-1);
+	qwarn("bpf_queue_open failed with fentry, trying other probes as kprobes");
+	return (bpf_queue_open1(qq, 0, bpf_fentry, ks, &bpf_failure));
+}
+
 int
 bpf_queue_open(struct quark_queue *qq)
 {
 	struct link_kallsyms	ks;
+	const char		*adapter;
+	int			bpf_fentry = 1, forced = 0;
 	bool			bpf_failure;
 
 	if ((qq->flags & QQ_EBPF) == 0)
 		return (errno = ENOTSUP, -1);
+
+	/* Diagnostic override: a forced adapter must never silently fall back. */
+	adapter = (qq->flags & QQ_BPF) ? getenv("QUARK_BPF_ADAPTER") : NULL;
+	if (adapter != NULL && strcmp(adapter, "auto") != 0) {
+		forced = 1;
+		if (strcmp(adapter, "kprobe") == 0)
+			bpf_fentry = 0;
+		else if (strcmp(adapter, "trampoline") != 0)
+			return (errno = EINVAL, -1);
+	}
 
 	/* Once for all the attempts, a static cache would race between queues */
 	ks.ok = 0;
@@ -2239,25 +2347,18 @@ bpf_queue_open(struct quark_queue *qq)
 	    "linkat") == 0)
 		ks.ok = 1;
 
-	/*
-	 * QUARK_BPF_KPROBE skips fentry and loads only the kprobe programs.
-	 * Tests use it to exercise the kprobe fallback on kernels where fentry
-	 * works.
-	 */
 	if (getenv("QUARK_BPF_KPROBE") != NULL) {
+		if (forced && bpf_fentry)
+			return (errno = EINVAL, -1);
 		qdebugx("QUARK_BPF_KPROBE is set, not trying fentry");
-		return (bpf_queue_open1(qq, 0, &ks, &bpf_failure));
+		return (bpf_queue_open1(qq, 0, 0, &ks, &bpf_failure));
 	}
-
-	if (bpf_queue_open1(qq, 1, &ks, &bpf_failure) == -1) {
-		/* BPF telemetry uses the same kprobes in both attempts. */
-		if (bpf_failure)
-			return (-1);
-		qwarn("bpf_queue_open failed with fentry, trying kprobe");
-		return (bpf_queue_open1(qq, 0, &ks, &bpf_failure));
-	}
-
-	return (0);
+	if (bpf_queue_open_adapter(qq, bpf_fentry, &ks) == 0)
+		return (0);
+	if (!(qq->flags & QQ_BPF) || forced)
+		return (-1);
+	qwarn("BPF trampolines unavailable, trying kprobe/kretprobe adapter");
+	return (bpf_queue_open_adapter(qq, 0, &ks));
 }
 
 static int
@@ -2286,7 +2387,7 @@ bpf_queue_update_retprobe_stats(struct quark_queue *qq)
 	size_t i;
 
 	qq->stats.bpf_retprobe_stats_valid = 0;
-	for (i = 0; i < bqq->bpf_boundary_count; i++) {
+	for (i = 0; !bqq->bpf_trampoline && i < bqq->bpf_boundary_count; i++) {
 		if (bpf_telemetry_retprobe_missed(bqq->bpf_return[i], &missed) == -1) {
 			qwarn("BPF telemetry return-probe statistics unavailable");
 			return (-1);
@@ -2294,7 +2395,8 @@ bpf_queue_update_retprobe_stats(struct quark_queue *qq)
 		total += missed;
 	}
 	qq->stats.bpf_retprobe_missed = total;
-	qq->stats.bpf_retprobe_stats_valid = bqq->bpf_boundary_count != 0;
+	qq->stats.bpf_retprobe_stats_valid =
+	    bqq->bpf_boundary_count != 0 && !bqq->bpf_trampoline;
 	return (0);
 }
 
@@ -2359,6 +2461,7 @@ bpf_queue_close(struct quark_queue *qq)
 		return;
 	for (i = 0; i < nitems(bqq->bpf_entry); i++) {
 		bpf_link__destroy(bqq->bpf_entry[i]);
+		bpf_link__destroy(bqq->bpf_exit[i]);
 		bpf_telemetry_retprobe_detach(bqq->bpf_return[i]);
 	}
 	if (bqq->probes != NULL) {
