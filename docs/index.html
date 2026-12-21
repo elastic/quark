@@ -28,6 +28,7 @@
   <li><a href="#BUILDING">BUILDING</a></li>
   <li><a href="#LINKING">LINKING</a></li>
   <li><a href="#TESTING">TESTING</a></li>
+  <li><a href="#RELEASING">RELEASING</a></li>
   <li><a href="#INCLUDED_BINARIES">INCLUDED BINARIES</a></li>
   <li><a href="#CONVENTIONS">CONVENTIONS</a></li>
   <li><a href="#BASIC_USAGE">BASIC USAGE</a></li>
@@ -334,6 +335,25 @@ The guest has 512 MiB of memory unless <code class="Ev">KRUN_MEM</code> sets
     folder to ensure probe compatibility.</p>
 </section>
 <section class="Sh">
+<h1 class="Sh" id="RELEASING"><a class="permalink" href="#RELEASING">RELEASING</a></h1>
+<p class="Pp">This example shows how to release 0.12 and start development on
+    0.13.</p>
+<ol class="Bl-enum">
+  <li>In a pull request to <code class="Li">main</code>, change
+      <code class="Dv">QUARK_VERSION</code> in <span class="Pa">quark.h</span>
+      from 0.12a to 0.12, update <span class="Pa">CHANGES</span>, and run
+      <code class="Cm">make docs</code>. Commit any documentation changes and
+      merge once CI passes.</li>
+  <li><a class="Lk" href="https://github.com/elastic/quark/releases/new">Draft a
+      new release</a> on GitHub. Create the tag <code class="Li">v0.12</code> at
+      the release commit on <code class="Li">main</code>. Generate notes from
+      the previous stable tag, review them and publish
+      <code class="Li">v0.12</code> as the latest release.</li>
+  <li>In a follow-up pull request, bump <code class="Dv">QUARK_VERSION</code> to
+      0.13a for the next development cycle.</li>
+</ol>
+</section>
+<section class="Sh">
 <h1 class="Sh" id="INCLUDED_BINARIES"><a class="permalink" href="#INCLUDED_BINARIES">INCLUDED
   BINARIES</a></h1>
 <p class="Pp"><a class="Xr" href="quark-mon.8.html">quark-mon(8)</a> is a
@@ -487,7 +507,7 @@ main(void)
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 4, 2026</td>
+    <td class="foot-date">December 21, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
