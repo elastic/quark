@@ -4297,6 +4297,17 @@ sproc_net_tcp(struct quark_queue *qq, int af, struct sproc_socket_by_inode *by_i
 	return (ret);
 }
 
+/*
+ * A NULL comparator lets newer glibc return FTS_NSOK for all children instead of
+ * stat'ing them, which makes the FTS_D check below skip every process. Any
+ * comparator makes fts stat them.
+ */
+static int
+sproc_fts_cmp(const FTSENT **a, const FTSENT **b)
+{
+	return (0);
+}
+
 static int
 sproc_scrape_processes(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode)
 {
@@ -4305,7 +4316,7 @@ sproc_scrape_processes(struct quark_queue *qq, struct sproc_socket_by_inode *by_
 	int	 dfd, rootfd;
 	char	*argv[] = { "/proc", NULL };
 
-	if ((tree = fts_open(argv, FTS_NOCHDIR, NULL)) == NULL)
+	if ((tree = fts_open(argv, FTS_NOCHDIR, sproc_fts_cmp)) == NULL)
 		return (-1);
 	if ((rootfd = open(argv[0], O_PATH)) == -1) {
 		fts_close(tree);
