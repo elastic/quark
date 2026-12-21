@@ -10999,7 +10999,9 @@ t_rule_pod_namespace(const struct test *t, struct quark_queue_attr *qa)
 		if (got != cases[i].rule ||
 		    qp->poison_tag != cases[i].poison_tag)
 			errx(1, "pod %s in namespace %s: rule %d, poison %llu",
-			    cases[i].name, cases[i].ns, got, qp->poison_tag);
+			    cases[i].name ? cases[i].name : "without a name",
+			    cases[i].ns ? cases[i].ns : "none", got,
+			    qp->poison_tag);
 	}
 
 	quark_ruleset_clear(&ruleset);
