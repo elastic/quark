@@ -2616,6 +2616,9 @@ file_op_mask_str(u32 op_mask, char *buf, size_t len)
 		case QUARK_FILE_OP_MODIFY:
 			s = "MODIFY";
 			break;
+		case QUARK_FILE_OP_LINK:
+			s = "LINK";
+			break;
 		default:
 			s = "INVALID";
 			break;
@@ -5431,7 +5434,10 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	qq->cache_grace_time = MS_TO_NS(qa->cache_grace_time);
 	qq->hold_time = qa->hold_time;
 	qq->max_env = qa->max_env;
-	qq->file_events = qa->file_events != 0 ? qa->file_events : QQ_FE_DEFAULT;
+	/* Only QQ_FILE on EBPF has file events, no class is collected otherwise */
+	if ((qa->flags & (QQ_FILE | QQ_EBPF)) == (QQ_FILE | QQ_EBPF))
+		qq->file_events = qa->file_events != 0 ?
+		    qa->file_events : QQ_FE_DEFAULT;
 	qq->ruleset = qa->ruleset;
 	qq->length = 0;
 	qq->epollfd = -1;
@@ -5771,6 +5777,12 @@ quark_can_aggregate_file(struct quark_queue *qq,
 	 * make it possible to hide stuff.
 	 */
 	if (pf->op_mask & (QUARK_FILE_OP_REMOVE|QUARK_FILE_OP_MOVE))
+		return (0);
+	/*
+	 * A link never merges, or raw_event_file() would drop its old_path.
+	 * The last check refuses one already, this one only says so.
+	 */
+	if ((pf->op_mask | cf->op_mask) & QUARK_FILE_OP_LINK)
 		return (0);
 	if ((pf->op_mask & (QUARK_FILE_OP_CREATE|QUARK_FILE_OP_MODIFY)) &&
 	    (cf->op_mask & (QUARK_FILE_OP_MODIFY|QUARK_FILE_OP_REMOVE)))
