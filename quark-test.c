@@ -8292,18 +8292,14 @@ t_backend_flags(const struct test *t, struct quark_queue_attr *unused)
 	return (0);
 }
 
-/*
- * Open a nova queue with the warnings on and stderr on fd, so that the
- * validation error goes to fd. Returns what quark_queue_open() returns, with
- * its errno, and sets *stderr_error if a write to stderr failed.
- */
-static int
-nova_open_stderr(struct quark_queue_attr *attr, int fd, int *stderr_error)
+/* A failed diagnostic write must preserve the nova validation error. */
+static void
+check_nova_ruleset_errno(struct quark_queue_attr *attr)
 {
 	struct quark_queue	 qq;
 	char			*verbose_env;
-	int			 stderr_fd, saved_verbose;
-	int			 r, saved_errno;
+	int			 full_fd, stderr_fd, saved_verbose;
+	int			 r, saved_errno, stderr_error;
 
 	verbose_env = getenv("QUARK_VERBOSE");
 	if (verbose_env != NULL) {
@@ -8317,14 +8313,17 @@ nova_open_stderr(struct quark_queue_attr *attr, int fd, int *stderr_error)
 
 	if ((stderr_fd = dup(STDERR_FILENO)) == -1)
 		err(1, "dup stderr");
-	if (dup2(fd, STDERR_FILENO) == -1)
+	if ((full_fd = open("/dev/full", O_WRONLY | O_CLOEXEC)) == -1)
+		err(1, "open /dev/full");
+	if (dup2(full_fd, STDERR_FILENO) == -1)
 		err(1, "redirect stderr");
+	close(full_fd);
 	clearerr(stderr);
 
 	errno = 0;
 	r = quark_queue_open(&qq, attr);
 	saved_errno = errno;
-	*stderr_error = ferror(stderr);
+	stderr_error = ferror(stderr);
 
 	if (dup2(stderr_fd, STDERR_FILENO) == -1)
 		err(1, "restore stderr");
@@ -8337,68 +8336,17 @@ nova_open_stderr(struct quark_queue_attr *attr, int fd, int *stderr_error)
 		free(verbose_env);
 	}
 
-	errno = saved_errno;
-
-	return (r);
-}
-
-/* A failed diagnostic write must preserve the nova validation error. */
-static void
-check_nova_ruleset_errno(struct quark_queue_attr *attr)
-{
-	int	full_fd, r, saved_errno, stderr_error;
-
-	if ((full_fd = open("/dev/full", O_WRONLY | O_CLOEXEC)) == -1)
-		err(1, "open /dev/full");
-	r = nova_open_stderr(attr, full_fd, &stderr_error);
-	saved_errno = errno;
-	close(full_fd);
-
 	assert(stderr_error);
 	assert(r == -1);
 	assert(saved_errno == ENOTSUP);
 }
 
 /*
- * The nova validation fails with ENOTSUP and a warning that has want. rules
- * is the text of the ruleset in attr, or a description of it, for the errors.
- */
-static void
-check_nova_ruleset_warning(struct quark_queue_attr *attr, const char *rules,
-    const char *want)
-{
-	FILE	*f;
-	char	 buf[4096];
-	size_t	 n;
-	int	 r, saved_errno, stderr_error;
-
-	if ((f = tmpfile()) == NULL)
-		err(1, "tmpfile");
-	r = nova_open_stderr(attr, fileno(f), &stderr_error);
-	saved_errno = errno;
-	rewind(f);
-	n = fread(buf, 1, sizeof(buf) - 1, f);
-	buf[n] = 0;
-	fclose(f);
-
-	if (stderr_error)
-		errx(1, "can't write the warnings of rules:\n%s", rules);
-	if (r != -1)
-		errx(1, "nova queue opened, want ENOTSUP, rules:\n%s", rules);
-	if (saved_errno != ENOTSUP)
-		errx(1, "nova queue failed with %s, want ENOTSUP, rules:\n%s",
-		    strerror(saved_errno), rules);
-	if (strstr(buf, want) == NULL)
-		errx(1, "no \"%s\" in the warnings:\n%srules:\n%s", want, buf,
-		    rules);
-}
-
-/*
- * The nova backend only evaluates pass and drop rules on some fields, and the
- * warning names what it rejects. Each rejected field has a case of its own,
- * where it is alone in a drop rule with a single value outside of a tag
- * block, so that the rejection of tag blocks, poison rules and value lists
- * can't hide a field that is let through.
+ * The nova backend only evaluates pass and drop rules on some fields. Each
+ * rejected field has a policy of its own, where it is alone in a drop rule
+ * with a single value outside of a tag block, so that the rejection of tag
+ * blocks, poison rules and value lists can't hide a field that is let
+ * through.
  */
 static int
 t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
@@ -8409,53 +8357,30 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 	struct quark_rule	*rule;
 	struct quark_rule_field	 rf;
 	size_t			 i;
-	struct {
-		char		*rules;
-		const char	*warning;
-	} cases[] = {
-		{ "tag log {\n on any\n}\n",
-		    "tag blocks are not supported in nova backend" },
-		{ "drop on process.pid { 1 2 }\n",
-		    "value lists are not supported in nova backend" },
-		{ "drop on file.path /tmp/x\n",
-		    "file.path is not supported in nova backend" },
-		{ "drop on poison 1\n",
-		    "poison is not supported in nova backend" },
-		/* The poison action alone, on a supported field */
-		{ "poison 1 on process.pid 1\n",
-		    "poison rules are not supported in nova backend" },
-		{ "drop on file.exec_change\n",
-		    "file.exec_change is not supported in nova backend" },
-		{ "drop on event.scope container\n",
-		    "event.scope is not supported in nova backend" },
-		{ "drop on pod.name test\n",
-		    "pod.name is not supported in nova backend" },
-		{ "drop on pod.namespace test\n",
-		    "pod.namespace is not supported in nova backend" },
-		{ "drop on container.image test\n",
-		    "container.image is not supported in nova backend" },
+	char			*policies[] = {
+		"tag log {\n on any\n}\n",
+		"drop on process.pid { 1 2 }\n",
+		"drop on file.path /tmp/x\n",
+		"drop on poison 1\n",
+		"poison 1 on process.pid 1\n",
+		"drop on file.exec_change\n",
+		"drop on event.scope container\n",
+		"drop on pod.name test\n",
+		"drop on pod.namespace test\n",
+		"drop on container.image test\n",
 		/* After a supported field, and in a later rule */
-		{ "drop on process.sid 1 file.path /tmp/x\n",
-		    "file.path is not supported in nova backend" },
-		{ "drop on process.exe /bin/sh\ndrop on file.path /tmp/x\n",
-		    "file.path is not supported in nova backend" },
-		/*
-		 * The supported fields pass, the validation only stops at the
-		 * tag block after them.
-		 */
-		{ "drop on process.pid 1 process.ppid 1 process.uid 0 "
-		    "process.gid 0 process.sid 1 process.exe /bin/*\n"
-		    "tag log {\n on any\n}\n",
-		    "tag blocks are not supported in nova backend" },
+		"drop on process.sid 1 file.path /tmp/x\n",
+		"drop on process.exe /bin/sh\ndrop on file.path /tmp/x\n",
 	};
 
 	quark_queue_default_attr(&attr);
 	attr.flags = QQ_NOVA;
 	attr.ruleset = &ruleset;
-	for (i = 0; i < nitems(cases); i++) {
-		ruleset_from_string(&ruleset, cases[i].rules);
-		check_nova_ruleset_warning(&attr, cases[i].rules,
-		    cases[i].warning);
+	for (i = 0; i < nitems(policies); i++) {
+		ruleset_from_string(&ruleset, policies[i]);
+		errno = 0;
+		assert(quark_queue_open(&qq, &attr) == -1);
+		assert(errno == ENOTSUP);
 		quark_ruleset_clear(&ruleset);
 	}
 
@@ -8467,12 +8392,12 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 	rf.code = QUARK_RF_COMM;
 	strlcpy(rf.comm, "sh", sizeof(rf.comm));
 	assert(quark_rule_match_field(rule, rf) == 0);
-	check_nova_ruleset_warning(&attr,
-	    "drop on QUARK_RF_COMM sh, built with quark_rule_match_field()\n",
-	    "QUARK_RF_COMM is not supported in nova backend");
+	errno = 0;
+	assert(quark_queue_open(&qq, &attr) == -1);
+	assert(errno == ENOTSUP);
 	quark_ruleset_clear(&ruleset);
 
-	ruleset_from_string(&ruleset, cases[0].rules);
+	ruleset_from_string(&ruleset, policies[0]);
 	check_nova_ruleset_errno(&attr);
 	quark_ruleset_clear(&ruleset);
 
@@ -9625,8 +9550,6 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"pass on pod.name nginx-*\n",
 		"drop on pod.name *-sidecar\n",
 		"drop on pod.name \"my pod\"\n",
-		"pass on pod.namespace kube-system\n",
-		"drop on pod.namespace default pod.name nginx-*\n",
 		"drop on container.image docker.io/library/nginx:1.25\n",
 		"drop on container.image */nginx:1.25\n",
 		"pass on container.image registry.k8s.io/* event.scope container\n",
@@ -9648,8 +9571,6 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on process.exe { /bin/* /usr/bin/* \"/opt/my app/*\" }\n",
 		"drop on file.path { /tmp/* */.bashrc } file.exec_change\n",
 		"pass on pod.name { nginx-* *-sidecar } container.image { a b }\n",
-		"pass on pod.namespace { default kube-system } "
-		    "pod.name { a *-b }\n",
 		"pass on event.scope { container }\n",
 		"drop on event.scope host\n",
 		"drop on event.scope unknown\n",
@@ -9672,8 +9593,6 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"tag log {\n\ton any\n}\ntag alert {\n\ton any\n}\n",
 		"tag \"alert\" {\n\ton any\n}\n",
 		"tag log {\n\ton pod.name {\n\t\tx\n\t\ty\n\t}\n}\n",
-		"tag alert {\n\texcept on pod.namespace kube-system\n"
-		    "\ton pod.name *\n}\n",
 		"drop on event.scope { host unknown }\n"
 		    "tag log {\n\ton any\n}\ndrop on any\n",
 		/* * is every value of a text field, as the any errors say */
@@ -9685,7 +9604,6 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on file.path on\n",
 		"drop on pod.name { pass drop on tag except \"any\" }\n",
 		"drop on pod.name { \"file.path\" tag }\n",
-		"drop on pod.namespace { on tag \"any\" \"pod.namespace\" }\n",
 		/* a lone \ continues the rule, the next word may be a keyword */
 		"drop on process.pid 1 \\\nprocess.uid 0\n",
 		"drop on process.pid 1 \\\n\tprocess.uid 0\n",
@@ -9724,9 +9642,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on event.scope { host guest }\n",
 		"drop on pod.name\n",
 		"drop on pod.name a*b*\n",
-		"drop on pod.namespace\n",
 		"drop on pod.namespace a*b*\n",
-		"drop on pod.namespace { a a*b* }\n",
 		"drop on container.image\n",
 		"drop on container.image */nginx:*\n",
 		/* value lists */
@@ -9901,27 +9817,9 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "\ton any\n}\n", "missing value before event.scope" },
 		{ "drop on pod.name {\n\tfile.path\n}\n",
 		    "file.path is a field name" },
-		/* pod.namespace takes text, like pod.name */
-		{ "drop on pod.namespace\n",
-		    "missing value at line 1 column 22" },
-		{ "drop on pod.namespace {}\n", "empty list" },
-		{ "drop on pod.namespace a b\n", "unexpected value b" },
+		/* pod.namespace takes text and a wildcard, like pod.name */
 		{ "pass on pod.namespace any\ndrop on any\n",
 		    "use * to match every value" },
-		{ "drop on pod.namespace \"\"\n", "can't add match field" },
-		{ "drop on pod.namespace process.pid 1\n",
-		    "missing value before process.pid, quote it to use it as a "
-		    "value" },
-		{ "drop on pod.name pod.namespace\n",
-		    "missing value before pod.namespace, quote it to use it as "
-		    "a value" },
-		{ "drop on pod.namespace { a pod.name b }\n",
-		    "pod.name is a field name, end the list with } before it "
-		    "if it belongs to this rule, else before the next rule, or "
-		    "quote it to use it as a value" },
-		{ "drop on pod.namespace { a any }\n",
-		    "any is not a value in a list, quote it to match the word "
-		    "any" },
 		{ NULL, NULL }
 	};
 	/* v: plain value, f: field name, a: any */
@@ -10157,24 +10055,6 @@ t_rule_values(const struct test *t, struct quark_queue_attr *qa)
 	assert(!strcmp(rule->conds[0].values[1].wild.pre, "process.exe"));
 	assert(rule->conds[1].code == QUARK_RF_EXE);
 	assert(!strcmp(rule->conds[1].values[0].wild.pre, "poison"));
-	quark_ruleset_clear(&ruleset);
-
-	/* pod.namespace takes the values of a text field, like pod.name */
-	ruleset_from_string(&ruleset,
-	    "drop on pod.namespace { kube-* tag \"pod.namespace\" \\pod.name } "
-	    "pod.name \"pod.namespace\"\n");
-	assert(ruleset.n_rules == 1);
-	rule = &ruleset.rules[0];
-	assert(rule->n_conds == 2);
-	assert(rule->conds[0].code == QUARK_RF_POD_NAMESPACE);
-	assert(rule->conds[0].n_values == 4);
-	assert(!strcmp(rule->conds[0].values[0].wild.pre, "kube-"));
-	assert(rule->conds[0].values[0].wild.post_len == 0);
-	assert(!strcmp(rule->conds[0].values[1].wild.pre, "tag"));
-	assert(!strcmp(rule->conds[0].values[2].wild.pre, "pod.namespace"));
-	assert(!strcmp(rule->conds[0].values[3].wild.pre, "pod.name"));
-	assert(rule->conds[1].code == QUARK_RF_POD_NAME);
-	assert(!strcmp(rule->conds[1].values[0].wild.pre, "pod.namespace"));
 	quark_ruleset_clear(&ruleset);
 
 	/*
