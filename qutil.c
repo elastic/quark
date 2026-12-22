@@ -273,18 +273,87 @@ ipv6_supported(void)
 	return (enabled);
 }
 
+/*
+ * The warnings that the calling thread logs while it keeps them, joined by
+ * "; ", at any verbosity. quark_queue_open() keeps them for
+ * quark_last_error().
+ */
+static __thread char	qlog_errbuf[512];
+static __thread int	qlog_keeping;
+
+/*
+ * Start keeping the warnings of the calling thread, from an empty buffer, or
+ * stop keeping them.
+ */
+void
+qlog_keep(int on)
+{
+	if (on)
+		qlog_errbuf[0] = 0;
+	qlog_keeping = on;
+}
+
+const char *
+quark_last_error(void)
+{
+	return (qlog_errbuf);
+}
+
+/*
+ * The reason of a failure is logged last, after the warnings that were not
+ * fatal, so the oldest warnings make room for a new one.
+ */
+static void
+qlog_append(int do_errno, int saved_errno, const char *fmt, va_list ap)
+{
+	char	 msg[sizeof(qlog_errbuf)], *next;
+	size_t	 len;
+
+	if (vsnprintf(msg, sizeof(msg), fmt, ap) < 0)
+		return;
+	if (do_errno) {
+		len = strlen(msg);
+		(void)snprintf(msg + len, sizeof(msg) - len, ": %s",
+		    strerror(saved_errno));
+	}
+	len = strlen(qlog_errbuf);
+	while (len != 0 && len + 2 + strlen(msg) >= sizeof(qlog_errbuf)) {
+		if ((next = strstr(qlog_errbuf, "; ")) == NULL) {
+			len = 0;
+			break;
+		}
+		next += 2;
+		len -= next - qlog_errbuf;
+		memmove(qlog_errbuf, next, len + 1);
+	}
+	qlog_errbuf[len] = 0;
+	if (len != 0)
+		strlcat(qlog_errbuf, "; ", sizeof(qlog_errbuf));
+	strlcat(qlog_errbuf, msg, sizeof(qlog_errbuf));
+}
+
 void
 qlog_func(int pri, int do_errno, const char *func, int lineno,
     const char *fmt, ...)
 {
 	va_list		 ap;
 	char		*nfmt;
-	int		 saved_errno;
+	int		 keep, saved_errno;
 
-	if (pri > quark_verbose)
+	keep = pri <= QUARK_VL_WARN && qlog_keeping;
+	if (!keep && pri > quark_verbose)
 		return;
 
 	saved_errno = errno;
+
+	if (keep) {
+		va_start(ap, fmt);
+		qlog_append(do_errno, saved_errno, fmt, ap);
+		va_end(ap);
+		errno = saved_errno;
+		if (pri > quark_verbose)
+			return;
+	}
 
 	va_start(ap, fmt);
 

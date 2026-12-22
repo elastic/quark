@@ -5286,8 +5286,8 @@ ruleset_has_field(const struct quark_ruleset *ruleset, u64 code)
 	return (0);
 }
 
-int
-quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
+static int
+quark_queue_open1(struct quark_queue *qq, struct quark_queue_attr *qa)
 {
 	struct quark_queue_attr	 qa_default;
 	struct quark_process	*qp;
@@ -5563,6 +5563,23 @@ fail:
 	quark_queue_close(qq);
 
 	return (errno = saved_errno, -1);
+}
+
+/*
+ * Keep the warnings of the open at any verbosity, so the caller can read why
+ * it failed with quark_last_error(). Only while it runs: a warning while
+ * events are read must not cost a formatted message.
+ */
+int
+quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
+{
+	int	r;
+
+	qlog_keep(1);
+	r = quark_queue_open1(qq, qa);
+	qlog_keep(0);
+
+	return (r);
 }
 
 /*

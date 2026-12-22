@@ -43,6 +43,7 @@
 #include <ifaddrs.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -8384,6 +8385,81 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 	return (0);
 }
 
+static void *
+last_error_len(void *len)
+{
+	*(size_t *)len = strlen(quark_last_error());
+
+	return (NULL);
+}
+
+/*
+ * quark_last_error() has the warnings of the last quark_queue_open() of the
+ * calling thread, also when quark doesn't print them.
+ */
+static int
+t_last_error(const struct test *t, struct quark_queue_attr *unused)
+{
+	struct quark_queue	 qq;
+	struct quark_queue_attr	 attr;
+	struct quark_ruleset	 ruleset;
+	pthread_t		 thread;
+	const char		*last, *tail = "; warning 99; the reason";
+	size_t			 len;
+	int			 i, saved_verbose;
+
+	saved_verbose = quark_verbose;
+	quark_verbose = QUARK_VL_SILENT;
+
+	quark_queue_default_attr(&attr);
+	attr.flags |= QQ_FILE;
+	attr.file_events = QQ_FE_WRITE;
+	ruleset_from_string(&ruleset, "drop on file.exec_change\n");
+	attr.ruleset = &ruleset;
+	errno = 0;
+	assert(quark_queue_open(&qq, &attr) == -1);
+	assert(errno == EINVAL);
+	assert(!strcmp(quark_last_error(),
+	    "file.exec_change rules need QQ_FE_CHMOD"));
+	quark_ruleset_clear(&ruleset);
+
+	/* Another thread has its own, empty */
+	len = 1;
+	assert(pthread_create(&thread, NULL, last_error_len, &len) == 0);
+	assert(pthread_join(thread, NULL) == 0);
+	assert(len == 0);
+
+	/* The next open clears it, also when it fails without a warning */
+	quark_queue_default_attr(&attr);
+	attr.hold_time = 0;
+	errno = 0;
+	assert(quark_queue_open(&qq, &attr) == -1);
+	assert(errno == EINVAL);
+	assert(*quark_last_error() == 0);
+
+	/*
+	 * The oldest warnings make room for the last one. Debug lines and
+	 * warnings after the open are not kept.
+	 */
+	qlog_keep(1);
+	for (i = 0; i < 100; i++)
+		qwarnx("warning %d", i);
+	qwarnx("the reason");
+	qdebugx("a debug line");
+	qlog_keep(0);
+	qwarnx("a warning after the open");
+	last = quark_last_error();
+	len = strlen(last);
+	assert(len > strlen(tail));
+	assert(!strcmp(last + len - strlen(tail), tail));
+	assert(!strncmp(last, "warning ", strlen("warning ")));
+	assert(strncmp(last, "warning 0;", strlen("warning 0;")));
+
+	quark_verbose = saved_verbose;
+
+	return (0);
+}
+
 static int
 t_hanson(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -12427,6 +12503,7 @@ struct test all_tests[] = {
 	T_KPROBE(t_stats),
 	T(t_backend_flags),
 	T(t_nova_ruleset_validation),
+	T(t_last_error),
 	T(t_bpf_call_stack),
 	T(t_bpf_telemetry),
 	T(t_bpf_telemetry_retprobe),

@@ -193,6 +193,8 @@ enum quark_verbosity_levels {
 #define	 qdebugx(fmt, ...) qlog(QUARK_VL_DEBUG, 0, fmt, ##__VA_ARGS__)
 void	 qlog_func(int, int, const char *, int, const char *, ...)
 	     __attribute__((format(printf, 5,6)));
+void	 qlog_keep(int);
+const char *quark_last_error(void);
 
 /* hanson.c */
 struct hanson;
