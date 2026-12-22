@@ -199,12 +199,22 @@ use
 .Em -
 for stdin.
 The rules filter and tag the events, the initial snapshot is not filtered.
-The
-.Cm file.path
+Every field that starts with
+.Cm file.\&
+needs file events, see
+.Fl F
 and
-.Cm file.exec_change
-fields need file events, see
-.Fl F .
+.Fl f .
+.Cm file.operation link
+needs
+.Fl f
+with
+.Cm link .
+.Cm file.change open_write
+needs
+.Fl f
+with
+.Cm open_write .
 The tags are printed in a
 .Sy TAGS
 line.
