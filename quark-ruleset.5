@@ -796,13 +796,17 @@ rejects
 .Cm pod.namespace
 and
 .Cm container.image .
-It has no file events.
-It accepts
+The kprobe backend has no file events.
+The kprobe backend accepts
 .Cm file.path
 and
-.Cm file.exec_change ,
-but they never match.
-It rejects
+.Cm file.exec_change .
+A rule with
+.Cm file.path
+or
+.Cm file.exec_change
+loads and never matches there.
+The kprobe backend rejects
 .Cm file.operation ,
 .Cm file.change ,
 .Cm file.executable ,
