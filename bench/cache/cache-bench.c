@@ -16,6 +16,20 @@
  * given library user does, and -t runs a steady mix for minutes, printing a
  * line per minute, to see memory over time.
  *
+ * Options:
+ *	-E		render each event as ECS
+ *	-f flag,...	queue flags by name: min_agg, sock_conn, dns, file, shm,
+ *			tty, ptrace, module_load, mprotect, getpid
+ *	-g ms		cache_grace_time
+ *	-k		kprobe backend instead of ebpf
+ *	-L		get the parent and entry leader of each event, through
+ *			the relations with -R, by quark_process_lookup otherwise
+ *	-R		set QQ_RELATIONS
+ *	-s scenario	only this scenario, may be repeated
+ *	-t minutes	run the mix scenario for that long
+ *	-x percent	scale the counts of the scenarios, default 100
+ *	-- command	run the command as the scenario command
+ *
  * It also builds against a tree without process relations, to compare, with
  * the quark.h of that tree, as:
  *
@@ -408,10 +422,11 @@ static u64	now_ms(void);
 
 /* At any exit of the generator, not of a child that didn't exec yet */
 static void
-remove_tmpdir(void)
+leave_nothing(void)
 {
 	if (getpid() != generator_pid)
 		return;
+	kill_all();
 	unlink(sshd);
 	rmdir(tmpdir);
 }
@@ -494,7 +509,7 @@ generator(const struct scenario *sc, int units, int ctl, int st)
 		err(1, "mkdtemp");
 	snprintf(sshd, sizeof(sshd), "%s/sshd", tmpdir);
 	generator_pid = getpid();
-	atexit(remove_tmpdir);
+	atexit(leave_nothing);
 	if (setenv(ENV_DIR, tmpdir, 1) == -1)
 		err(1, "setenv");
 	if (!strcmp(sc->name, "worst"))
@@ -516,7 +531,6 @@ generator(const struct scenario *sc, int units, int ctl, int st)
 done:
 	for (i = 0; i < nlive; i++)
 		kill(live[i], SIGKILL);
-	kill_all();
 	exit(0);
 }
 
@@ -653,8 +667,8 @@ entry_leader_of(struct quark_queue *qq, const struct quark_process *qp)
 }
 
 /*
- * Get events until fd says something, or until deadline if fd is -1. Returns
- * what fd said, 0 on EOF.
+ * Get events until fd says something, if it is not -1, or until deadline, if
+ * it is not 0. Returns what fd said, 0 on EOF, -1 on deadline.
  */
 static int
 drain(struct quark_queue *qq, struct counts *d, int fd, u64 deadline)
@@ -697,8 +711,9 @@ drain(struct quark_queue *qq, struct counts *d, int fd, u64 deadline)
 			pfd.events = POLLIN;
 			if (poll(&pfd, 1, 0) == 1)
 				return (read(fd, &c, 1) == 1 ? c : 0);
-		} else if (now_ms() >= deadline)
-			return (0);
+		}
+		if (deadline != 0 && now_ms() >= deadline)
+			return (-1);
 		if (qev == NULL && quark_queue_block(qq) == -1 &&
 		    errno != EINTR)
 			err(1, "quark_queue_block");
@@ -857,7 +872,8 @@ soak(int minutes, int percent, struct quark_queue_attr *qa,
 		err(1, "write");
 	start = now_ms();
 	for (m = 1; m <= minutes; m++) {
-		drain(&qq, &d, -1, start + (u64)m * 60000);
+		if (drain(&qq, &d, st[0], start + (u64)m * 60000) != -1)
+			errx(1, "mix: generator failed");
 		take(&qq, &cur);
 		snprintf(when, sizeof(when), "%d", m);
 		soak_line(qa, when, &base, &prev, &cur, &d, 1);
@@ -998,7 +1014,11 @@ main(int argc, char *argv[])
 	    "# missed: runs of BPF programs the kernel skipped, their events "
 	    "never arrive\n"
 	    "#         and a process whose exit is missed stays cached\n"
-	    "# ns/raw: cpu of this process per raw event, user and system\n"
+	    "# ns/raw: cpu of this process per raw event, user and system. It also "
+	    "holds the\n"
+	    "#         cost of the idle settles, a few ms per scenario, which "
+	    "dilutes small\n"
+	    "#         runs and grows with -g, compare runs of the same -g and -x\n"
 	    "# parent: %% of fork, exec and exit events with a known parent\n"
 	    "# cached: processes quark_process_iter(3) sees, while the "
 	    "workload lives\n"
