@@ -514,7 +514,8 @@ ebpf_events_to_raw(struct quark_queue *qq, struct ebpf_event_header *ev)
 	case EBPF_EVENT_FILE_DELETE: /* FALLTHROUGH */
 	case EBPF_EVENT_FILE_MODIFY: /* FALLTHROUGH */
 	case EBPF_EVENT_FILE_OPEN_WRITE: /* FALLTHROUGH */
-	case EBPF_EVENT_FILE_RENAME: {
+	case EBPF_EVENT_FILE_RENAME: /* FALLTHROUGH */
+	case EBPF_EVENT_FILE_LINK: {
 		struct ebpf_file_info		*info;
 		const char			*path, *old_path, *sym_target;
 		struct ebpf_varlen_fields_start *vl;
@@ -590,13 +591,16 @@ ebpf_events_to_raw(struct quark_queue *qq, struct ebpf_event_header *ev)
 			}
 			break;
 		}
-		case EBPF_EVENT_FILE_RENAME: {
+		case EBPF_EVENT_FILE_RENAME:	/* FALLTHROUGH */
+		case EBPF_EVENT_FILE_LINK: {
+			/* A link has the layout of a rename */
 			struct ebpf_file_rename_event *rename =
 			    (struct ebpf_file_rename_event *)ev;
 			info = &rename->finfo;
 			vl = &rename->vl_fields;
 			raw->pid = rename->pids.tgid;
-			op_mask = QUARK_FILE_OP_MOVE;
+			op_mask = ev->type == EBPF_EVENT_FILE_LINK ?
+			    QUARK_FILE_OP_LINK : QUARK_FILE_OP_MOVE;
 			break;
 		}
 		default:
@@ -691,6 +695,85 @@ ebpf_events_to_raw(struct quark_queue *qq, struct ebpf_event_header *ev)
 		file->gid = info->gid;
 		file->op_mask = op_mask;
 		file->change_mask = change_mask;
+
+		break;
+	}
+	case EBPF_EVENT_FILE_ACCESS: {
+		struct ebpf_file_access_event	*access;
+		struct quark_file_access	*qfa;
+		const char			*path, *sym_target;
+		size_t				 path_len, sym_target_len;
+		size_t				 alloc_len, tmp_len, off;
+		u32				 dummy;
+
+		access = (struct ebpf_file_access_event *)ev;
+		if ((raw = raw_event_alloc(RAW_FILE_ACCESS)) == NULL)
+			goto bad;
+
+		raw->pid = access->pids.tgid;
+		raw->time = ev->ts;
+
+		path = sym_target = NULL;
+		path_len = sym_target_len = 0;
+
+		FOR_EACH_VARLEN_FIELD_PTR(&access->vl_fields, field, dummy) {
+			switch (field->type) {
+			case EBPF_VL_FIELD_PATH:	/* FALLTHROUGH */
+			case EBPF_VL_FIELD_SYMLINK_TARGET_PATH:
+				tmp_len = strnlen(field->data, field->size);
+				if (tmp_len == field->size) {
+					qwarnx("unterminated file access path");
+					goto bad;
+				}
+				if (tmp_len == 0)
+					break;
+				if (field->type == EBPF_VL_FIELD_PATH) {
+					path = field->data;
+					path_len = tmp_len + 1; /* with NUL */
+				} else {
+					sym_target = field->data;
+					sym_target_len = tmp_len + 1;
+				}
+				break;
+			case EBPF_VL_FIELD_PIDS_SS_CGROUP_PATH: /* ignored */
+				break;
+			default:
+				qwarnx("unhandled field type %d", field->type);
+				goto bad;
+			}
+		}
+
+		if (path == NULL) {
+			qwarnx("no path");
+			goto bad;
+		}
+
+		/* Same single block layout as quark_file */
+		alloc_len = sizeof(*raw->file_access.quark_file_access);
+		alloc_len += path_len + sym_target_len;
+		alloc_len++;			     /* extra NUL for paranoia */
+
+		raw->file_access.quark_file_access = calloc(1, alloc_len);
+		if (raw->file_access.quark_file_access == NULL)
+			goto bad;
+		qfa = raw->file_access.quark_file_access;
+		off = 0;
+		qfa->path = qfa->storage + off;
+		memcpy(qfa->storage + off, path, path_len);
+		off += path_len;
+		if (sym_target != NULL) {
+			qfa->sym_target = qfa->storage + off;
+			memcpy(qfa->storage + off, sym_target, sym_target_len);
+			off += sym_target_len;
+		}
+
+		qfa->inode = access->finfo.inode;
+		qfa->size = access->finfo.size;
+		qfa->mode = access->finfo.mode;
+		qfa->uid = access->finfo.uid;
+		qfa->gid = access->finfo.gid;
+		qfa->open_flags = access->open_flags;
+		qfa->fmode = access->fmode;
 
 		break;
 	}
@@ -1159,6 +1242,128 @@ fail:
 	return (-1);
 }
 
+/*
+ * Look up the kallsyms type of each of names[], 0 if absent, '?' if it shows
+ * more than once. Module symbols ("[module]" after the name) are skipped.
+ * Returns -1 if /proc/kallsyms can't be read or gives no symbol, masked or
+ * empty, so the caller can fall back to BTF alone.
+ */
+static int
+kallsyms_types(const char *const names[], char types[], size_t n,
+    const char *filter)
+{
+	char	 address[32], type, name[128], module[2], *line = NULL;
+	size_t	 capacity = 0, i;
+	int	 parsed = 0, bad;
+	FILE	*fp;
+
+	if ((fp = fopen("/proc/kallsyms", "re")) == NULL)
+		return (-1);
+	for (i = 0; i < n; i++)
+		types[i] = 0;
+	while (getline(&line, &capacity, fp) != -1) {
+		parsed = 1;
+		/* Most lines can't match, skip them before sscanf */
+		if (strstr(line, filter) == NULL)
+			continue;
+		if (sscanf(line, "%31s %c %127s %1s", address, &type, name,
+		    module) != 3)
+			continue;
+		for (i = 0; i < n; i++) {
+			if (strcmp(name, names[i]) == 0)
+				types[i] = types[i] == 0 ? type : '?';
+		}
+	}
+	bad = ferror(fp) || !parsed;
+	free(line);
+	fclose(fp);
+
+	return (bad ? -1 : 0);
+}
+
+enum link_hook {
+	LINK_HOOK_NONE,
+	LINK_HOOK_DO_LINKAT,
+	LINK_HOOK_FILENAME_LINKAT
+};
+
+static const char *const link_syms[] = { "do_linkat", "filename_linkat" };
+
+/* kallsyms types of link_syms[], read once per queue open */
+struct link_kallsyms {
+	int	ok;
+	char	types[nitems(link_syms)];
+};
+
+/*
+ * Where link sets its state: do_linkat, renamed filename_linkat in 7.0. From
+ * 5.9 to 5.14 do_linkat is static, and the compiler may inline it or split it
+ * (do_linkat.part.0), which leaves no symbol to probe. The kernels we checked
+ * keep it whole, but rather than fail the queue, take the first name that is
+ * in BTF and once in kallsyms, and give no link events if there is none.
+ * kallsyms catches a split function that an older pahole still lists in BTF;
+ * if it can't be read, BTF decides alone. vfs_link is exported.
+ */
+static enum link_hook
+link_hook(struct btf *btf, const struct link_kallsyms *ks)
+{
+	enum link_hook		hooks[] = {
+		LINK_HOOK_DO_LINKAT, LINK_HOOK_FILENAME_LINKAT
+	};
+	size_t			i;
+
+	if (btf_number_of_params(btf, "vfs_link") == -1)
+		return (LINK_HOOK_NONE);
+	for (i = 0; i < nitems(hooks); i++) {
+		if (btf_number_of_params(btf, link_syms[i]) == -1)
+			continue;
+		if (ks->ok && ks->types[i] != 't' && ks->types[i] != 'T')
+			continue;
+		return (hooks[i]);
+	}
+
+	return (LINK_HOOK_NONE);
+}
+
+static void
+link_hook_autoload(struct bpf_probes *p, enum link_hook hook, int use_fentry)
+{
+	static const char *const hook_names[] = {
+		"none", "do_linkat", "filename_linkat"
+	};
+
+	qdebugx("link hook: %s", hook_names[hook]);
+	switch (hook) {
+	case LINK_HOOK_NONE:
+		return;
+	case LINK_HOOK_DO_LINKAT:
+		if (use_fentry) {
+			bpf_program__set_autoload(p->progs.fentry__do_linkat, 1);
+			bpf_program__set_autoload(p->progs.fexit__do_linkat, 1);
+		} else {
+			bpf_program__set_autoload(p->progs.kprobe__do_linkat, 1);
+			bpf_program__set_autoload(p->progs.kretprobe__do_linkat, 1);
+		}
+		break;
+	case LINK_HOOK_FILENAME_LINKAT:
+		if (use_fentry) {
+			bpf_program__set_autoload(p->progs.fentry__filename_linkat, 1);
+			bpf_program__set_autoload(p->progs.fexit__filename_linkat, 1);
+		} else {
+			bpf_program__set_autoload(p->progs.kprobe__filename_linkat, 1);
+			bpf_program__set_autoload(p->progs.kretprobe__filename_linkat, 1);
+		}
+		break;
+	}
+	if (use_fentry) {
+		bpf_program__set_autoload(p->progs.fentry__vfs_link, 1);
+		bpf_program__set_autoload(p->progs.fexit__vfs_link, 1);
+	} else {
+		bpf_program__set_autoload(p->progs.kprobe__vfs_link, 1);
+		bpf_program__set_autoload(p->progs.kretprobe__vfs_link, 1);
+	}
+}
+
 static int
 relo_ret(struct btf *btf, int *loc, const char *func)
 {
@@ -1284,8 +1489,45 @@ bpf_maps_freeze(struct bpf_probes *p)
 	}
 }
 
+/*
+ * The exit kprobe, or fentry if kprobes are disabled, where a kprobe attaches
+ * but never fires, or if the kprobe can't be attached.
+ */
 static int
-bpf_queue_open1(struct quark_queue *qq, int use_fentry)
+bpf_attach_exit(struct bpf_probes *p)
+{
+	int	fd;
+	char	c;
+
+	c = '1';
+	if ((fd = open("/sys/kernel/debug/kprobes/enabled",
+	    O_RDONLY|O_CLOEXEC)) != -1) {
+		if (read(fd, &c, 1) != 1)
+			c = '1';
+		close(fd);
+	}
+	if (c != '0') {
+		p->links.kprobe__disassociate_ctty =
+		    bpf_program__attach(p->progs.kprobe__disassociate_ctty);
+		if (p->links.kprobe__disassociate_ctty != NULL)
+			return (0);
+		qwarn("bpf_program__attach kprobe__disassociate_ctty, "
+		    "exit uses fentry");
+	} else
+		qwarnx("kprobes are disabled, exit uses fentry");
+	p->links.fentry__disassociate_ctty =
+	    bpf_program__attach(p->progs.fentry__disassociate_ctty);
+	if (p->links.fentry__disassociate_ctty == NULL) {
+		qwarn("bpf_program__attach fentry__disassociate_ctty");
+		return (-1);
+	}
+
+	return (0);
+}
+
+static int
+bpf_queue_open1(struct quark_queue *qq, int use_fentry,
+    const struct link_kallsyms *ks)
 {
 	int				 harden;
 	struct bpf_queue		*bqq;
@@ -1355,13 +1597,24 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	bpf_program__set_autoload(p->progs.sched_process_exec, 1);
 	bpf_program__set_autoload(p->progs.tracepoint_syscalls_sys_exit_setsid, 1);
 
+	/*
+	 * Process exit is a kprobe if it can be: an fentry program is
+	 * preemptible, and the kernel skips it for any other task exiting on
+	 * that cpu, as recursion. A lost exit leaves the process cached until
+	 * recycle. A kprobe can't be preempted, but can still be skipped while
+	 * a task preempted on that cpu is in a bpf(2) map call: much rarer, as
+	 * our program doesn't cause it (our fentry program often causes its
+	 * own preemption when it writes to the ring). With fentry both
+	 * programs are loaded, bpf_attach_exit() picks one.
+	 */
+	bpf_program__set_autoload(p->progs.kprobe__disassociate_ctty, 1);
 	if (use_fentry) {
 		bpf_program__set_autoload(p->progs.fentry__disassociate_ctty, 1);
+		bpf_program__set_autoattach(p->progs.fentry__disassociate_ctty, 0);
+		bpf_program__set_autoattach(p->progs.kprobe__disassociate_ctty, 0);
 		bpf_program__set_autoload(p->progs.fentry__commit_creds, 1);
-	} else {
-		bpf_program__set_autoload(p->progs.kprobe__disassociate_ctty, 1);
+	} else
 		bpf_program__set_autoload(p->progs.kprobe__commit_creds, 1);
-	}
 
 	/* Used in process probes, so always on */
 	if (relo_member(btf, &off, "iov_iter", "__iov") != -1)
@@ -1402,6 +1655,17 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 		    (btf_number_of_params(btf, "do_filp_open") == -1);
 		int renameat2_renamed =
 		    (btf_number_of_params(btf, "do_renameat2") == -1);
+		enum link_hook link = LINK_HOOK_NONE;
+
+		if (fe & QQ_FE_LINK) {
+			link = link_hook(btf, ks);
+			if (link == LINK_HOOK_NONE) {
+				qwarnx("no do_linkat or filename_linkat to probe, "
+				    "no link events");
+				/* qwarnx() is quiet, the caller reads this */
+				qq->file_events &= ~QQ_FE_LINK;
+			}
+		}
 
 		if (use_fentry) {
 			if (renameat2_renamed) {
@@ -1436,8 +1700,10 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 				bpf_program__set_autoload(p->progs.fexit__chmod_common, 1);
 			if (fe & QQ_FE_CHOWN)
 				bpf_program__set_autoload(p->progs.fexit__chown_common, 1);
-			if (fe & QQ_FE_TRUNCATE)
+			if (fe & QQ_FE_TRUNCATE) {
 				bpf_program__set_autoload(p->progs.fexit__do_truncate, 1);
+				bpf_program__set_autoload(p->progs.fexit__vfs_truncate, 1);
+			}
 			if (fe & QQ_FE_WRITE) {
 				bpf_program__set_autoload(p->progs.fexit__vfs_write, 1);
 				bpf_program__set_autoload(p->progs.fexit__vfs_writev, 1);
@@ -1487,6 +1753,8 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 			if (fe & QQ_FE_TRUNCATE) {
 				bpf_program__set_autoload(p->progs.kprobe__do_truncate, 1);
 				bpf_program__set_autoload(p->progs.kretprobe__do_truncate, 1);
+				bpf_program__set_autoload(p->progs.kprobe__vfs_truncate, 1);
+				bpf_program__set_autoload(p->progs.kretprobe__vfs_truncate, 1);
 			}
 			if (fe & QQ_FE_WRITE) {
 				bpf_program__set_autoload(p->progs.kprobe__vfs_write, 1);
@@ -1526,7 +1794,7 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 			    "vfs_rename", "new_dentry") == -1)
 				goto fail;
 		}
-		/* do_truncate() */
+		/* do_truncate(), vfs_truncate() */
 		if (fe & QQ_FE_TRUNCATE) {
 			if (relo_ret(btf, &p->rodata->ret__do_truncate__,
 			    "do_truncate") == -1)
@@ -1534,11 +1802,30 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 			if (relo_param(btf, &p->rodata->arg__do_truncate__filp__,
 			    "do_truncate", "filp") == -1)
 				goto fail;
+			if (relo_ret(btf, &p->rodata->ret__vfs_truncate__,
+			    "vfs_truncate") == -1)
+				goto fail;
+			if (relo_param(btf, &p->rodata->arg__vfs_truncate__path__,
+			    "vfs_truncate", "path") == -1)
+				goto fail;
 		}
 		/* do_file_open_root(), the kretprobe needs no relocation */
 		if (use_fentry && (fe & QQ_FE_OPEN_WRITE) && relo_ret(btf,
 		    &p->rodata->ret__do_file_open_root__, "do_file_open_root") == -1)
 			goto fail;
+		/* vfs_link(), idmap or mnt_userns moved the dentries over time */
+		if (link != LINK_HOOK_NONE) {
+			link_hook_autoload(p, link, use_fentry);
+			if (relo_ret(btf, &p->rodata->ret__vfs_link__,
+			    "vfs_link") == -1)
+				goto fail;
+			if (relo_param(btf, &p->rodata->arg__vfs_link__old_dentry__,
+			    "vfs_link", "old_dentry") == -1)
+				goto fail;
+			if (relo_param(btf, &p->rodata->arg__vfs_link__new_dentry__,
+			    "vfs_link", "new_dentry") == -1)
+				goto fail;
+		}
 	}
 
 	if (qq->flags & QQ_DNS) {
@@ -1775,6 +2062,15 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry)
 	}
 	cgroup2_umount_tmp(&cgroup_umount);
 
+	/*
+	 * We attach the exit probe before any other probe. Attaching a kprobe
+	 * takes tens of milliseconds, and if the fork probe is already
+	 * attached by then, we record processes whose exit we never see. Those
+	 * stay cached until recycled. An exit of a process we don't know is
+	 * harmless.
+	 */
+	if (use_fentry && bpf_attach_exit(p) == -1)
+		goto fail;
 	if (bpf_probes__attach(p) != 0) {
 		qwarn("bpf_probes__attach");
 		goto fail;
@@ -1823,8 +2119,17 @@ fail:
 int
 bpf_queue_open(struct quark_queue *qq)
 {
+	struct link_kallsyms	ks;
+
 	if ((qq->flags & QQ_EBPF) == 0)
 		return (errno = ENOTSUP, -1);
+
+	/* Once for all the attempts, a static cache would race between queues */
+	ks.ok = 0;
+	if ((qq->flags & QQ_FILE) && (qq->file_events & QQ_FE_LINK) &&
+	    kallsyms_types(link_syms, ks.types, nitems(link_syms),
+	    "linkat") == 0)
+		ks.ok = 1;
 
 	/*
 	 * QUARK_BPF_KPROBE skips fentry and loads only the kprobe programs.
@@ -1833,12 +2138,12 @@ bpf_queue_open(struct quark_queue *qq)
 	 */
 	if (getenv("QUARK_BPF_KPROBE") != NULL) {
 		qdebugx("QUARK_BPF_KPROBE is set, not trying fentry");
-		return (bpf_queue_open1(qq, 0));
+		return (bpf_queue_open1(qq, 0, &ks));
 	}
 
-	if (bpf_queue_open1(qq, 1) == -1) {
+	if (bpf_queue_open1(qq, 1, &ks) == -1) {
 		qwarn("bpf_queue_open failed with fentry, trying kprobe");
-		return (bpf_queue_open1(qq, 0));
+		return (bpf_queue_open1(qq, 0, &ks));
 	}
 
 	return (0);
@@ -1863,16 +2168,36 @@ bpf_queue_populate(struct quark_queue *qq)
 }
 
 static int
+bpf_queue_update_retprobe_stats(struct quark_queue *qq)
+{
+	struct bpf_queue *bqq = qq->queue_be;
+	uint64_t missed, total = 0;
+	size_t i;
+
+	qq->stats.bpf_retprobe_stats_valid = 0;
+	for (i = 0; i < bqq->bpf_boundary_count; i++) {
+		if (bpf_telemetry_retprobe_missed(bqq->bpf_return[i], &missed) == -1) {
+			qwarn("BPF telemetry return-probe statistics unavailable");
+			return (-1);
+		}
+		total += missed;
+	}
+	qq->stats.bpf_retprobe_missed = total;
+	qq->stats.bpf_retprobe_stats_valid = bqq->bpf_boundary_count != 0;
+	return (0);
+}
+
+static int
 bpf_queue_update_stats(struct quark_queue *qq)
 {
 	struct bpf_queue	*bqq  = qq->queue_be;
 	struct ebpf_event_stats	*pcpu_ees;
 	u32			 zero = 0;
-	u64			 lost, state_lost, metadata_lost, total_missed;
-	uint64_t		 missed;
-	int			 i, num_cpus;
+	u64			 lost, state_lost, metadata_lost;
+	int			 i, num_cpus, retprobe_result;
 
-	qq->stats.bpf_retprobe_stats_valid = 0;
+	/* Older kernels can deny map lookups after a uid drop; tracefs is separate. */
+	retprobe_result = bpf_queue_update_retprobe_stats(qq);
 	if ((num_cpus = libbpf_num_possible_cpus()) <= 0) {
 		qwarnx("bad libbpf_num_possible_cpus: %d", num_cpus);
 		return (-1);
@@ -1893,7 +2218,7 @@ bpf_queue_update_stats(struct quark_queue *qq)
 		goto fail;
 	}
 
-	state_lost = metadata_lost = lost = total_missed = 0;
+	state_lost = metadata_lost = lost = 0;
 	for (i = 0; i < num_cpus; i++) {
 		lost += pcpu_ees[i].lost;
 		state_lost += pcpu_ees[i].bpf_state_lost;
@@ -1902,18 +2227,9 @@ bpf_queue_update_stats(struct quark_queue *qq)
 	qq->stats.lost = lost;
 	qq->stats.bpf_state_lost = state_lost;
 	qq->stats.bpf_metadata_lost = metadata_lost;
-	for (i = 0; (size_t)i < bqq->bpf_boundary_count; i++) {
-		if (bpf_telemetry_retprobe_missed(bqq->bpf_return[i], &missed) == -1) {
-			qwarn("BPF telemetry return-probe statistics unavailable");
-			goto fail;
-		}
-		total_missed += missed;
-	}
-	qq->stats.bpf_retprobe_missed = total_missed;
-	qq->stats.bpf_retprobe_stats_valid = bqq->bpf_boundary_count != 0;
 	free(pcpu_ees);
 
-	return (0);
+	return (retprobe_result);
 
 fail:
 	free(pcpu_ees);

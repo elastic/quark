@@ -21,7 +21,7 @@ sudo apt-get -o Acquire::Retries=5 install -y 				\
 # that is newer than its manpage, so we touch the manpages first. README.md is
 # left alone as generating it needs html2markdown.The date in the footer of
 # a page is the day it was generated and is not compared.
-touch *.[378]
+touch *.[3578]
 make -o README.md docs
 git add -N docs
 if ! git diff --exit-code -I 'class="foot-date"' -- docs; then

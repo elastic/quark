@@ -49,7 +49,8 @@
   <li>Evaluates the ruleset on the event if a ruleset is active and
       <code class="Dv">QQ_BYPASS</code> is clear. A matching
       <code class="Cm">drop</code> rule stops evaluation and drops the event
-      only if it has no tags.</li>
+      only if it has no tags. The evaluation is described in
+      <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>.</li>
   <li>Garbage collects cached events that are marked for deletion and are old
       enough. When a process exits, its event cache is marked for deletion, but
       a grace time is given before purging it so that the user might still query
@@ -151,6 +152,41 @@
             indicates capture loss; consult
             <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>.</p>
       </dd>
+      <dt id="QUARK_EV_FILE_ACCESS"><a class="permalink" href="#QUARK_EV_FILE_ACCESS"><code class="Dv">QUARK_EV_FILE_ACCESS</code></a></dt>
+      <dd>The
+          <a class="permalink" href="#file_access"><i class="Em" id="file_access">file_access</i></a>
+          member describes a successful file open. It contains the resolved
+          path, inode, size, mode, file owner IDs, open flags and kernel file
+          mode. The
+          <a class="permalink" href="#sym_target"><i class="Em" id="sym_target">sym_target</i></a>
+          field contains the inline symlink target when available; otherwise it
+          is <code class="Dv">NULL</code>. The <i class="Em">pid</i> field
+          always identifies the opener, including when <i class="Em">process</i>
+          is <code class="Dv">NULL</code> because the process is not in the
+          cache. The payload remains valid until the next event call or queue
+          close.
+        <p class="Pp">ECS uses the action &#x201C;open&#x201D; both here and for
+            a file event with <code class="Dv">QUARK_FILE_CH_OPEN_WRITE</code>.
+            Only a file access event has &#x201C;file.Ext.access&#x201D;, an
+            array of the applicable keywords &#x201C;read&#x201D;,
+            &#x201C;write&#x201D;, &#x201C;create&#x201D;,
+            &#x201C;truncate&#x201D;, &#x201C;append&#x201D;,
+            &#x201C;exec&#x201D; and &#x201C;path&#x201D;. They describe the
+            open flags, not subsequent reads or writes.
+            <code class="Dv">O_RDWR</code> gives both read and write;
+            <code class="Dv">O_PATH</code> gives path and neither read nor
+            write.</p>
+        <p class="Pp" id="open_flags">The raw
+            <a class="permalink" href="#open_flags"><i class="Em">open_flags</i></a>
+            use the <code class="Dv">O_*</code> values of the host architecture
+            and can include the kernel's <code class="Dv">__FMODE_EXEC</code>
+            bit (0x20) for an open for execution. The
+            <code class="Dv">FMODE_*</code> bits in
+            <a class="permalink" href="#fmode"><i class="Em" id="fmode">fmode</i></a>
+            are internal to the kernel and can change between releases. ECS
+            stores the raw values in &#x201C;file.Ext.open_flags&#x201D; and
+            &#x201C;file.Ext.fmode&#x201D;.</p>
+      </dd>
     </dl>
     <p class="Pp">It's important to note that <i class="Em">events</i> is what
         triggered the event, not what is known about the process.</p>
@@ -227,11 +263,25 @@
       <dd><a class="permalink" href="#proc_"><i class="Em" id="proc_">proc_</i></a>
           members are valid.
           <a class="permalink" href="#proc_entity_id"><i class="Em" id="proc_entity_id">proc_entity_id</i></a>
-          is a NUL terminated string identifying the process within a host boot,
-          derived from
-          <a class="permalink" href="#pid"><i class="Em" id="pid">pid</i></a>
-          and <i class="Em">proc_time_boot</i>; it is the ECS
-          <a class="permalink" href="#process.entity_id"><i class="Em" id="process.entity_id">process.entity_id</i></a>.</dd>
+          is a 16 character NUL terminated string identifying the process, the
+          ECS
+          <a class="permalink" href="#process.entity_id"><i class="Em" id="process.entity_id">process.entity_id</i></a>.
+          It is derived from the boot id of the host, <i class="Em">pid</i> and
+          <i class="Em">proc_time_boot</i> in clock ticks, so it is the same if
+          the process was seen by an event or by <span class="Pa">/proc</span>,
+          and does not repeat across hosts or boots, except for virtual machines
+          restored from the same memory snapshot, which share the boot id. If
+          quark misses the exit of a process and another process gets its pid,
+          the two are told apart by their start times: the new process gets its
+          own <var class="Vt">quark_process</var> and id from its first fork,
+          exec, exit, id change or getpid event. Two processes that get the same
+          <i class="Em">pid</i> within one clock tick are not told apart and get
+          the same entity_id.
+          <a class="permalink" href="#quark"><i class="Em" id="quark">quark</i></a>
+          must run in the initial time namespace, elsewhere the start times in
+          <span class="Pa">/proc</span> differ from those of events. If the boot
+          id can't be read a warning is printed, the id is then only unique
+          within one host and boot.</dd>
       <dt id="QUARK_F_EXIT"><a class="permalink" href="#QUARK_F_EXIT"><code class="Dv">QUARK_F_EXIT</code></a></dt>
       <dd><a class="permalink" href="#exit_code"><i class="Em" id="exit_code">exit_code</i></a>
           and <i class="Em">exit_time_event</i> are valid.
@@ -352,6 +402,7 @@
     <a class="Xr" href="quark_queue_get_epollfd.3.html">quark_queue_get_epollfd(3)</a>,
     <a class="Xr" href="quark_queue_get_stats.3.html">quark_queue_get_stats(3)</a>,
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>,
+    <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>,
     <a class="Xr" href="quark.7.html">quark(7)</a>,
     <a class="Xr" href="quark-btf.8.html">quark-btf(8)</a>,
     <a class="Xr" href="quark-mon.8.html">quark-mon(8)</a>,
@@ -360,7 +411,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 8, 2026</td>
+    <td class="foot-date">December 15, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

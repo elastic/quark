@@ -6,6 +6,7 @@
 - [BUILDING](#BUILDING)
 - [LINKING](#LINKING)
 - [TESTING](#TESTING)
+- [RELEASING](#RELEASING)
 - [INCLUDED BINARIES](#INCLUDED_BINARIES)
 - [CONVENTIONS](#CONVENTIONS)
 - [BASIC USAGE](#BASIC_USAGE)
@@ -249,6 +250,15 @@ These scripts require KVM access and therefore must be executed on a host kernel
 
 *make test-valgrind* runs the same suite under valgrind and is useful for catching memory errors, while *make test-kernel* cycles through a set of kernel images in kernel\_images folder to ensure probe compatibility.
 
+# [RELEASING](#RELEASING)
+
+This example shows how to release 0.12 and start development on 0.13.
+
+1. In a pull request to `main`, change `QUARK_VERSION` in quark.h from 0.12a to 0.12, update CHANGES, and run `make docs`. Commit any documentation changes and merge once CI passes.
+2. [Draft a new release](https://github.com/elastic/quark/releases/new) on GitHub. Create the tag `v0.12` at the release commit on `main`. Generate notes from the previous stable tag, review them and publish `v0.12` as the latest release.
+3. In a follow-up pull request, bump `QUARK_VERSION` to 0.13a for the next development cycle.
+4. Go bindings have their own release process in a separate [repository](https://github.com/elastic/go-quark).
+
 # [INCLUDED BINARIES](#INCLUDED_BINARIES)
 
 [quark-mon(8)](https://elastic.github.io/quark/quark-mon.8.html) is a program that dumps `quark_events` to stdout and can be used for demo and debugging. It has a neat feature: can be run without priviledges, while useless in this small program, it aims to demonstrate how a user could implement the same.
@@ -360,9 +370,11 @@ close a queue.
 
 [quark\_queue\_open(3)](https://elastic.github.io/quark/quark_queue_open.3.html) describes initialization options that can be useful.
 
+[quark-ruleset(5)](https://elastic.github.io/quark/quark-ruleset.5.html) describes the rule language that filters and tags events.
+
 # [SEE ALSO](#SEE_ALSO)
 
-[quark\_event\_dump(3)](https://elastic.github.io/quark/quark_event_dump.3.html), [quark\_get\_boottime(3)](https://elastic.github.io/quark/quark_get_boottime.3.html), [quark\_process\_iter(3)](https://elastic.github.io/quark/quark_process_iter.3.html), [quark\_process\_lookup(3)](https://elastic.github.io/quark/quark_process_lookup.3.html), [quark\_queue\_block(3)](https://elastic.github.io/quark/quark_queue_block.3.html), [quark\_queue\_close(3)](https://elastic.github.io/quark/quark_queue_close.3.html), [quark\_queue\_get\_epollfd(3)](https://elastic.github.io/quark/quark_queue_get_epollfd.3.html), [quark\_queue\_get\_event(3)](https://elastic.github.io/quark/quark_queue_get_event.3.html), [quark\_queue\_get\_stats(3)](https://elastic.github.io/quark/quark_queue_get_stats.3.html), [quark\_queue\_open(3)](https://elastic.github.io/quark/quark_queue_open.3.html), [quark-btf(8)](https://elastic.github.io/quark/quark-btf.8.html), [quark-mon(8)](https://elastic.github.io/quark/quark-mon.8.html), [quark-test(8)](https://elastic.github.io/quark/quark-test.8.html)
+[quark\_event\_dump(3)](https://elastic.github.io/quark/quark_event_dump.3.html), [quark\_get\_boottime(3)](https://elastic.github.io/quark/quark_get_boottime.3.html), [quark\_process\_iter(3)](https://elastic.github.io/quark/quark_process_iter.3.html), [quark\_process\_lookup(3)](https://elastic.github.io/quark/quark_process_lookup.3.html), [quark\_queue\_block(3)](https://elastic.github.io/quark/quark_queue_block.3.html), [quark\_queue\_close(3)](https://elastic.github.io/quark/quark_queue_close.3.html), [quark\_queue\_get\_epollfd(3)](https://elastic.github.io/quark/quark_queue_get_epollfd.3.html), [quark\_queue\_get\_event(3)](https://elastic.github.io/quark/quark_queue_get_event.3.html), [quark\_queue\_get\_stats(3)](https://elastic.github.io/quark/quark_queue_get_stats.3.html), [quark\_queue\_open(3)](https://elastic.github.io/quark/quark_queue_open.3.html), [quark-ruleset(5)](https://elastic.github.io/quark/quark-ruleset.5.html), [quark-btf(8)](https://elastic.github.io/quark/quark-btf.8.html), [quark-mon(8)](https://elastic.github.io/quark/quark-mon.8.html), [quark-test(8)](https://elastic.github.io/quark/quark-test.8.html)
 
 # [LICENSE](#LICENSE)
 

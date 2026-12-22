@@ -324,8 +324,10 @@ const (
 	QQ_FE_CHMOD      = int(C.QQ_FE_CHMOD)
 	QQ_FE_CHOWN      = int(C.QQ_FE_CHOWN)
 	QQ_FE_OPEN_WRITE = int(C.QQ_FE_OPEN_WRITE)
+	QQ_FE_LINK       = int(C.QQ_FE_LINK)
 	QQ_FE_ALL        = int(C.QQ_FE_ALL)
 	QQ_FE_DEFAULT    = int(C.QQ_FE_DEFAULT)
+	QQ_FE_DRIFT      = int(C.QQ_FE_DRIFT)
 
 	// Event.events
 	QUARK_EV_FORK                  = uint64(C.QUARK_EV_FORK)
@@ -358,6 +360,7 @@ const (
 	QUARK_FILE_OP_MODIFY = uint32(C.QUARK_FILE_OP_MODIFY)
 	QUARK_FILE_OP_REMOVE = uint32(C.QUARK_FILE_OP_REMOVE)
 	QUARK_FILE_OP_MOVE   = uint32(C.QUARK_FILE_OP_MOVE)
+	QUARK_FILE_OP_LINK   = uint32(C.QUARK_FILE_OP_LINK)
 
 	// File.ChangeMask
 	QUARK_FILE_CH_CONTENT    = uint32(C.QUARK_FILE_CH_CONTENT)
@@ -391,8 +394,9 @@ type QueueAttr struct {
 	// by poison rules carry the tag in Process.PoisonTag, and events
 	// matched by tag blocks carry the tag names in Event.Tags.
 	RuleText string
-	// FileEvents is a mask of QQ_FE_*, the modify events that QQ_FILE
-	// collects. Zero means QQ_FE_DEFAULT.
+	// FileEvents is a mask of QQ_FE_*, the modify and link events that
+	// QQ_FILE collects. Zero means QQ_FE_DEFAULT. Queue.FileEvents tells
+	// which the open queue got.
 	FileEvents int
 }
 
@@ -404,7 +408,8 @@ type Stats struct {
 	NonAggregations       uint64
 	Lost                  uint64
 	GarbageCollections    uint64
-	RetainedProcesses     uint64 // Exited, kept as the parent or leader of others.
+	RetainedProcesses     uint64 // Exited, kept only for the relations of others.
+	StaleProcessEvents    uint64 // Events dropped, of an older process on a reused pid.
 	BPFStateLost          uint64
 	BPFMetadataLost       uint64
 	BPFRetprobeMissed     uint64
@@ -790,6 +795,14 @@ func (queue *Queue) Snapshot() []Process {
 	return processes
 }
 
+// FileEvents returns the QQ_FE_* classes that the file events of an open
+// queue collect: QueueAttr.FileEvents, or QQ_FE_DEFAULT for zero, less
+// those the kernel can't give, like QQ_FE_LINK with no link hook to probe.
+// It is zero without QQ_FILE or with a backend other than QQ_EBPF.
+func (queue *Queue) FileEvents() int {
+	return int(queue.quarkQueue.file_events)
+}
+
 // Stats returns statistics of an active queue.
 func (queue *Queue) Stats() Stats {
 	var stats Stats
@@ -803,6 +816,7 @@ func (queue *Queue) Stats() Stats {
 	stats.Lost = uint64(cStats.lost)
 	stats.GarbageCollections = uint64(cStats.garbage_collections)
 	stats.RetainedProcesses = uint64(cStats.retained_processes)
+	stats.StaleProcessEvents = uint64(cStats.stale_process_events)
 	stats.BPFStateLost = uint64(cStats.bpf_state_lost)
 	stats.BPFMetadataLost = uint64(cStats.bpf_metadata_lost)
 	stats.BPFRetprobeMissed = uint64(cStats.bpf_retprobe_missed)

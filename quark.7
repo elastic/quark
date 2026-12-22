@@ -381,6 +381,39 @@ and is useful for catching memory errors, while
 .Em make test-kernel
 cycles through a set of kernel images in kernel_images
 folder to ensure probe compatibility.
+.Sh RELEASING
+This example shows how to release 0.12 and start development on 0.13.
+.Bl -enum
+.It
+In a pull request to
+.Li main ,
+change
+.Dv QUARK_VERSION
+in
+.Pa quark.h
+from 0.12a to 0.12, update
+.Pa CHANGES ,
+and run
+.Cm make docs .
+Commit any documentation changes and merge once CI passes.
+.It
+.Lk https://github.com/elastic/quark/releases/new "Draft a new release"
+on GitHub.
+Create the tag
+.Li v0.12
+at the release commit on
+.Li main .
+Generate notes from the previous stable tag, review them and publish
+.Li v0.12
+as the latest release.
+.It
+In a follow-up pull request, bump
+.Dv QUARK_VERSION
+to 0.13a for the next development cycle.
+.It
+Go bindings have their own release process in a separate
+.Lk https://github.com/elastic/go-quark repository .
+.El
 .Sh INCLUDED BINARIES
 .Xr quark-mon 8
 is a program that dumps
@@ -509,6 +542,9 @@ is the easiest way to get started with
 .Pp
 .Xr quark_queue_open 3
 describes initialization options that can be useful.
+.Pp
+.Xr quark-ruleset 5
+describes the rule language that filters and tags events.
 .Sh SEE ALSO
 .Xr quark_event_dump 3 ,
 .Xr quark_get_boottime 3 ,
@@ -520,6 +556,7 @@ describes initialization options that can be useful.
 .Xr quark_queue_get_event 3 ,
 .Xr quark_queue_get_stats 3 ,
 .Xr quark_queue_open 3 ,
+.Xr quark-ruleset 5 ,
 .Xr quark-btf 8 ,
 .Xr quark-mon 8 ,
 .Xr quark-test 8

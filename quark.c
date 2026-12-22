@@ -51,6 +51,7 @@
 #endif
 
 #include "quark.h"
+#include "file_access.h"
 
 #define AGE(_ts, _now) 		((_ts) > (_now) ? 0 : (_now) - (_ts))
 
@@ -69,6 +70,7 @@ static int	process_collect(struct quark_queue *, struct quark_process *);
 static void	socket_cache_delete(struct quark_queue *, struct quark_socket *);
 static int	pod_delete(struct quark_queue *, struct quark_pod *);
 static void	container_delete(struct quark_queue *, struct quark_container *);
+static int	sproc_stat(struct quark_process *, int);
 
 /* For debugging */
 int	quark_verbose;
@@ -222,6 +224,7 @@ raw_event_alloc(int type)
 	case RAW_MODULE_LOAD:	/* caller allocates */
 	case RAW_SHM:		/* caller allocates */
 	case RAW_TTY:		/* caller allocates */
+	case RAW_FILE_ACCESS:	/* caller allocates */
 		break;
 	default:
 		qwarnx("unhandled raw_type %d", raw->type);
@@ -290,6 +293,9 @@ raw_event_free(struct raw_event *raw)
 		break;
 	case RAW_TTY:
 		free(raw->tty.quark_tty);
+		break;
+	case RAW_FILE_ACCESS:
+		free(raw->file_access.quark_file_access);
 		break;
 	default:
 		qwarnx("unhandled raw_type %d", raw->type);
@@ -397,7 +403,7 @@ raw_event_expired(struct quark_queue *qq, struct raw_event *raw, u64 now)
 int
 raw_event_insert(struct quark_queue *qq, struct raw_event *raw)
 {
-	struct raw_event	*col;
+	struct raw_event	*col, *exec, *conn;
 	int			 attempts = 1000;
 
 	/*
@@ -434,6 +440,30 @@ raw_event_insert(struct quark_queue *qq, struct raw_event *raw)
 
 		return (-1);
 	}
+
+	/*
+	 * KPROBE reports an exec as two events: a RAW_EXEC, which has only
+	 * the filename, followed by a RAW_EXEC_CONNECTOR, which has the task
+	 * and so the start time of the process. The start time is how we
+	 * tell apart two processes that had the same pid so we copy it from
+	 * the connector into its exec.
+	 *
+	 * The kernel emits the two back to back but we don't always read them in
+	 * that order: each CPU has its own ring, and if the process changes
+	 * CPU between the two events, the connector can be read first. We look for
+	 * the pair on either insertion order.
+	 */
+	exec = conn = raw;
+	if (raw->type == RAW_EXEC_CONNECTOR)
+		exec = RB_PREV(raw_event_by_pidtime, &qq->raw_event_by_pidtime,
+		    raw);
+	else if (raw->type == RAW_EXEC)
+		conn = RB_NEXT(raw_event_by_pidtime, &qq->raw_event_by_pidtime,
+		    raw);
+	if (exec != NULL && conn != NULL && exec->pid == conn->pid &&
+	    exec->type == RAW_EXEC && conn->type == RAW_EXEC_CONNECTOR &&
+	    (exec->exec.flags & RAW_EXEC_F_EXT) == 0)
+		exec->exec.start_boottime = conn->exec_connector.task.start_boottime;
 
 	/* if (qq->min == NULL || raw_event_by_time_cmp(raw, qq->min) == -1) */
 	/* 	qq->min = raw; */
@@ -509,6 +539,8 @@ event_storage_clear(struct quark_queue *qq)
 	}
 	free(qq->event_storage.tty);
 	qq->event_storage.tty = NULL;
+	free(qq->event_storage.file_access);
+	qq->event_storage.file_access = NULL;
 	qq->event_storage.id_change = 0;
 }
 
@@ -867,12 +899,21 @@ process_by_pid_cmp(struct quark_process *a, struct quark_process *b)
 	return (0);
 }
 
+/*
+ * entity_id is a short id for a process. It is the same whether we learned
+ * about the process from an event or from /proc, and is globally unique, if
+ * the system boot id can be parsed. It is a hash of the pid and start time,
+ * keyed with the boot id, see entity_key_init(). /proc only has the start time
+ * in clock ticks (usually 1/100 of a second), while events have nanoseconds,
+ * so we round down to ticks the same way the kernel does for /proc.
+ */
 static void
-process_entity_id(struct quark_process *qp)
+process_entity_id(struct quark_queue *qq, struct quark_process *qp)
 {
 	u32		pid32_le;
-	u64		ns_le;
-	u8		digest[sizeof(pid32_le) + sizeof(ns_le)];
+	u64		ticks_le;
+	u8		msg[sizeof(pid32_le) + sizeof(ticks_le)], digest[16];
+	unsigned int	hz;
 
 	/* No proc_time_boot, bail */
 	if ((qp->flags & QUARK_F_PROC) == 0)
@@ -880,15 +921,50 @@ process_entity_id(struct quark_process *qp)
 	/* Already computed, bail */
 	if (qp->proc_entity_id[0] != 0)
 		return;
+	/* No hz to divide by, bail */
+	if ((hz = quark_hz()) == 0)
+		return;
 
 	pid32_le = htole32(qp->pid);
-	ns_le = htole64(qp->proc_time_boot);
+	ticks_le = htole64(qp->proc_time_boot / (NS_PER_S / hz));
 
-	memcpy(digest, &pid32_le, sizeof(pid32_le));
-	memcpy(digest + sizeof(pid32_le), &ns_le, sizeof(ns_le));
-	if (qb64_ntop(digest, sizeof(digest), qp->proc_entity_id,
+	memcpy(msg, &pid32_le, sizeof(pid32_le));
+	memcpy(msg + sizeof(pid32_le), &ticks_le, sizeof(ticks_le));
+	siphash128(qq->entity_key, msg, sizeof(msg), digest);
+	if (qb64_ntop(digest, 12, qp->proc_entity_id,
 	    sizeof(qp->proc_entity_id)) == -1)
 		qp->proc_entity_id[0] = 0;
+}
+
+/*
+ * Parses the boot id into the 16 byte key that process_entity_id() hashes with.
+ * The boot id is a random UUID the kernel makes on each boot, read from
+ * /proc/sys/kernel/random/boot_id. Using it as the key makes ids differ across
+ * hosts and boots. If it can't be read or parsed the key is zero, and ids
+ * are only unique within this host and boot.
+ */
+static void
+entity_key_init(struct quark_queue *qq)
+{
+	const char	*p;
+	unsigned int	 byte;
+	size_t		 n;
+
+	n = 0;
+	for (p = qq->sysinfo.boot_id; p != NULL && *p != 0; p += 2) {
+		if (*p == '-')
+			p++;
+		if (n == sizeof(qq->entity_key) ||
+		    !isxdigit((unsigned char)p[0]) ||
+		    !isxdigit((unsigned char)p[1]) ||
+		    sscanf(p, "%2x", &byte) != 1)
+			break;
+		qq->entity_key[n++] = byte;
+	}
+	if (n != sizeof(qq->entity_key) || *p != 0) {
+		qwarnx("no boot id, entity_id is only unique within this boot");
+		bzero(qq->entity_key, sizeof(qq->entity_key));
+	}
 }
 
 /*
@@ -2152,6 +2228,8 @@ event_type_str(u64 event)
 		return "MPROTECT";
 	case QUARK_EV_BPF:
 		return "BPF";
+	case QUARK_EV_FILE_ACCESS:
+		return "FILE_ACCESS";
 	default:
 		return "?";
 	}
@@ -2501,6 +2579,9 @@ file_op_mask_str(u32 op_mask, char *buf, size_t len)
 		case QUARK_FILE_OP_MODIFY:
 			s = "MODIFY";
 			break;
+		case QUARK_FILE_OP_LINK:
+			s = "LINK";
+			break;
 		default:
 			s = "INVALID";
 			break;
@@ -2609,6 +2690,18 @@ bpf_type_str(const struct quark_bpf *bpf, char *buf, size_t len)
 	return (s);
 }
 
+static void
+file_access_flags_str(u32 open_flags, char *buf, size_t len)
+{
+	size_t	i, n;
+
+	for (i = 0, n = 0; i < nitems(file_access_flags) && n + 1 < len; i++) {
+		if (file_access_has_flag(open_flags, file_access_flags[i].flag))
+			buf[n++] = file_access_flags[i].letter;
+	}
+	buf[n] = 0;
+}
+
 #define P(...)						\
 	do {						\
 		if (fprintf(f, __VA_ARGS__) < 0)	\
@@ -2656,6 +2749,8 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 	file = qev->file;
 
 	pid = qp != NULL ? qp->pid : 0;
+	if (qp == NULL && qev->file_access != NULL)
+		pid = qev->file_access->pid;
 	events_type_str(qev->events, buf, sizeof(buf));
 	P("->%d", pid);
 	if (qev->events)
@@ -2735,6 +2830,24 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 		    file->mode, file->uid, file->gid, file->size, file->inode);
 		PF(fl, "atime=%llu mtime=%llu ctime=%llu\n",
 		    file->atime, file->mtime, file->ctime);
+	}
+
+	if (qev->events & QUARK_EV_FILE_ACCESS) {
+		const struct quark_file_access	*qfa;
+
+		fl = "FACC";
+
+		if ((qfa = qev->file_access) == NULL)
+			return (-1);
+
+		file_access_flags_str(qfa->open_flags, buf, sizeof(buf));
+		PF(fl, "access=%s open_flags=0%o\n", buf, qfa->open_flags);
+		PF(fl, "path=%s\n", qfa->path);
+		if (qfa->sym_target != NULL)
+			PF(fl, "sym_target=%s\n", qfa->sym_target);
+		PF(fl, "mode=0%o uid=%u gid=%u size=%llu inode=%llu "
+		    "fmode=0x%x\n", qfa->mode, qfa->uid, qfa->gid,
+		    qfa->size, qfa->inode, qfa->fmode);
 	}
 
 	if (qev->events & QUARK_EV_PTRACE) {
@@ -3255,6 +3368,49 @@ quark_cmdline_iter_next(struct quark_cmdline_iter *qcmdi)
 	return (arg);
 }
 
+/* The start time of the process of a raw event, 0 if unknown */
+static u64
+raw_event_start(const struct raw_event *src)
+{
+	switch (src->type) {
+	case RAW_WAKE_UP_NEW_TASK:
+	case RAW_EXIT_THREAD:
+	case RAW_ID_CHANGE:
+	case RAW_GETPID:
+		return (src->task.start_boottime);
+	case RAW_EXEC_CONNECTOR:
+		return (src->exec_connector.task.start_boottime);
+	case RAW_EXEC:
+		return ((src->exec.flags & RAW_EXEC_F_EXT) ?
+		    src->exec.ext.task.start_boottime : src->exec.start_boottime);
+	default:
+		return (0);
+	}
+}
+
+/*
+ * Compares the start times of two processes with the same pid, to tell if they
+ * are one process or two. Returns > 0 if b started later than a, < 0 if
+ * earlier, and 0 if they are the same process or we can't tell, as when a start
+ * time is 0. Start times are compared in clock ticks (usually 1/100 of a
+ * second), as that is all /proc has for a process we found there, while events
+ * have nanoseconds.
+ */
+static int
+start_boottime_cmp(u64 a, u64 b)
+{
+	u64		tick_ns;
+	unsigned int	hz;
+
+	if (a == 0 || b == 0 || (hz = quark_hz()) == 0)
+		return (0);
+	tick_ns = NS_PER_S / hz;
+	a /= tick_ns;
+	b /= tick_ns;
+
+	return (b > a ? 1 : b < a ? -1 : 0);
+}
+
 static void
 raw_event_process1(struct quark_queue *qq, struct raw_event *src,
     struct quark_event *dst)
@@ -3311,16 +3467,12 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		break;
 	case RAW_EXEC_CONNECTOR:
 		dst->events |= QUARK_EV_EXEC;
+		/* The kprobe exec has no task, but its connector does */
+		raw_task = &src->exec_connector.task;
 		args = src->exec_connector.args;
 		args_len = src->exec_connector.args_len;
 		src->exec_connector.args = NULL;
 		src->exec_connector.args_len = 0;
-		/*
-		 * kprobe sends the ids of an exec in this event, its RAW_EXEC
-		 * has no task.
-		 */
-		process_set_ids(qq, qp, src->exec_connector.task.ppid,
-		    src->exec_connector.task.pgid, src->exec_connector.task.sid);
 		break;
 	case RAW_ID_CHANGE:
 		dst->events |= QUARK_EV_ID_CHANGE;
@@ -3349,7 +3501,8 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		reparent = (qq->flags & QQ_RELATIONS) == 0 ||
 		    (qp->flags & QUARK_F_PROC) == 0 ||
 		    (src->type == RAW_WAKE_UP_NEW_TASK &&
-		    src->opid != src->pid) || src->type == RAW_EXEC;
+		    src->opid != src->pid) || src->type == RAW_EXEC ||
+		    src->type == RAW_EXEC_CONNECTOR;
 		qp->flags |= QUARK_F_PROC;
 
 		qp->proc_cap_inheritable = raw_task->cap_inheritable;
@@ -3401,7 +3554,7 @@ raw_event_process1(struct quark_queue *qq, struct raw_event *src,
 		}
 
 		/* Depends on QUARK_F_PROC, idempotent */
-		process_entity_id(qp);
+		process_entity_id(qq, qp);
 
 		comm = raw_task->comm;
 	}
@@ -3446,21 +3599,46 @@ raw_event_process(struct quark_queue *qq, struct raw_event *src)
 	struct quark_event	*dst;
 	struct raw_event	*agg;
 	struct quark_process	*qp;
+	u64			 start;
+	int			 start_cmp;
 
 	dst = &qq->event_storage;
 
 	if ((qp = process_cache_get(qq, src->pid, 1)) == NULL)
 		return (NULL);
 	/*
+	 * A comm, or a kprobe exec that lost its connector, has no start time.
+	 * Use the first start time among the events aggregated to src.
+	 */
+	start = raw_event_start(src);
+	for (agg = TAILQ_FIRST(&src->agg_queue); start == 0 && agg != NULL;
+	    agg = TAILQ_NEXT(agg, agg_entry))
+		start = raw_event_start(agg);
+	start_cmp = start_boottime_cmp(qp->proc_time_boot, start);
+	/*
+	 * The event is of a process that started before the one we have for
+	 * this pid, so it is of an older process that has since exited and
+	 * given its pid away. This happens when the pid is reused while the
+	 * queue opens: we found the new process in /proc, but events of the
+	 * old one were still on their way. Drop the event, keep what we have.
+	 */
+	if (start_cmp < 0) {
+		qq->stats.stale_process_events++;
+		return (NULL);
+	}
+	/*
 	 * A fork for a pid whose process exited means a new process took the
 	 * pid. The old one leaves the pid tree but is queued to be freed, as
 	 * others might still point to it, and the fork gets a new process.
 	 * kprobe also reports a new thread as a fork, with opid equal to pid,
 	 * of a process that might have QUARK_F_EXIT from the exit of another
-	 * thread, that's not a new process.
+	 * thread, that's not a new process. Any event with a later start time
+	 * than the process we have is also of a new process on a reused pid,
+	 * and we missed the exit of the old one.
 	 */
-	if (src->type == RAW_WAKE_UP_NEW_TASK &&
-	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid) {
+	if ((src->type == RAW_WAKE_UP_NEW_TASK &&
+	    (qp->flags & QUARK_F_EXIT) && src->opid != src->pid) ||
+	    start_cmp > 0) {
 		RB_REMOVE(process_by_pid, &qq->process_by_pid, qp);
 		process_unlink_container(qp);
 		/*
@@ -3922,7 +4100,7 @@ sproc_pid(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode,
 	sproc_namespace(qp, "ns/ipc", &qp->proc_ipc_inonum, dfd);
 	sproc_namespace(qp, "ns/mnt", &qp->proc_mnt_inonum, dfd);
 	sproc_namespace(qp, "ns/net", &qp->proc_net_inonum, dfd);
-	process_entity_id(qp);
+	process_entity_id(qq, qp);
 
 	/* comm */
 	if (readlineat(dfd, "comm", qp->comm, sizeof(qp->comm)) < 1)
@@ -5200,7 +5378,10 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	qq->cache_grace_time = MS_TO_NS(qa->cache_grace_time);
 	qq->hold_time = qa->hold_time;
 	qq->max_env = qa->max_env;
-	qq->file_events = qa->file_events != 0 ? qa->file_events : QQ_FE_DEFAULT;
+	/* Only QQ_FILE on EBPF has file events, no class is collected otherwise */
+	if ((qa->flags & (QQ_FILE | QQ_EBPF)) == (QQ_FILE | QQ_EBPF))
+		qq->file_events = qa->file_events != 0 ?
+		    qa->file_events : QQ_FE_DEFAULT;
 	qq->ruleset = qa->ruleset;
 	qq->length = 0;
 	qq->epollfd = -1;
@@ -5283,6 +5464,15 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	}
 
 	/*
+	 * Read host info into quark_sysinfo, used for ECS and entity_id.
+	 * This comes before scraping /proc below, as scraping computes entity_ids,
+	 * which need the boot id.
+	 */
+	if (quark_sysinfo_init(&qq->sysinfo) == -1)
+		qwarn("Can't init quark_sysinfo, not fatal");
+	entity_key_init(qq);
+
+	/*
 	 * Open the ring of the selected backend, there is no fallback:
 	 * users that want one must retry with another backend themselves.
 	 */
@@ -5357,12 +5547,6 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	 */
 	if (quark_group_populate(&qq->group_by_gid) == -1)
 		qwarn("Can't build group database, not fatal");
-
-	/*
-	 * Build quark_sysinfo, really only used for ECS for now, not fatal
-	 */
-	if (quark_sysinfo_init(&qq->sysinfo) == -1)
-		qwarn("Can't init quark_sysinfo, not fatal");
 
 	/*
 	 * Pass rules on all processes, so we can have match on poison rules
@@ -5538,6 +5722,12 @@ quark_can_aggregate_file(struct quark_queue *qq,
 	 */
 	if (pf->op_mask & (QUARK_FILE_OP_REMOVE|QUARK_FILE_OP_MOVE))
 		return (0);
+	/*
+	 * A link never merges, or raw_event_file() would drop its old_path.
+	 * The last check refuses one already, this one only says so.
+	 */
+	if ((pf->op_mask | cf->op_mask) & QUARK_FILE_OP_LINK)
+		return (0);
 	if ((pf->op_mask & (QUARK_FILE_OP_CREATE|QUARK_FILE_OP_MODIFY)) &&
 	    (cf->op_mask & (QUARK_FILE_OP_MODIFY|QUARK_FILE_OP_REMOVE)))
 		return (1);
@@ -5594,6 +5784,10 @@ can_aggregate(struct quark_queue *qq, struct raw_event *p, struct raw_event *c)
 
 	/* Different pids can't aggregate */
 	if (p->pid != c->pid)
+		return (0);
+
+	/* Nor can two processes that had the same pid, one after the other */
+	if (start_boottime_cmp(raw_event_start(p), raw_event_start(c)) != 0)
 		return (0);
 
 	if (p->type >= RAW_NUM_TYPES || c->type >= RAW_NUM_TYPES ||
@@ -5811,6 +6005,30 @@ raw_event_file(struct quark_queue *qq, struct raw_event *raw)
 }
 
 static struct quark_event *
+raw_event_file_access(struct quark_queue *qq, struct raw_event *raw)
+{
+	struct quark_event	*qev;
+
+	if (raw->file_access.quark_file_access == NULL) {
+		qwarnx("quark_file_access is null");
+
+		return (NULL);
+	}
+
+	qev = &qq->event_storage;
+
+	qev->events = QUARK_EV_FILE_ACCESS;
+	qev->process = quark_process_lookup(qq, raw->pid);
+
+	/* Steal the file access */
+	qev->file_access = raw->file_access.quark_file_access;
+	qev->file_access->pid = raw->pid;
+	raw->file_access.quark_file_access = NULL;
+
+	return (qev);
+}
+
+static struct quark_event *
 raw_event_ptrace(struct quark_queue *qq, struct raw_event *raw)
 {
 	struct quark_event	*qev;
@@ -5989,6 +6207,9 @@ quark_queue_get_event1(struct quark_queue *qq)
 			break;
 		case RAW_TTY:
 			qev = raw_event_tty(qq, raw);
+			break;
+		case RAW_FILE_ACCESS:
+			qev = raw_event_file_access(qq, raw);
 			break;
 		default:
 			qwarnx("unhandled raw->type: %d", raw->type);

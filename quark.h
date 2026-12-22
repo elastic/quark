@@ -5,7 +5,7 @@
 #define _QUARK_H_
 
 /* Version is shared between library and utilities */
-#define QUARK_VERSION "0.12a"
+#define QUARK_VERSION "0.13a"
 
 /* Misc types */
 #include <sys/socket.h>
@@ -174,6 +174,7 @@ char		*load_file_path_nostat(const char *, size_t *);
 int		 ipv6_supported(void);
 const char	*safe_basename(const char *);
 u64		 clock_diff(clockid_t, clockid_t);
+void		 siphash128(const u8 [16], const void *, size_t, u8 [16]);
 void		 setup_libbpf_logs(void);
 
 enum quark_verbosity_levels {
@@ -270,6 +271,7 @@ enum raw_types {
 	RAW_GETPID,
 	RAW_MPROTECT,
 	RAW_BPF,
+	RAW_FILE_ACCESS,
 	RAW_NUM_TYPES		/* must be last */
 };
 
@@ -283,7 +285,7 @@ struct raw_task {
 	u64	 cap_effective;
 	u64	 cap_bset;
 	u64	 cap_ambient;
-	u64	 start_boottime;
+	u64	 start_boottime;	/* of the group leader, CLOCK_BOOTTIME ns */
 	u32	 uid;
 	u32	 gid;
 	u32	 suid;
@@ -313,6 +315,7 @@ struct raw_exec {
 #define RAW_EXEC_F_EXT	(1 << 0)
 	int		 flags;
 	char		*filename;
+	u64		 start_boottime; /* if not RAW_EXEC_F_EXT, from connector */
 
 	/* available if RAW_EXEC_F_EXT */
 	struct {
@@ -389,6 +392,7 @@ struct raw_packet {
 #define QUARK_FILE_OP_MODIFY	(1 << 1)
 #define QUARK_FILE_OP_REMOVE	(1 << 2)
 #define QUARK_FILE_OP_MOVE	(1 << 3)
+#define QUARK_FILE_OP_LINK	(1 << 4)	/* old_path is the linked file */
 
 #define QUARK_FILE_CH_CONTENT	(1 << 0)
 #define QUARK_FILE_CH_PERMS	(1 << 1)
@@ -415,6 +419,28 @@ struct quark_file {
 
 struct raw_file {
 	struct quark_file	*quark_file;
+};
+
+/*
+ * A successful open(2) family call on a file whose name matched one of the
+ * file access anchors.
+ */
+struct quark_file_access {
+	const char	*path;		/* resolved path */
+	const char	*sym_target;	/* NULL or symlink target */
+	u64		 inode;		/* as stat.st_ino */
+	u64		 size;
+	u32		 mode;		/* as stat.st_mode */
+	u32		 uid;
+	u32		 gid;
+	u32		 pid;		/* opener, even without a cached process */
+	u32		 open_flags;	/* host O_* and kernel __FMODE_EXEC */
+	u32		 fmode;		/* kernel FMODE_*, not a stable ABI */
+	char		 storage[];	/* strings point here */
+};
+
+struct raw_file_access {
+	struct quark_file_access	*quark_file_access;
 };
 
 struct quark_ptrace {
@@ -454,6 +480,8 @@ struct raw_mprotect {
 #define QUARK_BPF_NAME_LEN      16
 #define QUARK_BPF_VALID_ATTR    (1U << 0)
 #define QUARK_BPF_VALID_OBJECT  (1U << 1)
+/* Concurrent instances per named return probe (kernel KRETPROBE_MAXACTIVE_MAX). */
+#define QUARK_BPF_RETPROBE_MAXACTIVE 4096U
 struct quark_bpf {
 	u64	 start_time_ns; /* actor process start, CLOCK_BOOTTIME */
 	u32	 tgid;          /* actor process, in the host pid namespace */
@@ -551,6 +579,7 @@ struct raw_event {
 		struct raw_module_load		module_load;
 		struct raw_shm			shm;
 		struct raw_tty			tty;
+		struct raw_file_access		file_access;
 	};
 };
 
@@ -586,6 +615,7 @@ struct quark_event {
 #define QUARK_EV_GETPID			(1 << 14)
 #define QUARK_EV_MPROTECT		(1 << 15)
 #define QUARK_EV_BPF			(1 << 16)
+#define QUARK_EV_FILE_ACCESS		(1 << 18)	/* experimental */
 	u64				 events;
 	u64				 time;
 	const struct quark_process	*process;
@@ -599,6 +629,7 @@ struct quark_event {
 	struct quark_module_load	*module_load;
 	struct quark_shm		*shm;
 	struct quark_tty		*tty;
+	struct quark_file_access	*file_access;
 #define QUARK_ID_CHANGE_SETSID		(1 << 0)
 #define QUARK_ID_CHANGE_SETUID		(1 << 1)
 #define QUARK_ID_CHANGE_SETGID		(1 << 2)
@@ -910,6 +941,7 @@ struct quark_queue_stats {
 	u64	lost;
 	u64	garbage_collections;
 	u64	retained_processes; /* exited, kept as others point to them */
+	u64	stale_process_events; /* dropped, older process on a reused pid */
 	u64	bpf_state_lost; /* discarded/rejected BPF invocation frames */
 	u64	bpf_metadata_lost; /* metadata capture failed for an operation */
 	u64	bpf_retprobe_missed; /* tracefs misses; may overlap state_lost */
@@ -952,15 +984,19 @@ struct quark_queue_attr {
 	size_t			 max_env;		/* max process environment in bytes */
 	int			 kubefd;		/* quark-kube-talker pipe, -1 disables */
 	struct quark_ruleset	*ruleset;		/* active ruleset */
-/* File event classes, which modify events QQ_FILE collects */
+/* File event classes, which modify and link events QQ_FILE collects */
 #define QQ_FE_WRITE		(1 << 0)	/* each write(2), writev(2) */
 #define QQ_FE_TRUNCATE		(1 << 1)
 #define QQ_FE_CHMOD		(1 << 2)
 #define QQ_FE_CHOWN		(1 << 3)
 #define QQ_FE_OPEN_WRITE	(1 << 4)	/* each open for write */
+#define QQ_FE_LINK		(1 << 5)	/* hard links, link(2), linkat(2) */
 #define QQ_FE_ALL		(QQ_FE_WRITE|QQ_FE_TRUNCATE|QQ_FE_CHMOD|QQ_FE_CHOWN|\
-				 QQ_FE_OPEN_WRITE)
+				 QQ_FE_OPEN_WRITE|QQ_FE_LINK)
 #define QQ_FE_DEFAULT		(QQ_FE_WRITE|QQ_FE_TRUNCATE|QQ_FE_CHMOD|QQ_FE_CHOWN)
+/* Drift detection: an open for write instead of each write, grows like ALL */
+#define QQ_FE_DRIFT		(QQ_FE_OPEN_WRITE|QQ_FE_TRUNCATE|QQ_FE_CHMOD|\
+				 QQ_FE_CHOWN|QQ_FE_LINK)
 	int			 file_events;		/* QQ_FE_*, 0 is QQ_FE_DEFAULT */
 };
 
@@ -985,12 +1021,13 @@ struct quark_queue {
 	struct quark_ruleset		*ruleset;
 	quark_can_aggregate_fn		 agg_matrix[RAW_NUM_TYPES][RAW_NUM_TYPES];
 	int				 flags;
+	u8				 entity_key[16];	/* boot id, see entity_key_init() */
 	int				 length;
 	int				 max_length;
 	u64				 cache_grace_time;	/* in ns */
 	int				 hold_time;		/* in ms */
 	size_t				 max_env;		/* max process environment in bytes */
-	int				 file_events;		/* QQ_FE_*, never 0 */
+	int				 file_events;		/* QQ_FE_* collected */
 	struct quark_kube		*qkube;			/* NULL if disabled */
 	int				 epollfd;
 	/* Backend related state */

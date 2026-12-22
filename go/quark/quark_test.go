@@ -4,8 +4,6 @@
 package quark
 
 import (
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -50,10 +48,7 @@ func TestQuark(t *testing.T) {
 		require.NotEmpty(t, pid1.Comm)
 		require.NotEmpty(t, pid1.Cwd)
 		require.True(t, pid1.Proc.Valid)
-		var id [12]byte
-		binary.LittleEndian.PutUint32(id[0:], pid1.Pid)
-		binary.LittleEndian.PutUint64(id[4:], pid1.Proc.TimeBoot)
-		require.Equal(t, base64.StdEncoding.EncodeToString(id[:]), pid1.Proc.EntityID)
+		require.NotEmpty(t, pid1.Proc.EntityID)
 	})
 
 	t.Run("Relations", func(t *testing.T) {
@@ -540,7 +535,58 @@ func TestFileEvents(t *testing.T) {
 	attr.FileEvents = QQ_FE_CHMOD | QQ_FE_CHOWN
 	queue, err := OpenQueue(attr)
 	require.NoError(t, err)
+	require.Equal(t, QQ_FE_CHMOD|QQ_FE_CHOWN, queue.FileEvents())
 	queue.Close()
+	attr.FileEvents = 0
+	queue, err = OpenQueue(attr)
+	require.NoError(t, err)
+	require.Equal(t, QQ_FE_DEFAULT, queue.FileEvents())
+	queue.Close()
+	// No file events, no class
+	attr.Flags &^= QQ_FILE
+	queue, err = OpenQueue(attr)
+	require.NoError(t, err)
+	require.Zero(t, queue.FileEvents())
+	queue.Close()
+}
+
+func TestFileLink(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("skipping: quark tests must be run as root")
+	}
+	dir := t.TempDir()
+	path := dir + "/file"
+	link := dir + "/link"
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0644))
+	var st syscall.Stat_t
+	require.NoError(t, syscall.Stat(path, &st))
+
+	attr := DefaultQueueAttr()
+	attr.Flags |= QQ_FILE
+	attr.FileEvents = QQ_FE_LINK
+	queue, err := OpenQueue(attr)
+	require.NoError(t, err)
+	defer queue.Close()
+	require.Equal(t, QQ_FE_LINK, queue.FileEvents(), "no link hook")
+
+	require.NoError(t, os.Link(path, link))
+
+	var file *File
+	start := time.Now()
+	for file == nil && time.Since(start) < 5*time.Second {
+		qev, ok := queue.GetEvent()
+		if !ok {
+			queue.Block()
+			continue
+		}
+		if qev.File != nil && qev.File.OpMask == QUARK_FILE_OP_LINK &&
+			qev.File.Path == link {
+			file = qev.File
+		}
+	}
+	require.NotNil(t, file, "no link event")
+	require.Equal(t, path, file.OldPath)
+	require.Equal(t, st.Ino, file.Inode)
 }
 
 func testStats(t *testing.T, attr QueueAttr) {

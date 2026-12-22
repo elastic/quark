@@ -41,6 +41,8 @@ is clear.
 A matching
 .Cm drop
 rule stops evaluation and drops the event only if it has no tags.
+The evaluation is described in
+.Xr quark-ruleset 5 .
 .It
 Garbage collects cached events that are marked for deletion and are old enough.
 When a process exits, its event cache is marked for deletion, but a grace time
@@ -160,6 +162,62 @@ A failed operation has no valid object identity, including failure to install
 the fd after verification.
 A successful event without valid identity indicates capture loss; consult
 .Xr quark_queue_get_stats 3 .
+.It Dv QUARK_EV_FILE_ACCESS
+The
+.Em file_access
+member describes a successful file open.
+It contains the resolved path, inode, size, mode, file owner IDs, open flags
+and kernel file mode.
+The
+.Em sym_target
+field contains the inline symlink target when available; otherwise it is
+.Dv NULL .
+The
+.Em pid
+field always identifies the opener, including when
+.Em process
+is
+.Dv NULL
+because the process is not in the cache.
+The payload remains valid until the next event call or queue close.
+.Pp
+ECS uses the action
+.Dq open
+both here and for a file event with
+.Dv QUARK_FILE_CH_OPEN_WRITE .
+Only a file access event has
+.Dq file.Ext.access ,
+an array of the applicable keywords
+.Dq read ,
+.Dq write ,
+.Dq create ,
+.Dq truncate ,
+.Dq append ,
+.Dq exec
+and
+.Dq path .
+They describe the open flags, not subsequent reads or writes.
+.Dv O_RDWR
+gives both read and write;
+.Dv O_PATH
+gives path and neither read nor write.
+.Pp
+The raw
+.Em open_flags
+use the
+.Dv O_*
+values of the host architecture and can include the kernel's
+.Dv __FMODE_EXEC
+bit (0x20) for an open for execution.
+The
+.Dv FMODE_*
+bits in
+.Em fmode
+are internal to the kernel and can change between releases.
+ECS stores the raw values in
+.Dq file.Ext.open_flags
+and
+.Dq file.Ext.fmode .
 .El
 .Pp
 It's important to note that
@@ -238,13 +296,29 @@ is unset, the respective members are invalid/unknown.
 .Em proc_
 members are valid.
 .Em proc_entity_id
-is a NUL terminated string identifying the process within a host boot,
-derived from
+is a 16 character NUL terminated string identifying the process, the ECS
+.Em process.entity_id .
+It is derived from the boot id of the host,
 .Em pid
 and
-.Em proc_time_boot ;
-it is the ECS
-.Em process.entity_id .
+.Em proc_time_boot
+in clock ticks, so it is the same if the process was seen by an event or by
+.Pa /proc ,
+and does not repeat across hosts or boots, except for virtual machines restored
+from the same memory snapshot, which share the boot id.
+If quark misses the exit of a process and another process gets its pid, the two
+are told apart by their start times: the new process gets its own
+.Vt quark_process
+and id from its first fork, exec, exit, id change or getpid event.
+Two processes that get the same
+.Em pid
+within one clock tick are not told apart and get the same entity_id.
+.Em quark
+must run in the initial time namespace, elsewhere the start times in
+.Pa /proc
+differ from those of events.
+If the boot id can't be read a warning is printed, the id is then only unique
+within one host and boot.
 .It Dv QUARK_F_EXIT
 .Em exit_code
 and
@@ -395,6 +469,7 @@ If there aren't events, NULL is returned and the user should consider calling
 .Xr quark_queue_get_epollfd 3 ,
 .Xr quark_queue_get_stats 3 ,
 .Xr quark_queue_open 3 ,
+.Xr quark-ruleset 5 ,
 .Xr quark 7 ,
 .Xr quark-btf 8 ,
 .Xr quark-mon 8 ,
