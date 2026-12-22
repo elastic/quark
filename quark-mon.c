@@ -428,8 +428,11 @@ main(int argc, char *argv[])
 	}
 	if ((qq = calloc(1, sizeof(*qq))) == NULL)
 		err(1, "calloc");
-	if (quark_queue_open(qq, &qa) != 0)
-		err(1, "quark_queue_open");
+	if (quark_queue_open(qq, &qa) != 0) {
+		if (*quark_last_error() == 0)
+			err(1, "quark_queue_open");
+		err(1, "quark_queue_open: %s", quark_last_error());
+	}
 
 	if (quark_verbose)
 		fprintf(stderr, "using %s for backend\n", fetch_backend(qq));
