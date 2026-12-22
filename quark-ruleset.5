@@ -784,6 +784,8 @@ fails with
 .Er ENOTSUP .
 .Pp
 The EBPF backend supports every rule.
+A rule with a file field needs the file event classes of its values, see
+.Sx File event classes .
 .Pp
 The kprobe backend does not report the cgroup of new processes, so it
 rejects
