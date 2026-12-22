@@ -301,7 +301,8 @@ quark_last_error(void)
 
 /*
  * The reason of a failure is logged last, after the warnings that were not
- * fatal, so the oldest warnings make room for a new one.
+ * fatal, so the oldest warnings make room for a new one. The cleanup paths of
+ * the open must not warn: a warning after the reason can push the reason out.
  */
 static void
 qlog_append(int do_errno, int saved_errno, const char *fmt, va_list ap)

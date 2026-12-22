@@ -2252,9 +2252,10 @@ bpf_queue_close(struct quark_queue *qq)
 		int	ringbuf_fd;
 
 		ringbuf_fd = ring_buffer__epoll_fd(bqq->ringbuf);
+		/* ENOENT if the open failed before adding it */
 		if (ringbuf_fd >= 0) {
 			if (epoll_ctl(qq->epollfd, EPOLL_CTL_DEL, ringbuf_fd,
-			    NULL) == -1)
+			    NULL) == -1 && errno != ENOENT)
 				qwarn("epoll_ctl EPOLL_CTL_DEL");
 		}
 		/* this closes ringbuf_fd! */

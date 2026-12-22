@@ -1806,8 +1806,9 @@ kprobe_queue_close(struct quark_queue *qq)
 			if (ioctl(pgl->fd, PERF_EVENT_IOC_DISABLE,
 			    PERF_IOC_FLAG_GROUP) == -1)
 				qwarnx("ioctl PERF_EVENT_IOC_DISABLE:");
+			/* ENOENT if the open failed before adding it */
 			if (epoll_ctl(qq->epollfd, EPOLL_CTL_DEL, pgl->fd,
-			    NULL) == -1)
+			    NULL) == -1 && errno != ENOENT)
 				qwarn("epoll_ctl EPOLL_CTL_DEL");
 
 			close(pgl->fd);
