@@ -7,7 +7,9 @@ QUARK?=		../..
 LIBQUARK?=	$(QUARK)/libquark_big.a
 
 CFLAGS?=	-g -O2
-CPPFLAGS+=	-D_GNU_SOURCE -I$(QUARK) -I$(QUARK)/include
+# Not in CPPFLAGS, as that reaches the make of the library through the
+# environment and its includes would come before the ones of the library.
+BENCHCPP=	-D_GNU_SOURCE -I$(QUARK) -I$(QUARK)/include
 CDIAGFLAGS=	-Wall -Wextra -Werror -Wmissing-prototypes -Wshadow
 CDIAGFLAGS+=	-Wstrict-prototypes -Wno-unused-parameter
 
@@ -34,9 +36,10 @@ endif
 
 all: cache-bench
 
-cache-bench: cache-bench.c $(LIBQUARK)
+# Always linked, for the flags may differ from the last build, as LDFLAGS=-static
+cache-bench: cache-bench.c $(LIBQUARK) FORCE
 	$(call msg,CC,$@)
-	$(Q)$(CC) $(CFLAGS) $(CPPFLAGS) $(CDIAGFLAGS) $(LDFLAGS) -o $@ \
+	$(Q)$(CC) $(CFLAGS) $(CPPFLAGS) $(BENCHCPP) $(CDIAGFLAGS) $(LDFLAGS) -o $@ \
 		cache-bench.c $(LIBQUARK) $(LDLIBS)
 
 # Always check if the library is out of date via the top level Makefile,
