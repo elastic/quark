@@ -312,7 +312,7 @@
         field, such as <i class="Em">mode</i>,
         <a class="permalink" href="#size"><i class="Em" id="size">size</i></a>
         and the times, from the last one.</p>
-    <p class="Pp" id="file.change"><a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>
+    <p class="Pp"><a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>
         sets it to zero, which means <code class="Dv">QQ_FE_DEFAULT</code>:
         <code class="Dv">QQ_FE_WRITE</code>,
         <code class="Dv">QQ_FE_TRUNCATE</code>,
@@ -349,17 +349,20 @@
         with <code class="Er">EINVAL</code> if <i class="Em">file_events</i>
         leaves out <code class="Dv">QQ_FE_CHMOD</code> and a rule of
         <i class="Em">ruleset</i> has <i class="Em">file.exec_change</i>, which
-        matches the chmod that makes a file executable. With
-        <code class="Dv">QQ_FILE</code> and <code class="Dv">QQ_EBPF</code>, it
-        fails with <code class="Er">EINVAL</code> if a field of a rule of
-        <i class="Em">ruleset</i> can only match the events of classes that
-        <i class="Em">file_events</i> leaves out, as
-        <i class="Em">file.operation link</i> without
-        <code class="Dv">QQ_FE_LINK</code>, see the File event classes section
-        of <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>. With
-        <code class="Dv">QQ_EBPF</code> and without
-        <code class="Dv">QQ_FILE</code>, it fails with
-        <code class="Er">EINVAL</code> if a rule of <i class="Em">ruleset</i>
+        matches the chmod that makes a file executable.</p>
+    <p class="Pp">A file field can need a file event class.
+        <code class="Nm">quark_queue_open</code> fails with
+        <code class="Er">EINVAL</code> when <i class="Em">file_events</i> leaves
+        out the class of every value of a file field in
+        <i class="Em">ruleset</i>. For example, <i class="Em">file.operation
+        link</i> needs <code class="Dv">QQ_FE_LINK</code>. The File event
+        classes section of
+        <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a> lists the
+        classes.</p>
+    <p class="Pp" id="file.change">With <code class="Dv">QQ_EBPF</code> and
+        without <code class="Dv">QQ_FILE</code>,
+        <code class="Nm">quark_queue_open</code> fails with
+        <code class="Er">EINVAL</code> when a rule of <i class="Em">ruleset</i>
         has <i class="Em">file.operation</i>,
         <a class="permalink" href="#file.change"><i class="Em">file.change</i></a>,
         <a class="permalink" href="#file.executable"><i class="Em" id="file.executable">file.executable</i></a>,

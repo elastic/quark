@@ -189,9 +189,11 @@ pass on any</pre>
       in ECS <i class="Em">file.type</i>. A device, a FIFO and a socket match no
       value. The modify events report regular files only. A directory shows only
       in a rename. A symbolic link shows in a rename, a delete and a link.
-      <a class="Xr" href="mkdir.2.html">mkdir(2)</a>,
-      <a class="Xr" href="rmdir.2.html">rmdir(2)</a> and
-      <a class="Xr" href="symlink.2.html">symlink(2)</a> give no event.</dd>
+      <a class="Lk" href="https://man7.org/linux/man-pages/man2/mkdir.2.html">mkdir(2)</a>,
+      <a class="Lk" href="https://man7.org/linux/man-pages/man2/rmdir.2.html">rmdir(2)</a>
+      and
+      <a class="Lk" href="https://man7.org/linux/man-pages/man2/symlink.2.html">symlink(2)</a>
+      give no event.</dd>
   <dt id="file.old_path"><a class="permalink" href="#file.old_path"><code class="Cm">file.old_path</code></a>
     <var class="Ar">path</var></dt>
   <dd>The old path of a rename, or the path of the linked file of a hard link,
@@ -242,9 +244,10 @@ pass on any</pre>
 <p class="Pp">The fields that start with <code class="Cm">file.</code> match
     only file events. Only the EBPF backend reports file events, with
     <code class="Dv">QQ_FILE</code>, see
-    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.
-    Without <code class="Dv">QQ_FILE</code>, the EBPF backend fails to open a
-    queue with a rule that has a file field, except
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>. With
+    the EBPF backend and without <code class="Dv">QQ_FILE</code>,
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a> fails
+    with <code class="Er">EINVAL</code> on a rule with a file field, except
     <code class="Cm">file.path</code> and
     <code class="Cm">file.exec_change</code>. A rule with
     <code class="Cm">file.path</code> or
@@ -300,9 +303,11 @@ pass on any</pre>
     with <code class="Er">EINVAL</code>. A value list needs the class of one of
     its values: &#x201C;file.change { open_write content }&#x201D; opens with
     <code class="Dv">QQ_FE_TRUNCATE</code> alone, and fails with
-    <code class="Dv">QQ_FE_CHMOD</code> alone. The check uses the classes that
-    the queue asks for. On a kernel without a link hook, the queue opens without
-    link events, and &#x201C;file.operation link&#x201D; matches nothing, see
+    <code class="Dv">QQ_FE_CHMOD</code> alone.
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>
+    compares the values with the classes that the queue asks for. On a kernel
+    without a link hook, the queue opens without link events, and
+    &#x201C;file.operation link&#x201D; matches nothing, see
     <code class="Dv">QQ_FE_LINK</code> in
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.</p>
 </section>
@@ -641,16 +646,19 @@ drop on any</pre>
 <p class="Pp">When the backend rejects a rule,
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a> fails
     with <code class="Er">ENOTSUP</code>.</p>
-<p class="Pp">The EBPF backend supports every rule. A rule with a file field
-    needs the file event classes of its values, see
+<p class="Pp">The EBPF backend supports every rule. Some values of the file
+    fields need a file event class, see
     <a class="Sx" href="#File_event_classes">File event classes</a>.</p>
 <p class="Pp">The kprobe backend does not report the cgroup of new processes, so
     it rejects <code class="Cm">event.scope</code>,
     <code class="Cm">pod.name</code>, <code class="Cm">pod.namespace</code> and
-    <code class="Cm">container.image</code>. It has no file events. It accepts
-    <code class="Cm">file.path</code> and
-    <code class="Cm">file.exec_change</code>, but they never match. It rejects
-    <code class="Cm">file.operation</code>, <code class="Cm">file.change</code>,
+    <code class="Cm">container.image</code>. The kprobe backend has no file
+    events. The kprobe backend accepts <code class="Cm">file.path</code> and
+    <code class="Cm">file.exec_change</code>. A rule with
+    <code class="Cm">file.path</code> or
+    <code class="Cm">file.exec_change</code> loads and never matches there. The
+    kprobe backend rejects <code class="Cm">file.operation</code>,
+    <code class="Cm">file.change</code>,
     <code class="Cm">file.executable</code>, <code class="Cm">file.type</code>
     and <code class="Cm">file.old_path</code>.</p>
 <p class="Pp">The NOVA backend evaluates the rules in the kernel, on each fork,
