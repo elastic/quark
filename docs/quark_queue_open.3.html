@@ -17,8 +17,10 @@
 <div class="manual-text">
 <section class="Sh">
 <h1 class="Sh" id="NAME"><a class="permalink" href="#NAME">NAME</a></h1>
-<p class="Pp"><code class="Nm">quark_queue_open</code> &#x2014;
-    <span class="Nd">initialize a <var class="Vt">quark_queue</var></span></p>
+<p class="Pp"><code class="Nm">quark_queue_open</code>,
+    <code class="Nm">quark_last_error</code> &#x2014;
+    <span class="Nd">initialize a <var class="Vt">quark_queue</var> and get the
+    reason of a failure</span></p>
 </section>
 <section class="Sh">
 <h1 class="Sh" id="SYNOPSIS"><a class="permalink" href="#SYNOPSIS">SYNOPSIS</a></h1>
@@ -29,6 +31,9 @@
   <code class="Fn">quark_queue_open</code>(<var class="Fa" style="white-space: nowrap;">struct
     quark_queue *qq</var>, <var class="Fa" style="white-space: nowrap;">struct
     quark_queue_attr *attr</var>);</p>
+<p class="Pp"><var class="Ft">const char *</var>
+  <br/>
+  <code class="Fn">quark_last_error</code>(<var class="Fa" style="white-space: nowrap;">void</var>);</p>
 </section>
 <h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
 <code class="Nm">quark_queue_open</code> initializes the
@@ -353,13 +358,27 @@
         which matches the chmod that makes a file executable.</p>
   </dd>
 </dl>
+<p class="Pp" id="quark_last_error"><a class="permalink" href="#quark_last_error"><code class="Fn">quark_last_error</code></a>()
+    returns the warnings that the last <code class="Nm">quark_queue_open</code>
+    of the calling thread logged, separated by semicolons.
+    <code class="Nm">quark_queue_open</code> keeps the warnings at any
+    verbosity, also when quark prints no warning. After a failed
+    <code class="Nm">quark_queue_open</code>, the warnings give the reason of
+    the failure, such as &#x201C;file.exec_change rules need
+    QQ_FE_CHMOD&#x201D;. A failure that logs no warning leaves the string empty.
+    The string holds at most 511 bytes. When the warnings don't fit, the oldest
+    warnings are dropped. Each thread has its own string.</p>
 <section class="Sh">
 <h1 class="Sh" id="RETURN_VALUES"><a class="permalink" href="#RETURN_VALUES">RETURN
   VALUES</a></h1>
-<p class="Pp">Zero on success, -1 otherwise and <var class="Va">errno</var> is
-    set. In the case of an error, the internal state is cleared up and a
+<p class="Pp"><code class="Nm">quark_queue_open</code> returns zero on success,
+    -1 otherwise and <var class="Va">errno</var> is set. In the case of an
+    error, the internal state is cleared up and a
     <a class="Xr" href="quark_queue_close.3.html">quark_queue_close(3)</a>
     should NOT be issued.</p>
+<p class="Pp"><code class="Fn">quark_last_error</code>() returns a string, never
+    <code class="Dv">NULL</code>. The string changes with the next
+    <code class="Nm">quark_queue_open</code> of the calling thread.</p>
 </section>
 <section class="Sh">
 <h1 class="Sh" id="ENVIRONMENT"><a class="permalink" href="#ENVIRONMENT">ENVIRONMENT</a></h1>
@@ -391,7 +410,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 17, 2026</td>
+    <td class="foot-date">December 22, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

@@ -577,3 +577,13 @@ Changes from 0.11 to 0.12
     vfs_truncate() reports it, in the QQ_FE_TRUNCATE class. Kernel
     callers of vfs_truncate(), like ksmbd and cachefiles, are reported
     too, attributed to the task that runs them.
+
+Changes from 0.12 to 0.13
+~~~~~~~~~~~~~~~~~~~~~~~~~
+  o New library call quark_last_error(), see quark_queue_open(3). It
+    returns the warnings that the last quark_queue_open() of the calling
+    thread logged, also when quark prints no warning. After a failed
+    open, the warnings give the reason of the failure, such as
+    "file.exec_change rules need QQ_FE_CHMOD". The error of OpenQueue()
+    in the Go bindings (go/quark) starts with the warnings and still
+    wraps the errno. quark-mon(8) prints the warnings when the open fails.
