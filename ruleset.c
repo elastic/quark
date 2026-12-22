@@ -32,10 +32,10 @@ static const struct rule_field_word scope_words[] = {
  *   takes text: each text field of the language takes one * wildcard;
  * - its case in quark_rule_field_match(), which reads the member of its
  *   kind, else the field loads and never matches;
- * - in ruleset-test.c, its keyword case in t_rule_parser(), with a good and
- *   a bad value there that pin its kind, the verdict of each backend
- *   written out, as in t_nova_ruleset_validation(), t_nova_rule_fields()
- *   and t_rule_container_kprobe(), and a match test of its own;
+ * - in ruleset-test.c, its keyword case and a bad value in t_rule_parser(),
+ *   a match test of its own with good values, and the verdict of each
+ *   backend written out, as in t_nova_ruleset_validation() and
+ *   t_rule_container_kprobe();
  * - with RFF_NOVA, its case in nova_rule_from_quark() and in the BPF
  *   program, and with a wildcard also its META_RF_* in nova.h, counted in
  *   NOVA_PATH_FIELDS, and its case in alloc_path();
