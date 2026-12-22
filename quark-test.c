@@ -8414,10 +8414,17 @@ t_last_error(const struct test *t, struct quark_queue_attr *unused)
 	struct quark_queue_attr	 attr;
 	struct quark_ruleset	 ruleset;
 	pthread_t		 thread;
-	const char		*last, *tail = "; warning 99; the reason";
+	const char		*last, *tail;
+	char			 big[600], *verbose_env;
 	size_t			 len;
 	int			 i, saved_verbose;
 
+	/* QUARK_VERBOSE would set quark_verbose in the open */
+	if ((verbose_env = getenv("QUARK_VERBOSE")) != NULL &&
+	    (verbose_env = strdup(verbose_env)) == NULL)
+		err(1, "strdup");
+	if (unsetenv("QUARK_VERBOSE") == -1)
+		err(1, "unsetenv");
 	saved_verbose = quark_verbose;
 	quark_verbose = QUARK_VL_SILENT;
 
@@ -8429,6 +8436,7 @@ t_last_error(const struct test *t, struct quark_queue_attr *unused)
 	errno = 0;
 	assert(quark_queue_open(&qq, &attr) == -1);
 	assert(errno == EINVAL);
+	qwarnx("a warning after the open");
 	assert(!strcmp(quark_last_error(),
 	    "file.exec_change rules need QQ_FE_CHMOD"));
 	quark_ruleset_clear(&ruleset);
@@ -8455,18 +8463,37 @@ t_last_error(const struct test *t, struct quark_queue_attr *unused)
 	qlog_keep(1);
 	for (i = 0; i < 100; i++)
 		qwarnx("warning %d", i);
-	qwarnx("the reason");
+	errno = ENOENT;
+	qwarn("the reason");
+	assert(errno == ENOENT);
 	qdebugx("a debug line");
 	qlog_keep(0);
 	qwarnx("a warning after the open");
 	last = quark_last_error();
 	len = strlen(last);
+	tail = "; warning 99; the reason: No such file or directory";
 	assert(len > strlen(tail));
 	assert(!strcmp(last + len - strlen(tail), tail));
 	assert(!strncmp(last, "warning ", strlen("warning ")));
 	assert(strncmp(last, "warning 0;", strlen("warning 0;")));
 
+	/* Older warnings that leave no room are dropped, 511 bytes at most */
+	memset(big, 'a', sizeof(big));
+	qlog_keep(1);
+	qwarnx("%.*s", 255, big);
+	qwarnx("%.*s", 255, big);
+	assert(strlen(quark_last_error()) == 255);
+	memset(big, 'b', sizeof(big));
+	qwarnx("%.*s", (int)sizeof(big), big);
+	assert(strlen(quark_last_error()) == 511 && *quark_last_error() == 'b');
+	qlog_keep(0);
+
 	quark_verbose = saved_verbose;
+	if (verbose_env != NULL) {
+		if (setenv("QUARK_VERBOSE", verbose_env, 1) == -1)
+			err(1, "setenv");
+		free(verbose_env);
+	}
 
 	return (0);
 }
