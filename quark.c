@@ -4304,8 +4304,10 @@ sproc_scrape_processes(struct quark_queue *qq, struct sproc_socket_by_inode *by_
 	int		 dfd, pid;
 	const char	*errstr;
 
-	if ((dir = opendir("/proc")) == NULL)
+	if ((dir = opendir("/proc")) == NULL) {
+		qwarn("opendir /proc");
 		return (-1);
+	}
 
 	while (errno = 0, (d = readdir(dir)) != NULL) {
 		if (!isnumber(d->d_name))
