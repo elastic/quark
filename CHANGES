@@ -695,9 +695,9 @@ Changes from 0.12 to 0.13
     other than QQ_FE_LINK. A value list needs the class of one value.
     QQ_FE_DEFAULT has no QQ_FE_OPEN_WRITE and no QQ_FE_LINK, so
     "file.operation link" fails with the default file_events. With
-    QUARK_VERBOSE set, the warning names the condition and the classes
-    that it needs, as in "file.operation link matches no event:
-    file_events needs QQ_FE_LINK".
+    QUARK_VERBOSE set, the warning names the field and the classes
+    that it needs, as in "file.operation matches no event: file_events
+    needs QQ_FE_LINK".
   o With the ebpf backend and without QQ_FILE, quark_queue_open(3)
     fails with EINVAL when a rule has file.operation, file.change,
     file.executable, file.type or file.old_path. A rule with file.path

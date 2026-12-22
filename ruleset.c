@@ -207,45 +207,12 @@ static const struct {
 };
 
 /*
- * The condition as a rule has it, for a warning: the field, and the words
- * of an RFK_WORD field, in { } for a list. A list too long for buf ends in
- * " ...", after a whole word.
- */
-static void
-cond_text(const struct rule_field_def *def,
-    const struct quark_rule_cond *cond, char *buf, size_t len)
-{
-	const struct rule_field_word	*w;
-	size_t				 k;
-
-	strlcpy(buf, def->name, len);
-	if (def->kind != RFK_WORD)
-		return;
-	if (cond->n_values > 1)
-		strlcat(buf, " {", len);
-	for (k = 0; k < cond->n_values; k++) {
-		w = rule_field_word_by_value(def, cond->values[k].id);
-		if (w == NULL)
-			continue;
-		/* Room for the word, " ...", " }" and the NUL */
-		if (strlen(buf) + 1 + strlen(w->word) + 7 > len) {
-			strlcat(buf, " ...", len);
-			break;
-		}
-		strlcat(buf, " ", len);
-		strlcat(buf, w->word, len);
-	}
-	if (cond->n_values > 1)
-		strlcat(buf, " }", len);
-}
-
-/*
  * Fail if a condition of the ruleset matches no event that the file event
  * classes fe, QQ_FE_*, collect: each value is a word that needs a class
  * that fe leaves out. A value list with one value that can match passes.
  * An fe of 0 is a queue without QQ_FILE: an RFF_FILE field fails.
- * Returns -1 with errno set to EINVAL, and a warning that names the
- * condition and the classes that it needs.
+ * Returns -1 with errno set to EINVAL, and a warning that names the field
+ * and the classes that it needs.
  */
 int
 rule_check_file_events(const struct quark_ruleset *ruleset, int fe)
@@ -253,7 +220,7 @@ rule_check_file_events(const struct quark_ruleset *ruleset, int fe)
 	const struct rule_field_def	*def;
 	const struct rule_field_word	*w;
 	const struct quark_rule_cond	*cond;
-	char				 text[128], classes[128];
+	char				 classes[128];
 	size_t				 i, j, k;
 	int				 need;
 
@@ -266,9 +233,8 @@ rule_check_file_events(const struct quark_ruleset *ruleset, int fe)
 			if (def == NULL)
 				continue;
 			if (fe == 0 && (def->flags & RFF_FILE)) {
-				cond_text(def, cond, text, sizeof(text));
 				qwarnx("%s matches no event: the queue needs "
-				    "QQ_FILE", text);
+				    "QQ_FILE", def->name);
 				return (errno = EINVAL, -1);
 			}
 			if (def->kind != RFK_WORD)
@@ -283,7 +249,6 @@ rule_check_file_events(const struct quark_ruleset *ruleset, int fe)
 			}
 			if (k < cond->n_values)
 				continue;
-			cond_text(def, cond, text, sizeof(text));
 			classes[0] = 0;
 			for (k = 0; k < nitems(fe_names); k++) {
 				if (!(need & fe_names[k].fe))
@@ -294,7 +259,7 @@ rule_check_file_events(const struct quark_ruleset *ruleset, int fe)
 				    sizeof(classes));
 			}
 			qwarnx("%s matches no event: file_events needs %s%s",
-			    text, (need & (need - 1)) ? "one of " : "",
+			    def->name, (need & (need - 1)) ? "one of " : "",
 			    classes);
 			return (errno = EINVAL, -1);
 		}
