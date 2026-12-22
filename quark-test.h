@@ -35,8 +35,8 @@ struct quark_process *test_process_event(struct quark_queue *, u32,
 
 /* ruleset-test.c */
 int t_nova_ruleset_validation(const struct test *, struct quark_queue_attr *);
+int t_nova_rule_sid(const struct test *, struct quark_queue_attr *);
 int t_rule_fields(const struct test *, struct quark_queue_attr *);
-int t_nova_rule_fields(const struct test *, struct quark_queue_attr *);
 int t_rule_path(const struct test *, struct quark_queue_attr *);
 int t_rule_exec_change(const struct test *, struct quark_queue_attr *);
 int t_rule_path2(const struct test *, struct quark_queue_attr *);
@@ -47,7 +47,6 @@ int t_rule_poison_existing(const struct test *, struct quark_queue_attr *);
 int t_rule_id(const struct test *, struct quark_queue_attr *);
 int t_rule_parser(const struct test *, struct quark_queue_attr *);
 int t_rule_values(const struct test *, struct quark_queue_attr *);
-int t_rule_field_names(const struct test *, struct quark_queue_attr *);
 int t_rule_tag(const struct test *, struct quark_queue_attr *);
 int t_rule_tag_delivery(const struct test *, struct quark_queue_attr *);
 int t_rule_tag_api(const struct test *, struct quark_queue_attr *);

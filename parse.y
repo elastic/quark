@@ -46,7 +46,6 @@ static int	push_value(struct quark_parser_ctx *, const char *);
 static int	add_values(struct quark_parser_ctx *,
 		    const struct rule_field_def *);
 static int	is_text_field(const struct rule_field_def *);
-static int	is_wild_field(const struct rule_field_def *);
 
 #define ABORT(_fmt, ...) do {			\
 	yyerror(ctx, _fmt, ##__VA_ARGS__);	\
@@ -195,13 +194,12 @@ match:		FLAG {
 		} | field ANY {
 			/*
 			 * The user means "any value of this field", and how
-			 * to say that depends on the field. A field with a
-			 * wildcard takes "*"; any other field is left out of
-			 * the rule, and a text field can quote any to match
-			 * the word. Only poison has no such form: a rule
+			 * to say that depends on the field. A text field
+			 * takes the wildcard "*"; any other field is left out
+			 * of the rule. Only poison has no such form: a rule
 			 * without it also matches untagged processes.
 			 */
-			if (is_wild_field($1.def))
+			if (is_text_field($1.def))
 				ABORT("any matches every event only after on, "
 				    "use * to match every value, or quote it");
 			if ($1.def->kind == RFK_POISON)
@@ -215,22 +213,10 @@ match:		FLAG {
 			 * the block, without it every event gets the tag.
 			 */
 			if (ctx->cur_rule != NULL &&
-			    ctx->cur_rule->action == QUARK_RA_EXCEPT) {
-				if (is_text_field($1.def))
-					ABORT("any matches every event only "
-					    "after on, except on needs a "
-					    "condition, leave the field out "
-					    "only if another one remains, or "
-					    "quote it to match the word any");
+			    ctx->cur_rule->action == QUARK_RA_EXCEPT)
 				ABORT("any matches every event only after on, "
 				    "except on needs a condition, leave the "
 				    "field out only if another one remains");
-			}
-			if (is_text_field($1.def))
-				ABORT("any matches every event only after on, "
-				    "leave the field out to match every value, "
-				    "write on any if it is the only field, or "
-				    "quote it to match the word any");
 			ABORT("any matches every event only after on, leave "
 			    "the field out to match every value, or write "
 			    "on any if it is the only field");
@@ -431,10 +417,6 @@ value_from_string(struct quark_parser_ctx *ctx,
 		/* Copied by quark_rule_match_field_list() */
 		rf->wild.pre = (char *)str;
 		return (0);
-	case RFK_TEXT:
-		/* Copied by quark_rule_match_field_list() */
-		rf->text = (char *)str;
-		return (0);
 	case RFK_POISON:
 		if (strtou64(&rf->poison_tag, str, 10) == -1) {
 			yyerror(ctx, "bad number: %s", str);
@@ -484,48 +466,11 @@ done:
 	return (r);
 }
 
-/* If the field takes text, where quoting makes a keyword a value */
+/* If the field takes text, where * matches every value */
 static int
 is_text_field(const struct rule_field_def *def)
 {
-	if (def == NULL)
-		return (0);
-	switch (def->kind) {
-	case RFK_WILD:		/* FALLTHROUGH */
-	case RFK_TEXT:
-		return (1);
-	case RFK_NONE:		/* FALLTHROUGH */
-	case RFK_PID:		/* FALLTHROUGH */
-	case RFK_ID:		/* FALLTHROUGH */
-	case RFK_WORD:		/* FALLTHROUGH */
-	case RFK_POISON:	/* FALLTHROUGH */
-	case RFK_COMM:
-		break;
-	}
-
-	return (0);
-}
-
-/* If the field takes text where one * is a wildcard, see wild_init() */
-static int
-is_wild_field(const struct rule_field_def *def)
-{
-	if (def == NULL)
-		return (0);
-	switch (def->kind) {
-	case RFK_WILD:
-		return (1);
-	case RFK_NONE:		/* FALLTHROUGH */
-	case RFK_PID:		/* FALLTHROUGH */
-	case RFK_ID:		/* FALLTHROUGH */
-	case RFK_WORD:		/* FALLTHROUGH */
-	case RFK_TEXT:		/* FALLTHROUGH */
-	case RFK_POISON:	/* FALLTHROUGH */
-	case RFK_COMM:
-		break;
-	}
-
-	return (0);
+	return (def != NULL && def->kind == RFK_WILD);
 }
 
 /* Arena allocator so we can free intermediate allocations */

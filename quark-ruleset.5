@@ -226,12 +226,6 @@ The Kubernetes namespace of the pod of the process container, as given to
 .Fn quark_pod_create
 or reported by quark-kube-talker, as in
 .Dq pod.namespace kube-system .
-The value matches only the whole namespace, and
-.Sq *
-is no wildcard there:
-.Dq pod.namespace kube-*
-matches only the namespace
-.Ql kube-* .
 .It Cm container.image Ar image
 The image of the process container, as given to
 .Fn quark_container_create
@@ -247,7 +241,8 @@ The process has the poison tag
 .Cm process.name ,
 .Cm file.path ,
 .Cm file.old_path ,
-.Cm pod.name
+.Cm pod.name ,
+.Cm pod.namespace
 and
 .Cm container.image
 accept one
@@ -263,6 +258,11 @@ matches
 .Pa /etc/a/config
 and
 .Pa /etc/a/b/config ,
+.Dq pod.namespace kube-*
+matches
+.Ql kube-system
+and
+.Ql kube-public ,
 and
 .Dq container.image */nginx:1.25
 matches that image from any registry.
@@ -834,7 +834,8 @@ It only evaluates
 .Cm process.pid ,
 .Cm process.ppid ,
 .Cm process.uid ,
-.Cm process.gid
+.Cm process.gid ,
+.Cm process.sid
 and
 .Cm process.exe ,
 and rejects every other field and value lists with more than one value.

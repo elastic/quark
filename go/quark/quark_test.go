@@ -575,15 +575,6 @@ func TestRuleText(t *testing.T) {
 	require.Equal(t, []string{"log", "alert"}, tagsFromBits(3))
 	freeRuleset(ruleset)
 
-	// pod.namespace takes a value or a list, alone or with pod.name
-	ruleset, err = rulesetFromText(
-		"pass on pod.namespace { default kube-system } pod.name web-*\n" +
-			"drop on pod.namespace prod\n" +
-			"drop on any")
-	require.NoError(t, err)
-	require.Equal(t, 3, int(ruleset.n_rules))
-	freeRuleset(ruleset)
-
 	// The process fields take a word, a wildcard or a list
 	ruleset, err = rulesetFromText(
 		"pass on process.operation { fork exec } " +

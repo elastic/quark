@@ -3,7 +3,8 @@
 .Os
 .Sh NAME
 .Nm quark_queue_get_event ,
-.Nm quark_process_interactive
+.Nm quark_process_interactive ,
+.Nm quark_tag_name
 .Nd main quark driver
 .Sh SYNOPSIS
 .In quark.h
@@ -11,6 +12,8 @@
 .Fn quark_queue_get_event "struct quark_queue *qq"
 .Ft int
 .Fn quark_process_interactive "const struct quark_process *qp"
+.Ft const char *
+.Fn quark_tag_name "u64 tag"
 .Sh DESCRIPTION
 .Nm
 returns a pointer to the next
