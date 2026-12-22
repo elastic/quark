@@ -360,14 +360,17 @@
 </dl>
 <p class="Pp" id="quark_last_error"><a class="permalink" href="#quark_last_error"><code class="Fn">quark_last_error</code></a>()
     returns the warnings that the last <code class="Nm">quark_queue_open</code>
-    of the calling thread logged, separated by semicolons.
+    of the calling thread logged. A semicolon and a space separate the warnings.
     <code class="Nm">quark_queue_open</code> keeps the warnings at any
     verbosity, also when quark prints no warning. After a failed
     <code class="Nm">quark_queue_open</code>, the warnings give the reason of
     the failure, such as &#x201C;file.exec_change rules need
-    QQ_FE_CHMOD&#x201D;. A failure that logs no warning leaves the string empty.
-    The string holds at most 511 bytes. When the warnings don't fit, the oldest
-    warnings are dropped. Each thread has its own string.</p>
+    QQ_FE_CHMOD&#x201D;. After a successful
+    <code class="Nm">quark_queue_open</code>, the string holds the warnings that
+    were not fatal. A failure that logs no warning leaves the string empty. The
+    string holds at most 511 bytes. When the warnings don't fit, the oldest
+    warnings are dropped. Each thread has its own string. The text is meant for
+    a person to read and can change between versions.</p>
 <section class="Sh">
 <h1 class="Sh" id="RETURN_VALUES"><a class="permalink" href="#RETURN_VALUES">RETURN
   VALUES</a></h1>
@@ -378,7 +381,8 @@
     should NOT be issued.</p>
 <p class="Pp"><code class="Fn">quark_last_error</code>() returns a string, never
     <code class="Dv">NULL</code>. The string changes with the next
-    <code class="Nm">quark_queue_open</code> of the calling thread.</p>
+    <code class="Nm">quark_queue_open</code> of the calling thread. The string
+    is not valid after the calling thread exits.</p>
 </section>
 <section class="Sh">
 <h1 class="Sh" id="ENVIRONMENT"><a class="permalink" href="#ENVIRONMENT">ENVIRONMENT</a></h1>
