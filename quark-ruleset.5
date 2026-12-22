@@ -274,10 +274,12 @@ Only the EBPF backend reports file events, with
 .Dv QQ_FILE ,
 see
 .Xr quark_queue_open 3 .
-Without
+With the EBPF backend and without
 .Dv QQ_FILE ,
-the EBPF backend fails to open a queue with a rule that has a file field,
-except
+.Xr quark_queue_open 3
+fails with
+.Er EINVAL
+on a rule with a file field, except
 .Cm file.path
 and
 .Cm file.exec_change .
