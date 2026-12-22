@@ -54,6 +54,7 @@ int			 raw_event_insert(struct quark_queue *,
 void			 quark_queue_default_attr(struct quark_queue_attr *);
 int			 quark_queue_open(struct quark_queue *,
 			     struct quark_queue_attr *);
+const char		*quark_last_error(void);
 void			 quark_queue_close(struct quark_queue *);
 int			 quark_queue_populate(struct quark_queue *);
 int			 quark_queue_block(struct quark_queue *);
@@ -194,7 +195,6 @@ enum quark_verbosity_levels {
 void	 qlog_func(int, int, const char *, int, const char *, ...)
 	     __attribute__((format(printf, 5,6)));
 void	 qlog_keep(int);
-const char *quark_last_error(void);
 
 /* hanson.c */
 struct hanson;
