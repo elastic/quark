@@ -126,6 +126,7 @@ bad:
  *	QUARK_FILE_OP_CREATE		"creation"
  *	QUARK_FILE_OP_MODIFY		"open" and/or "modification", see below
  *	QUARK_FILE_OP_MOVE		"rename"
+ *	QUARK_FILE_OP_LINK		"link"
  *	QUARK_FILE_OP_REMOVE		"deletion"
  *	QUARK_EV_FILE_ACCESS		"open"
  *
@@ -199,6 +200,8 @@ ecs_event_action(struct hanson *h, const struct quark_event *qev, int *first)
 		}
 		if (mask & QUARK_FILE_OP_MOVE)
 			hanson_add_string(h, "rename", &action_first);
+		if (mask & QUARK_FILE_OP_LINK)
+			hanson_add_string(h, "link", &action_first);
 		if (mask & QUARK_FILE_OP_REMOVE)
 			hanson_add_string(h, "deletion", &action_first);
 	} else if (ev & QUARK_EV_FILE_ACCESS) {
@@ -910,6 +913,11 @@ ecs_file_extension(const char *path)
 	return (ext + 1);
 }
 
+/*
+ * The old path of a rename or a link goes in file.Ext.original, as Elastic
+ * Defend has it for a rename, and the target of a symlink in
+ * file.target_path.
+ */
 static int
 ecs_file(struct quark_queue *qq, struct hanson *h,
     const struct quark_event *qev, int *first)
@@ -927,6 +935,28 @@ ecs_file(struct quark_queue *qq, struct hanson *h,
 	hanson_add_key_value(h, "path", file->path, first);
 	if (ext != NULL)
 		hanson_add_key_value(h, "extension", ext, first);
+	if (file->sym_target != NULL)
+		hanson_add_key_value(h, "target_path", file->sym_target, first);
+	if (file->old_path != NULL) {
+		ext = ecs_file_extension(file->old_path);
+		hanson_add_object(h, "Ext", first);
+		{
+			int	ext_first = 1;
+
+			hanson_add_object(h, "original", &ext_first);
+			{
+				int	original_first = 1;
+
+				hanson_add_key_value(h, "path", file->old_path,
+				    &original_first);
+				if (ext != NULL)
+					hanson_add_key_value(h, "extension",
+					    ext, &original_first);
+			}
+			hanson_close_object(h);
+		}
+		hanson_close_object(h);
+	}
 	ecs_add_keyword(h, "inode", file->inode, first);
 	hanson_add_key_value_int(h, "size", file->size, first);
 	ecs_add_keyword(h, "uid", file->uid, first);
