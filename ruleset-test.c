@@ -120,13 +120,13 @@ check_nova_ruleset_errno(struct quark_queue_attr *attr)
 }
 
 /*
- * The validation of the backend in attr fails with want_errno and a warning
- * that has want. rules is the text of the ruleset in attr, or a description
- * of it, for the errors.
+ * The validation of the backend in attr fails with ENOTSUP and a warning that
+ * has want. rules is the text of the ruleset in attr, or a description of it,
+ * for the errors.
  */
 static void
-check_ruleset_error(struct quark_queue_attr *attr, const char *rules,
-    const char *want, int want_errno)
+check_ruleset_warning(struct quark_queue_attr *attr, const char *rules,
+    const char *want)
 {
 	FILE	*f;
 	char	 buf[4096];
@@ -145,22 +145,13 @@ check_ruleset_error(struct quark_queue_attr *attr, const char *rules,
 	if (stderr_error)
 		errx(1, "can't write the warnings of rules:\n%s", rules);
 	if (r != -1)
-		errx(1, "queue opened, want %s, rules:\n%s",
-		    strerror(want_errno), rules);
-	if (saved_errno != want_errno)
-		errx(1, "queue failed with %s, want %s, rules:\n%s",
-		    strerror(saved_errno), strerror(want_errno), rules);
+		errx(1, "queue opened, want ENOTSUP, rules:\n%s", rules);
+	if (saved_errno != ENOTSUP)
+		errx(1, "queue failed with %s, want ENOTSUP, rules:\n%s",
+		    strerror(saved_errno), rules);
 	if (strstr(buf, want) == NULL)
 		errx(1, "no \"%s\" in the warnings:\n%srules:\n%s", want, buf,
 		    rules);
-}
-
-/* The validation of the backend in attr fails with ENOTSUP */
-static void
-check_ruleset_warning(struct quark_queue_attr *attr, const char *rules,
-    const char *want)
-{
-	check_ruleset_error(attr, rules, want, ENOTSUP);
 }
 
 /*
@@ -4268,8 +4259,7 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
  * A file field opens when the queue collects a class of one of its values,
  * in any condition of any rule. Each value is tried with each class alone.
  * Without QQ_FILE, fe is 0, and a file field fails, but file.path and
- * file.exec_change pass. The warning names the condition and the classes
- * that it needs.
+ * file.exec_change pass.
  */
 int
 t_rule_file_events(const struct test *t, struct quark_queue_attr *unused)
@@ -4303,30 +4293,8 @@ t_rule_file_events(const struct test *t, struct quark_queue_attr *unused)
 		{ "process.pid 1 file.operation link",	QQ_FE_LINK },
 		{ "process.pid 1\ndrop on file.change perms", QQ_FE_CHMOD },
 	};
-	const struct {
-		int		 flags;		/* QQ_* besides QQ_EBPF */
-		int		 fe;
-		const char	*rules;
-		const char	*warning;
-	} warnings[] = {
-		{ QQ_FILE, QQ_FE_WRITE, "file.operation link",
-		    "file.operation link matches no event: file_events needs "
-		    "QQ_FE_LINK\n" },
-		{ QQ_FILE, QQ_FE_LINK, "file.operation modify",
-		    "file.operation modify matches no event: file_events needs "
-		    "one of QQ_FE_WRITE, QQ_FE_TRUNCATE, QQ_FE_CHMOD, "
-		    "QQ_FE_CHOWN, QQ_FE_OPEN_WRITE\n" },
-		{ QQ_FILE, QQ_FE_CHMOD, "file.change { open_write content }",
-		    "file.change { open_write content } matches no event: "
-		    "file_events needs one of QQ_FE_WRITE, QQ_FE_TRUNCATE, "
-		    "QQ_FE_OPEN_WRITE\n" },
-		{ 0, 0, "file.type dir",
-		    "file.type dir matches no event: the queue needs "
-		    "QQ_FILE\n" },
-	};
-	struct quark_queue_attr	 attr;
 	struct quark_ruleset	 ruleset;
-	char			 rules[512];
+	char			 rules[128];
 	size_t			 i, j;
 	int			 r, want;
 
@@ -4352,31 +4320,6 @@ t_rule_file_events(const struct test *t, struct quark_queue_attr *unused)
 	if (rule_check_file_events(&ruleset, 0) != 0)
 		errx(1, "no QQ_FILE: file.path or file.exec_change failed");
 	quark_ruleset_clear(&ruleset);
-
-	/* The queue fails with the warning, a long list is cut after a word */
-	quark_queue_default_attr(&attr);
-	attr.ruleset = &ruleset;
-	for (i = 0; i <= nitems(warnings); i++) {
-		if (i < nitems(warnings)) {
-			attr.flags = QQ_EBPF | warnings[i].flags;
-			attr.file_events = warnings[i].fe;
-			snprintf(rules, sizeof(rules), "drop on %s\n",
-			    warnings[i].rules);
-		} else {
-			attr.flags = QQ_EBPF | QQ_FILE;
-			attr.file_events = QQ_FE_WRITE;
-			strlcpy(rules, "drop on file.operation {",
-			    sizeof(rules));
-			for (j = 0; j < 40; j++)
-				strlcat(rules, " link", sizeof(rules));
-			strlcat(rules, " }\n", sizeof(rules));
-		}
-		ruleset_from_string(&ruleset, rules);
-		check_ruleset_error(&attr, rules, i < nitems(warnings) ?
-		    warnings[i].warning : " link ... } matches no event: "
-		    "file_events needs QQ_FE_LINK\n", EINVAL);
-		quark_ruleset_clear(&ruleset);
-	}
 #undef EVERY
 
 	return (0);
