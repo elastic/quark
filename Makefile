@@ -479,6 +479,7 @@ test-valgrind: quark-test quark-test.ext4
 	set -o pipefail;						\
 	$(SUDO) VALGRIND=1 QUARK_BTF_PATH=/sys/kernel/btf/vmlinux	\
 		QUARK_TEST_FS_REQUIRED=1				\
+		QUARK_TEST_OVERLAY_REQUIRED=1				\
 		valgrind						\
 		--trace-children=no					\
 		--child-silent-after-fork=yes				\
