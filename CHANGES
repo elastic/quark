@@ -585,6 +585,8 @@ Changes from 0.12 to 0.13
     quark_queue_open() of the calling thread logged, also when quark
     prints no warning. After a failed open, the warnings give the reason
     of the failure, such as "file.exec_change rules need QQ_FE_CHMOD".
-    The error of OpenQueue() in the Go bindings (go/quark) starts with
-    the warnings and still wraps the errno. quark-mon(8) prints the
-    warnings when the open fails.
+    quark_queue_open() now logs a warning for each wrong attribute that
+    fails the open with EINVAL. The error of OpenQueue() in the Go
+    bindings (go/quark) starts with the warnings and wraps the errno.
+    Compare the error with errors.Is(), not with ==. quark-mon(8) prints
+    the warnings when the open fails.

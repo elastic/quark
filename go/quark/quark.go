@@ -508,9 +508,9 @@ func freeRuleset(ruleset *C.struct_quark_ruleset) {
 }
 
 // OpenQueue opens a Quark Queue with the given attributes. If the open
-// fails, the error wraps the errno, and the error text starts with the
-// warnings that quark logged in the open, at any verbosity, see
-// quark_queue_open(3).
+// fails, the error text starts with the warnings that quark logged in the
+// open, at any verbosity, see quark_queue_open(3). The error wraps the
+// errno: compare the error with errors.Is(), not with ==.
 func OpenQueue(attr QueueAttr) (*Queue, error) {
 	var queue Queue
 	var cattr C.struct_quark_queue_attr
