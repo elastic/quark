@@ -20,7 +20,7 @@ enum rule_field_kind {
 	RFK_WORD,	/* one of the words of the field, its value in id */
 	RFK_WILD,	/* text in wild, one * is a wildcard, see wild_init() */
 	RFK_POISON,	/* a poison tag in poison_tag, never 0 */
-	RFK_COMM,	/* text in comm, matched whole */
+	RFK_COMM,	/* text in comm, matched whole, only in the C API */
 };
 
 /* A word that an RFK_WORD field takes, and its value */

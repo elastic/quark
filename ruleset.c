@@ -28,7 +28,8 @@ static const struct rule_field_word scope_words[] = {
  * field from here. A new field needs:
  * - its QUARK_RF_* bit in nova.h;
  * - its entry, with the flag of each backend that takes it at queue open,
- *   see kprobe_check_ruleset() and validate_ruleset();
+ *   see kprobe_check_ruleset() and validate_ruleset(), and RFK_WILD if it
+ *   takes text: each text field of the language takes one * wildcard;
  * - its case in quark_rule_field_match(), which reads the member of its
  *   kind, else the field loads and never matches;
  * - in quark-test.c, its keyword case in t_rule_parser(), with a good and

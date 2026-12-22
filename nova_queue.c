@@ -123,7 +123,8 @@ alloc_path(struct nova_queue *nqq, int rule_i, struct quark_rule_field *field)
  * marks pid, ppid, uid, gid, sid and exe as present in an event, see
  * eval_init_task(), bprm_check1() and task_alloc1(), and a rule matches only
  * when the event has every field of the rule, see eval_loop(). A rule with
- * another field would never match. Those five have RFF_NOVA.
+ * another field would never match. The fields that the program marks have
+ * RFF_NOVA in rule_field_defs[].
  */
 static int
 validate_ruleset(const struct quark_ruleset *ruleset)
