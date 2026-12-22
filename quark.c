@@ -24,7 +24,6 @@
 #include <errno.h>
 #include <ifaddrs.h>
 #include <fcntl.h>
-#include <fts.h>
 #include <grp.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -4345,59 +4344,38 @@ sproc_net_tcp(struct quark_queue *qq, int af, struct sproc_socket_by_inode *by_i
 static int
 sproc_scrape_processes(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode)
 {
-	FTS	*tree;
-	FTSENT	*f, *p;
-	int	 dfd, rootfd;
-	char	*argv[] = { "/proc", NULL };
+	DIR		*dir;
+	struct dirent	*d;
+	int		 dfd, pid;
+	const char	*errstr;
 
-	if ((tree = fts_open(argv, FTS_NOCHDIR, NULL)) == NULL)
-		return (-1);
-	if ((rootfd = open(argv[0], O_PATH)) == -1) {
-		fts_close(tree);
+	if ((dir = opendir("/proc")) == NULL) {
+		qwarn("opendir /proc");
 		return (-1);
 	}
 
-	while ((f = fts_read(tree)) != NULL) {
-		if (f->fts_info == FTS_ERR || f->fts_info == FTS_NS)
-			qwarnx("%s: %s", f->fts_name, strerror(f->fts_errno));
-		if (f->fts_info != FTS_D)
+	while (errno = 0, (d = readdir(dir)) != NULL) {
+		if (!isnumber(d->d_name))
 			continue;
-		fts_set(tree, f, FTS_SKIP);
-
-		if ((p = fts_children(tree, 0)) == NULL) {
-			qwarn("fts_children");
+		pid = strtonum(d->d_name, 1, UINT32_MAX, &errstr);
+		if (errstr != NULL) {
+			qwarnx("bad pid %s: %s", d->d_name, errstr);
 			continue;
 		}
-		for (; p != NULL; p = p->fts_link) {
-			int		 pid;
-			const char	*errstr;
-
-			if (p->fts_info == FTS_ERR || p->fts_info == FTS_NS) {
-				qwarnx("%s: %s",
-				    p->fts_name, strerror(p->fts_errno));
-				continue;
-			}
-			if (p->fts_info != FTS_D || !isnumber(p->fts_name))
-				continue;
-
-			if ((dfd = openat(rootfd, p->fts_name, O_PATH)) == -1) {
-				qwarn("openat %s", p->fts_name);
-				continue;
-			}
-			pid = strtonum(p->fts_name, 1, UINT32_MAX, &errstr);
-			if (errstr != NULL) {
-				qwarnx("bad pid %s: %s", p->fts_name, errstr);
-				goto next;
-			}
-			if (sproc_pid(qq, by_inode, pid, dfd) == -1)
-				qwarnx("can't scrape %s", p->fts_name);
-next:
-			close(dfd);
+		/* O_DIRECTORY so we don't depend on d_type or a stat */
+		if ((dfd = openat(dirfd(dir), d->d_name,
+		    O_PATH | O_DIRECTORY)) == -1) {
+			qwarn("openat %s", d->d_name);
+			continue;
 		}
+		if (sproc_pid(qq, by_inode, pid, dfd) == -1)
+			qwarnx("can't scrape %s", d->d_name);
+		close(dfd);
 	}
+	if (errno != 0)
+		qwarn("readdir /proc");
 
-	close(rootfd);
-	fts_close(tree);
+	closedir(dir);
 
 	return (0);
 }

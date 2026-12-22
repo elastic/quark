@@ -586,3 +586,11 @@ Changes from 0.11 to 0.12
     vfs_truncate() reports it, in the QQ_FE_TRUNCATE class. Kernel
     callers of vfs_truncate(), like ksmbd and cachefiles, are reported
     too, attributed to the task that runs them.
+
+Changes from 0.12 to 0.13
+~~~~~~~~~~~~~~~~~~~~~~~~~
+  o With glibc 2.44, quark again knows the processes that were running
+    when the queue opened. Its fts no longer says which /proc entries
+    are directories, so the scrape skipped every process and the parents
+    and entry leaders of later processes were 0. The /proc scrape no
+    longer uses fts, so musl builds no longer need libfts.
