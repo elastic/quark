@@ -4291,7 +4291,7 @@ t_rule_file_events(const struct test *t, struct quark_queue_attr *unused)
 		{ "file.operation rename",		EVERY },
 		{ "file.operation link",		QQ_FE_LINK },
 		{ "file.change open_write",		QQ_FE_OPEN_WRITE },
-		{ "file.change content",		QQ_FE_WRITE | QQ_FE_TRUNCATE },
+		{ "file.change content",	QQ_FE_WRITE | QQ_FE_TRUNCATE },
 		{ "file.change perms",			QQ_FE_CHMOD },
 		{ "file.change owner",			QQ_FE_CHOWN },
 		{ "file.executable { true false }",	EVERY },
@@ -4321,7 +4321,8 @@ t_rule_file_events(const struct test *t, struct quark_queue_attr *unused)
 		    "file_events needs one of QQ_FE_WRITE, QQ_FE_TRUNCATE, "
 		    "QQ_FE_OPEN_WRITE\n" },
 		{ 0, 0, "file.type dir",
-		    "file.type dir matches no event: the queue needs QQ_FILE\n" },
+		    "file.type dir matches no event: the queue needs "
+		    "QQ_FILE\n" },
 	};
 	struct quark_queue_attr	 attr;
 	struct quark_ruleset	 ruleset;
@@ -4346,7 +4347,8 @@ t_rule_file_events(const struct test *t, struct quark_queue_attr *unused)
 			errx(1, "no QQ_FILE passed, rules:\n%s", rules);
 		quark_ruleset_clear(&ruleset);
 	}
-	ruleset_from_string(&ruleset, "drop on file.path /a file.exec_change\n");
+	ruleset_from_string(&ruleset,
+	    "drop on file.path /a file.exec_change\n");
 	if (rule_check_file_events(&ruleset, 0) != 0)
 		errx(1, "no QQ_FILE: file.path or file.exec_change failed");
 	quark_ruleset_clear(&ruleset);
@@ -4408,7 +4410,8 @@ t_rule_file_ops(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_queue		 qq;
 	const struct quark_event	*qev;
 	char				 dir[] = "/tmp/quark-test.XXXXXX";
-	char				 exe[64], lnk[64], sub[64], submoved[64];
+	char				 exe[64], lnk[64];
+	char				 sub[64], submoved[64];
 	mode_t				 omask;
 	int				 fd;
 
