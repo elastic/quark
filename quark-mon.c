@@ -37,6 +37,7 @@ dump_stats(struct quark_queue *qq)
 	    "%14s"
 	    "%14s"
 	    "%14s"
+	    "%14s"
 	    "%14s",
 	    "insertions",
 	    "removals",
@@ -45,6 +46,7 @@ dump_stats(struct quark_queue *qq)
 	    "lost",
 	    "gc-cols",
 	    "retained",
+	    "stale",
 	    "stalls"
 	);
 	fputc('\n', stderr);
@@ -56,10 +58,11 @@ dump_stats(struct quark_queue *qq)
 	    "%14llu"
 	    "%14llu"
 	    "%14llu"
+	    "%14llu"
 	    "%14llu",
 	    s.insertions, s.removals, s.aggregations,
 	    s.non_aggregations, s.lost, s.garbage_collections,
-	    s.retained_processes, s.stalls);
+	    s.retained_processes, s.stale_process_events, s.stalls);
 	fputc('\n', stderr);
 }
 
@@ -147,11 +150,13 @@ parse_file_events(const char *arg)
 		int		 fe;
 	} classes[] = {
 		{ "default",	QQ_FE_DEFAULT },
+		{ "drift",	QQ_FE_DRIFT },
 		{ "write",	QQ_FE_WRITE },
 		{ "truncate",	QQ_FE_TRUNCATE },
 		{ "chmod",	QQ_FE_CHMOD },
 		{ "chown",	QQ_FE_CHOWN },
 		{ "open_write",	QQ_FE_OPEN_WRITE },
+		{ "link",	QQ_FE_LINK },
 	};
 	char	*list, *name, *next;
 	int	 fe, i;
