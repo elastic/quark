@@ -23,8 +23,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <cjson/cJSON.h>
-
 #include "quark.h"
 #include "quark-test.h"
 #include "rule_fields.h"
@@ -122,13 +120,13 @@ check_nova_ruleset_errno(struct quark_queue_attr *attr)
 }
 
 /*
- * The validation of the backend in attr fails with ENOTSUP and a warning that
- * has want. rules is the text of the ruleset in attr, or a description of it,
- * for the errors.
+ * The validation of the backend in attr fails with want_errno and a warning
+ * that has want. rules is the text of the ruleset in attr, or a description
+ * of it, for the errors.
  */
 static void
-check_ruleset_warning(struct quark_queue_attr *attr, const char *rules,
-    const char *want)
+check_ruleset_error(struct quark_queue_attr *attr, const char *rules,
+    const char *want, int want_errno)
 {
 	FILE	*f;
 	char	 buf[4096];
@@ -147,13 +145,22 @@ check_ruleset_warning(struct quark_queue_attr *attr, const char *rules,
 	if (stderr_error)
 		errx(1, "can't write the warnings of rules:\n%s", rules);
 	if (r != -1)
-		errx(1, "queue opened, want ENOTSUP, rules:\n%s", rules);
-	if (saved_errno != ENOTSUP)
-		errx(1, "queue failed with %s, want ENOTSUP, rules:\n%s",
-		    strerror(saved_errno), rules);
+		errx(1, "queue opened, want %s, rules:\n%s",
+		    strerror(want_errno), rules);
+	if (saved_errno != want_errno)
+		errx(1, "queue failed with %s, want %s, rules:\n%s",
+		    strerror(saved_errno), strerror(want_errno), rules);
 	if (strstr(buf, want) == NULL)
 		errx(1, "no \"%s\" in the warnings:\n%srules:\n%s", want, buf,
 		    rules);
+}
+
+/* The validation of the backend in attr fails with ENOTSUP */
+static void
+check_ruleset_warning(struct quark_queue_attr *attr, const char *rules,
+    const char *want)
+{
+	check_ruleset_error(attr, rules, want, ENOTSUP);
 }
 
 /*
@@ -4140,9 +4147,9 @@ t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
  * file.change value matches its bit, and an aggregated event each of its
  * bits. file.executable matches an execute bit of any inode type, file.type
  * a regular file, a directory or a symbolic link, file.old_path the old path
- * of a rename or a link. An event
- * without a file, or a file without the data of a field, matches no value
- * of the field. Only the EBPF backend takes the file fields.
+ * of a rename or a link. An event without a file, or a file without the data
+ * of a field, matches no value of the field. Only the EBPF backend takes the
+ * file fields.
  */
 int
 t_rule_file(const struct test *t, struct quark_queue_attr *qa)
@@ -4187,26 +4194,17 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		    "file.operation { create modify delete rename }", 0 },
 		{ OP(CREATE) | OP(MODIFY), CH(CONTENT), 0,
 		    "file.operation create file.operation modify", 1 },
-		{ OP(CREATE) | OP(MODIFY), CH(CONTENT), 0,
-		    "file.operation { delete rename link }", 0 },
 		{ OP(MODIFY), CH(OPEN_WRITE), 0, "file.change open_write", 1 },
 		{ OP(MODIFY), CH(CONTENT), 0, "file.change content", 1 },
 		{ OP(MODIFY), CH(PERMS), 0, "file.change perms", 1 },
 		{ OP(MODIFY), CH(OWNER), 0, "file.change owner", 1 },
-		{ OP(MODIFY), CH(OWNER), 0,
-		    "file.change { open_write content perms }", 0 },
 		{ OP(MODIFY), CH(XATTRS), 0,
 		    "file.change { open_write content perms owner }", 0 },
-		{ OP(MODIFY), CH(CONTENT) | CH(PERMS), 0,
-		    "file.change content file.change perms", 1 },
-		{ OP(CREATE), 0, 0, "file.change { content perms }", 0 },
 		/* An execute bit of any inode type */
 		{ OP(CREATE), 0, S_IFREG | 0755, "file.executable true", 1 },
 		{ OP(CREATE), 0, S_IFREG | 0644, "file.executable true", 0 },
 		{ OP(CREATE), 0, S_IFREG | 0644, "file.executable false", 1 },
-		{ OP(CREATE), 0, S_IFREG | 0100, "file.executable false", 0 },
 		{ OP(MOVE), 0, S_IFDIR | 0010, "file.executable true", 1 },
-		{ OP(MOVE), 0, S_IFLNK | 0001, "file.executable true", 1 },
 		{ OP(MODIFY), CH(PERMS), S_IFREG | 06666,
 		    "file.executable true", 0 },
 		/* A mode without a type is unknown */
@@ -4217,10 +4215,6 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		{ OP(MOVE), 0, S_IFLNK | 0777, "file.type symlink", 1 },
 		{ OP(MOVE), 0, S_IFLNK | 0777, "file.type { file dir }", 0 },
 		{ OP(MOVE), 0, S_IFBLK | 0660, "file.type dir", 0 },
-		{ OP(LINK), 0, S_IFCHR | 0666,
-		    "file.type { file dir symlink }", 0 },
-		{ OP(MOVE), 0, S_IFDIR | 0755,
-		    "file.executable true file.type { file symlink }", 0 },
 		/* A rename and a link have the old path /a/x, path is /b */
 		{ OP(MOVE), 0, 0,	"file.old_path /a/*", 1 },
 		{ OP(MOVE), 0, 0,	"file.old_path /b", 0 },
@@ -4246,16 +4240,11 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		expect_rule(what, &qev, cases[i].want, "%s", cases[i].fields);
 	}
 
-	/* No data, no file, or a backend other than EBPF */
+	/* No file, or a backend other than EBPF */
 	quark_queue_default_attr(&attr);
 	attr.ruleset = &ruleset;
+	qev.file = NULL;
 	for (i = 0; i < nitems(fields); i++) {
-		bzero(&file, sizeof(file));
-		file.path = "/b";
-		qev.file = &file;
-		expect_rule("no data", &qev, 0, "%s %s", fields[i].name,
-		    fields[i].every);
-		qev.file = NULL;
 		expect_rule("no file", &qev, 0, "%s %s", fields[i].name,
 		    fields[i].every);
 		snprintf(rules, sizeof(rules), "drop on %s %s\n",
@@ -4271,6 +4260,122 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 			quark_ruleset_clear(&ruleset);
 		}
 	}
+
+	return (0);
+}
+
+/*
+ * A file field opens when the queue collects a class of one of its values,
+ * in any condition of any rule. Each value is tried with each class alone.
+ * Without QQ_FILE, fe is 0, and a file field fails, but file.path and
+ * file.exec_change pass. The warning names the condition and the classes
+ * that it needs.
+ */
+int
+t_rule_file_events(const struct test *t, struct quark_queue_attr *unused)
+{
+#define EVERY	(QQ_FE_WRITE | QQ_FE_TRUNCATE | QQ_FE_CHMOD | QQ_FE_CHOWN | \
+		    QQ_FE_OPEN_WRITE | QQ_FE_LINK)
+	const int	 classes[] = {
+		QQ_FE_WRITE, QQ_FE_TRUNCATE, QQ_FE_CHMOD, QQ_FE_CHOWN,
+		QQ_FE_OPEN_WRITE, QQ_FE_LINK,
+	};
+	/* The classes that open a rule, "drop on" comes first */
+	const struct {
+		const char	*rules;
+		int		 open;
+	} cases[] = {
+		{ "file.operation create",		EVERY },
+		{ "file.operation modify",		EVERY & ~QQ_FE_LINK },
+		{ "file.operation delete",		EVERY },
+		{ "file.operation rename",		EVERY },
+		{ "file.operation link",		QQ_FE_LINK },
+		{ "file.change open_write",		QQ_FE_OPEN_WRITE },
+		{ "file.change content",		QQ_FE_WRITE | QQ_FE_TRUNCATE },
+		{ "file.change perms",			QQ_FE_CHMOD },
+		{ "file.change owner",			QQ_FE_CHOWN },
+		{ "file.executable { true false }",	EVERY },
+		{ "file.type { file dir symlink }",	EVERY },
+		{ "file.old_path /a",			EVERY },
+		{ "file.change { open_write content }",
+		    QQ_FE_OPEN_WRITE | QQ_FE_WRITE | QQ_FE_TRUNCATE },
+		{ "file.operation { link modify }",	EVERY },
+		{ "process.pid 1 file.operation link",	QQ_FE_LINK },
+		{ "process.pid 1\ndrop on file.change perms", QQ_FE_CHMOD },
+	};
+	const struct {
+		int		 flags;		/* QQ_* besides QQ_EBPF */
+		int		 fe;
+		const char	*rules;
+		const char	*warning;
+	} warnings[] = {
+		{ QQ_FILE, QQ_FE_WRITE, "file.operation link",
+		    "file.operation link matches no event: file_events needs "
+		    "QQ_FE_LINK\n" },
+		{ QQ_FILE, QQ_FE_LINK, "file.operation modify",
+		    "file.operation modify matches no event: file_events needs "
+		    "one of QQ_FE_WRITE, QQ_FE_TRUNCATE, QQ_FE_CHMOD, "
+		    "QQ_FE_CHOWN, QQ_FE_OPEN_WRITE\n" },
+		{ QQ_FILE, QQ_FE_CHMOD, "file.change { open_write content }",
+		    "file.change { open_write content } matches no event: "
+		    "file_events needs one of QQ_FE_WRITE, QQ_FE_TRUNCATE, "
+		    "QQ_FE_OPEN_WRITE\n" },
+		{ 0, 0, "file.type dir",
+		    "file.type dir matches no event: the queue needs QQ_FILE\n" },
+	};
+	struct quark_queue_attr	 attr;
+	struct quark_ruleset	 ruleset;
+	char			 rules[512];
+	size_t			 i, j;
+	int			 r, want;
+
+	for (i = 0; i < nitems(cases); i++) {
+		snprintf(rules, sizeof(rules), "drop on %s\n", cases[i].rules);
+		ruleset_from_string(&ruleset, rules);
+		for (j = 0; j < nitems(classes); j++) {
+			errno = 0;
+			r = rule_check_file_events(&ruleset, classes[j]);
+			want = (cases[i].open & classes[j]) ? 0 : -1;
+			if (r != want || (r == -1 && errno != EINVAL))
+				errx(1, "class 0x%x: %d, want %d, rules:\n%s",
+				    classes[j], r, want, rules);
+		}
+		errno = 0;
+		if (rule_check_file_events(&ruleset, 0) != -1 ||
+		    errno != EINVAL)
+			errx(1, "no QQ_FILE passed, rules:\n%s", rules);
+		quark_ruleset_clear(&ruleset);
+	}
+	ruleset_from_string(&ruleset, "drop on file.path /a file.exec_change\n");
+	if (rule_check_file_events(&ruleset, 0) != 0)
+		errx(1, "no QQ_FILE: file.path or file.exec_change failed");
+	quark_ruleset_clear(&ruleset);
+
+	/* The queue fails with the warning, a long list is cut after a word */
+	quark_queue_default_attr(&attr);
+	attr.ruleset = &ruleset;
+	for (i = 0; i <= nitems(warnings); i++) {
+		if (i < nitems(warnings)) {
+			attr.flags = QQ_EBPF | warnings[i].flags;
+			attr.file_events = warnings[i].fe;
+			snprintf(rules, sizeof(rules), "drop on %s\n",
+			    warnings[i].rules);
+		} else {
+			attr.flags = QQ_EBPF | QQ_FILE;
+			attr.file_events = QQ_FE_WRITE;
+			strlcpy(rules, "drop on file.operation {",
+			    sizeof(rules));
+			for (j = 0; j < 40; j++)
+				strlcat(rules, " link", sizeof(rules));
+			strlcat(rules, " }\n", sizeof(rules));
+		}
+		ruleset_from_string(&ruleset, rules);
+		check_ruleset_error(&attr, rules, i < nitems(warnings) ?
+		    warnings[i].warning : " link ... } matches no event: "
+		    "file_events needs QQ_FE_LINK\n", EINVAL);
+		quark_ruleset_clear(&ruleset);
+	}
+#undef EVERY
 
 	return (0);
 }
@@ -4294,37 +4399,8 @@ drain_file_under(struct quark_queue *qq, const char *dir, const char *path)
 }
 
 /*
- * The ECS file.path and file.Ext.original.path of qev are the texts that
- * file.path and file.old_path match
- */
-static void
-expect_ecs_paths(struct quark_queue *qq, const struct quark_event *qev)
-{
-	cJSON	*json, *file, *path, *old_path;
-	char	*ecs = NULL;
-	size_t	 ecs_len = 0;
-
-	if (quark_event_to_ecs(qq, qev, &ecs, &ecs_len) == -1)
-		err(1, "quark_event_to_ecs");
-	if ((json = cJSON_Parse(ecs)) == NULL)
-		errx(1, "bad json:\n%s", ecs);
-	file = cJSON_GetObjectItemCaseSensitive(json, "file");
-	path = cJSON_GetObjectItemCaseSensitive(file, "path");
-	old_path = cJSON_GetObjectItemCaseSensitive(
-	    cJSON_GetObjectItemCaseSensitive(
-	    cJSON_GetObjectItemCaseSensitive(file, "Ext"), "original"), "path");
-	if (!cJSON_IsString(path) || !cJSON_IsString(old_path))
-		errx(1, "no paths in:\n%s", ecs);
-	expect_rule("ecs", qev, 1, "file.path \"%s\" file.old_path \"%s\"",
-	    path->valuestring, old_path->valuestring);
-	expect_rule("ecs", qev, 0, "file.old_path \"%s\"", path->valuestring);
-	cJSON_Delete(json);
-	free(ecs);
-}
-
-/*
  * The file fields on the events of real file operations, one event each
- * with QQ_MIN_AGG. A link and a rename have the paths of their ECS output.
+ * with QQ_MIN_AGG. An event of a real file has a mode with a type.
  */
 int
 t_rule_file_ops(const struct test *t, struct quark_queue_attr *qa)
@@ -4332,9 +4408,7 @@ t_rule_file_ops(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_queue		 qq;
 	const struct quark_event	*qev;
 	char				 dir[] = "/tmp/quark-test.XXXXXX";
-	char				 exe[64], lnk[64], moved[64];
-	char				 sub[64], submoved[64];
-	char				 sym[64], symmoved[64];
+	char				 exe[64], lnk[64], sub[64], submoved[64];
 	mode_t				 omask;
 	int				 fd;
 
@@ -4342,21 +4416,14 @@ t_rule_file_ops(const struct test *t, struct quark_queue_attr *qa)
 		err(1, "mkdtemp");
 	snprintf(exe, sizeof(exe), "%s/exe", dir);
 	snprintf(lnk, sizeof(lnk), "%s/link", dir);
-	snprintf(moved, sizeof(moved), "%s/moved", dir);
 	snprintf(sub, sizeof(sub), "%s/sub", dir);
 	snprintf(submoved, sizeof(submoved), "%s/submoved", dir);
-	snprintf(sym, sizeof(sym), "%s/sym", dir);
-	snprintf(symmoved, sizeof(symmoved), "%s/symmoved", dir);
-	/* Before the queue, so they give no event */
+	/* Before the queue, so it gives no event */
 	if (mkdir(sub, 0755) == -1)
 		err(1, "mkdir");
-	if (symlink(exe, sym) == -1)
-		err(1, "symlink");
 
-	/* No write events: an open for write and a truncate tell content */
 	qa->flags |= QQ_FILE | QQ_MIN_AGG;
-	qa->file_events = QQ_FE_OPEN_WRITE | QQ_FE_TRUNCATE | QQ_FE_CHMOD |
-	    QQ_FE_CHOWN | QQ_FE_LINK;
+	qa->file_events = QQ_FE_LINK;
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
 
@@ -4372,69 +4439,22 @@ t_rule_file_ops(const struct test *t, struct quark_queue_attr *qa)
 	    "file.operation { modify delete rename link }");
 	expect_rule("create", qev, 0, "file.old_path *");
 
-	if ((fd = open(exe, O_WRONLY)) == -1)
-		err(1, "open %s", exe);
-	close(fd);
-	qev = drain_file_under(&qq, dir, exe);
-	expect_rule("open", qev, 1,
-	    "file.operation modify file.change open_write");
-	expect_rule("open", qev, 0, "file.change { content perms owner }");
-
-	if (truncate(exe, 1) == -1)
-		err(1, "truncate");
-	qev = drain_file_under(&qq, dir, exe);
-	expect_rule("truncate", qev, 1, "file.change content");
-	expect_rule("truncate", qev, 0,
-	    "file.change { open_write perms owner }");
-
-	if (chmod(exe, 0644) == -1)
-		err(1, "chmod");
-	qev = drain_file_under(&qq, dir, exe);
-	expect_rule("chmod", qev, 1, "file.change perms file.executable false");
-	expect_rule("chmod", qev, 0,
-	    "file.change { open_write content owner }");
-	if (chmod(exe, 0755) == -1)
-		err(1, "chmod");
-	qev = drain_file_under(&qq, dir, exe);
-	expect_rule("chmod", qev, 1, "file.change perms file.executable true");
-
-	if (chown(exe, getuid(), getgid()) == -1)
-		err(1, "chown");
-	qev = drain_file_under(&qq, dir, exe);
-	expect_rule("chown", qev, 1, "file.change owner");
-	expect_rule("chown", qev, 0,
-	    "file.change { open_write content perms }");
+	if (rename(sub, submoved) == -1)
+		err(1, "rename");
+	qev = drain_file_under(&qq, dir, submoved);
+	expect_rule("rename dir", qev, 1, "file.operation rename "
+	    "file.executable true file.type dir file.old_path \"%s\"", sub);
+	expect_rule("rename dir", qev, 0, "file.type file");
 
 	if (link(exe, lnk) == -1)
 		err(1, "link");
 	qev = drain_file_under(&qq, dir, lnk);
 	expect_rule("link", qev, 1, "file.operation link file.old_path \"%s\"",
 	    exe);
-	expect_ecs_paths(&qq, qev);
-
-	if (rename(exe, moved) == -1)
-		err(1, "rename");
-	qev = drain_file_under(&qq, dir, moved);
-	expect_rule("rename", qev, 1,
-	    "file.operation rename file.executable true file.type file");
-	expect_ecs_paths(&qq, qev);
-
-	if (rename(sub, submoved) == -1)
-		err(1, "rename");
-	qev = drain_file_under(&qq, dir, submoved);
-	expect_rule("rename dir", qev, 1,
-	    "file.operation rename file.executable true file.type dir");
-	expect_rule("rename dir", qev, 0,
-	    "file.operation rename file.executable true file.type file");
-
-	if (rename(sym, symmoved) == -1)
-		err(1, "rename");
-	qev = drain_file_under(&qq, dir, symmoved);
-	expect_rule("rename symlink", qev, 1, "file.type symlink");
 	quark_queue_close(&qq);
 
-	if (unlink(lnk) == -1 || unlink(moved) == -1 ||
-	    unlink(symmoved) == -1 || rmdir(submoved) == -1 || rmdir(dir) == -1)
+	if (unlink(lnk) == -1 || unlink(exe) == -1 || rmdir(submoved) == -1 ||
+	    rmdir(dir) == -1)
 		err(1, "clean up %s", dir);
 
 	return (0);

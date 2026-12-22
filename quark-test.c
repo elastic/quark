@@ -3489,8 +3489,8 @@ file_events_mask_run(struct quark_queue_attr *qa)
 
 /*
  * Each file event class alone collects only its own modify events, and
- * file_events is rejected when it can't be honoured, or when a rule needs a
- * class that it leaves out.
+ * file_events is rejected when it can't be honoured. The queue checks its
+ * rules with its classes.
  */
 static int
 t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
@@ -3526,28 +3526,9 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	struct {
 		int	 fe;
 		char	*rules;
-		int	 ok;
 	} rule_cases[] = {
-		{ 0,			"pass on file.operation link\n", 0 },
-		{ QQ_FE_LINK,		"pass on file.operation link\n", 1 },
-		{ QQ_FE_LINK,		"pass on file.operation modify\n", 0 },
-		{ QQ_FE_LINK,
-		    "pass on file.operation { create delete rename }\n", 1 },
-		{ 0,			"pass on file.change open_write\n", 0 },
-		{ 0,			"pass on file.change perms\n", 1 },
-		{ QQ_FE_CHOWN,		"pass on file.change perms\n", 0 },
-		{ QQ_FE_CHMOD,		"pass on file.change owner\n", 0 },
-		{ QQ_FE_WRITE,		"pass on file.change content\n", 1 },
-		{ QQ_FE_OPEN_WRITE,
-		    "pass on file.change { open_write content }\n", 1 },
-		{ QQ_FE_TRUNCATE,
-		    "pass on file.change { open_write content }\n", 1 },
-		{ QQ_FE_OPEN_WRITE | QQ_FE_TRUNCATE,
-		    "pass on file.change { open_write content }\n", 1 },
-		{ QQ_FE_CHMOD,
-		    "pass on file.change { open_write content }\n", 0 },
-		{ QQ_FE_DEFAULT, "pass on process.pid 1\n"
-		    "tag log {\n\ton file.operation link\n}\n", 0 },
+		{ 0,		"pass on file.change perms\n" },
+		{ QQ_FE_LINK,	"pass on file.operation link\n" },
 	};
 
 	qa->flags |= QQ_FILE;
@@ -3597,24 +3578,18 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	quark_queue_close(&qq);
 	quark_ruleset_clear(&ruleset);
 	/*
-	 * A value of a file field needs one of its classes, zero is
-	 * QQ_FE_DEFAULT. A condition opens when one of its values has its
-	 * class, a rule in a tag block too. Without QQ_FILE it fails.
+	 * The queue checks the rules with its classes, zero is QQ_FE_DEFAULT,
+	 * see t_rule_file_events(). Without QQ_FILE a file field fails.
 	 */
 	for (i = 0; i < (int)nitems(rule_cases); i++) {
 		bad = *qa;
 		bad.file_events = rule_cases[i].fe;
 		ruleset_from_string(&ruleset, rule_cases[i].rules);
 		bad.ruleset = &ruleset;
-		errno = 0;
-		if (quark_queue_open(&qq, &bad) == 0) {
-			quark_queue_close(&qq);
-			if (!rule_cases[i].ok)
-				errx(1, "file_events 0x%x opened with %s",
-				    rule_cases[i].fe, rule_cases[i].rules);
-		} else if (rule_cases[i].ok || errno != EINVAL)
+		if (quark_queue_open(&qq, &bad) != 0)
 			err(1, "file_events 0x%x with %s", rule_cases[i].fe,
 			    rule_cases[i].rules);
+		quark_queue_close(&qq);
 		quark_ruleset_clear(&ruleset);
 	}
 	bad = *qa;
@@ -10566,6 +10541,7 @@ struct test all_tests[] = {
 	T_EBPF(t_rule_process_tty),
 	T_KPROBE(t_rule_process_tty),
 	T(t_rule_file),
+	T(t_rule_file_events),
 	T_EBPF(t_rule_file_ops),
 	T_EBPF(t_trusted_pid),
 	T_EBPF(t_trusted_map_rdonly),
