@@ -269,6 +269,24 @@ Changes from 0.11 to 0.12
 ~~~~~~~~~~~~~~~~~~~~~~~~~
   o quark.h now exposes QUARK_BPF_RETPROBE_MAXACTIVE, the limit of
     4096 concurrent instances per named BPF telemetry return probe.
+  o quark_event{} gained a bpf member for BPF_PROG_LOAD attempts
+    (QUARK_EV_BPF) and a file_access member for successful opens
+    (experimental QUARK_EV_FILE_ACCESS). These are event formats only.
+    No queue flag enables their capture in this release.
+  o quark_queue_stats{} and the Go Stats type gained counters for BPF
+    telemetry loss. bpf_state_lost and bpf_retprobe_missed can overlap.
+    Check bpf_retprobe_stats_valid before using bpf_retprobe_missed.
+    bpf_metadata_lost counts operations with missing metadata.
+    See quark_queue_get_stats(3).
+  o quark_queue_open() now works with QQ_KPROBE on Linux 7.3. It used
+    to fail with E2BIG when the kernel rejected the probes that read
+    the working directory.
+  o The KPROBE backend now closes its perf descriptors on exec. A child
+    that inherited them across exec could prevent quark from removing
+    its probes when the queue closed.
+  o The EBPF exec probe now reads at most quark_queue_attr.max_env
+    bytes of the environment and skips it when max_env is zero.
+    QQ_BYPASS is unchanged.
   o File-backed executable mprotect() transitions use the inode generation
     on ext2, ext3, ext4, XFS and tmpfs when it is nonzero. A new file that
     reuses an inode number with a different generation is reported again.
@@ -437,8 +455,9 @@ Changes from 0.11 to 0.12
     leaving out QQ_FE_WRITE removes the per write events. A mask
     without QQ_FE_CHMOD fails with EINVAL if a rule has
     file.exec_change, which matches the chmod that makes a file
-    executable. The Go QueueAttr got FileEvents, and quark-mon(8) got
-    -f.
+    executable. QQ_FE_ALL is every class, and gains the classes that
+    later versions add. The Go QueueAttr got FileEvents, and
+    quark-mon(8) got -f.
   o New file event class QQ_FE_OPEN_WRITE, not in QQ_FE_DEFAULT: an
     open of an existing regular file for write, also by
     open_by_handle_at(2), gives a MODIFY event with the new change
@@ -535,3 +554,32 @@ Changes from 0.11 to 0.12
     The kprobe can still be skipped, much more rarely, while a task
     preempted on the same cpu is in a bpf(2) map call, and such an exit
     isn't counted as lost either.
+  o QQ_FILE got hard link events, a new file operation
+    QUARK_FILE_OP_LINK with the new name in path and the linked file in
+    old_path, from link(2) and linkat(2), also of an O_TMPFILE file. They
+    are collected with the new file event class QQ_FE_LINK, which is in
+    QQ_FE_ALL but not in QQ_FE_DEFAULT, and never aggregate. ECS reports
+    them with the action link, quark-mon(8) -f takes link. A kernel with
+    neither do_linkat nor filename_linkat to probe, in BTF and once in
+    /proc/kallsyms, gives no link events and a warning, and the queue
+    clears QQ_FE_LINK in its file_events. After a successful open,
+    qq->file_events has the classes the queue collects, zero without
+    QQ_FILE or with a backend other than QQ_EBPF. The Go bindings
+    (go/quark) learned Queue.FileEvents(), which returns it.
+  o New file event class preset QQ_FE_DRIFT, for drift detection:
+    QQ_FE_OPEN_WRITE, QQ_FE_TRUNCATE, QQ_FE_CHMOD, QQ_FE_CHOWN and
+    QQ_FE_LINK. Like QQ_FE_ALL, it gains the classes that later versions
+    add for drift detection. quark-mon(8) -f takes drift.
+  o Remove, rename and link events read the symlink target of a symlink
+    only: for a FIFO or a device, the inode holds another pointer there.
+  o The ECS output of a rename or a link has the old path in
+    file.Ext.original.path, and its extension in
+    file.Ext.original.extension, as Elastic Defend has them for a rename.
+    The target of a symlink is in file.target_path.
+  o QQ_FILE now reports truncate(2) by path as QUARK_FILE_OP_MODIFY with
+    QUARK_FILE_CH_CONTENT, like ftruncate(2) and an open with O_TRUNC.
+    It gave no event before: the EBPF backend took the path from the file
+    passed to do_truncate(), and truncate(2) passes none. A new probe on
+    vfs_truncate() reports it, in the QQ_FE_TRUNCATE class. Kernel
+    callers of vfs_truncate(), like ksmbd and cachefiles, are reported
+    too, attributed to the task that runs them.
