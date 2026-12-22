@@ -10936,19 +10936,27 @@ static int
 t_container_dump(const struct test *t, struct quark_queue_attr *qa)
 {
 	const struct {
-		const char *name, *image, *expected, *expected_ecs;
+		const char *id, *name, *image, *expected, *runtime;
+		const char *expected_ecs;
 	} cases[] = {
-		{ NULL, NULL, "name=<unknown> image=<unknown>\n",
-		  "\"container\":{\"id\":\"container\",\"runtime\":" },
-		{ "test-container", "test-image",
-		  "name=test-container image=test-image\n",
+		{ "container", NULL, NULL, "name=<unknown> image=<unknown>\n",
+		  "runtime=unknown\n",
+		  "\"container\":{\"id\":\"container\",\"runtime\":\"unknown\"" },
+		{ "container", "test-container", "test-image",
+		  "name=test-container image=test-image\n", "runtime=unknown\n",
 		  "\"container\":{\"id\":\"container\","
-		  "\"name\":\"test-container\",\"runtime\":" },
-		{ NULL, "test-image", "name=<unknown> image=test-image\n",
-		  "\"container\":{\"id\":\"container\",\"runtime\":" },
-		{ "test-container", NULL, "name=test-container image=<unknown>\n",
+		  "\"name\":\"test-container\",\"runtime\":\"unknown\"" },
+		{ "container", NULL, "test-image",
+		  "name=<unknown> image=test-image\n", "runtime=unknown\n",
+		  "\"container\":{\"id\":\"container\",\"runtime\":\"unknown\"" },
+		{ "container", "test-container", NULL,
+		  "name=test-container image=<unknown>\n", "runtime=unknown\n",
 		  "\"container\":{\"id\":\"container\","
-		  "\"name\":\"test-container\",\"runtime\":" },
+		  "\"name\":\"test-container\",\"runtime\":\"unknown\"" },
+		{ "containerd://container", NULL, NULL,
+		  "name=<unknown> image=<unknown>\n", "runtime=containerd\n",
+		  "\"container\":{\"id\":\"container\","
+		  "\"runtime\":\"containerd\"" },
 	};
 	size_t	 i;
 
@@ -10963,7 +10971,7 @@ t_container_dump(const struct test *t, struct quark_queue_attr *qa)
 
 		quark_queue_init_bare(&qq);
 		bzero(&process, sizeof(process));
-		container = quark_container_create(&qq, "container", NULL,
+		container = quark_container_create(&qq, cases[i].id, NULL,
 		    cases[i].name, cases[i].image);
 		assert(container != NULL);
 		process.container = container;
@@ -10973,6 +10981,7 @@ t_container_dump(const struct test *t, struct quark_queue_attr *qa)
 		assert(fclose(f) == 0);
 		assert(strstr(buf, cases[i].expected) != NULL);
 		assert(strstr(buf, "container_id=container\n") != NULL);
+		assert(strstr(buf, cases[i].runtime) != NULL);
 		assert((container->name == NULL) == (cases[i].name == NULL));
 		assert((container->image == NULL) == (cases[i].image == NULL));
 		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);

@@ -3042,6 +3042,7 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 			    container->name != NULL ? container->name : "<unknown>",
 			    container->image != NULL ? container->image : "<unknown>");
 			PF(fl, "container_id=%s\n", container->container_id);
+			PF(fl, "runtime=%s\n", container->runtime);
 		}
 	}
 
