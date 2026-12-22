@@ -164,10 +164,7 @@ pass on any</pre>
     <var class="Ar">namespace</var></dt>
   <dd>The Kubernetes namespace of the pod of the process container, as given to
       <code class="Fn">quark_pod_create</code>() or reported by
-      quark-kube-talker, as in &#x201C;pod.namespace kube-system&#x201D;. The
-      value matches only the whole namespace, and &#x2018;*&#x2019; is no
-      wildcard there: &#x201C;pod.namespace kube-*&#x201D; matches only the
-      namespace &#x2018;<code class="Li">kube-*</code>&#x2019;.</dd>
+      quark-kube-talker, as in &#x201C;pod.namespace kube-system&#x201D;.</dd>
   <dt id="container.image"><a class="permalink" href="#container.image"><code class="Cm">container.image</code></a>
     <var class="Ar">image</var></dt>
   <dd>The image of the process container, as given to
@@ -180,14 +177,18 @@ pass on any</pre>
 </dl>
 <p class="Pp"><code class="Cm">process.exe</code>,
     <code class="Cm">process.comm</code>, <code class="Cm">process.name</code>,
-    <code class="Cm">file.path</code>, <code class="Cm">pod.name</code> and
+    <code class="Cm">file.path</code>, <code class="Cm">pod.name</code>,
+    <code class="Cm">pod.namespace</code> and
     <code class="Cm">container.image</code> accept one &#x2018;*&#x2019;
     wildcard at any position, it matches any text, including &#x2018;/&#x2019;.
     So &#x201C;file.path /etc/*&#x201D; matches every file under
     <span class="Pa">/etc</span>, &#x201C;file.path /etc/*/config&#x201D;
     matches <span class="Pa">/etc/a/config</span> and
-    <span class="Pa">/etc/a/b/config</span>, and &#x201C;container.image
-    */nginx:1.25&#x201D; matches that image from any registry.</p>
+    <span class="Pa">/etc/a/b/config</span>, &#x201C;pod.namespace
+    kube-*&#x201D; matches &#x2018;<code class="Li">kube-system</code>&#x2019;
+    and &#x2018;<code class="Li">kube-public</code>&#x2019;, and
+    &#x201C;container.image */nginx:1.25&#x201D; matches that image from any
+    registry.</p>
 </section>
 <section class="Ss">
 <h2 class="Ss" id="Quoting"><a class="permalink" href="#Quoting">Quoting</a></h2>
@@ -540,10 +541,10 @@ drop on any</pre>
     rules. It keeps no poison tags either, so it also rejects the
     <code class="Cm">poison</code> field. It only evaluates
     <code class="Cm">process.pid</code>, <code class="Cm">process.ppid</code>,
-    <code class="Cm">process.uid</code>, <code class="Cm">process.gid</code> and
-    <code class="Cm">process.exe</code>, and rejects every other field and value
-    lists with more than one value. There only the exec has
-    <code class="Cm">process.exe</code>.</p>
+    <code class="Cm">process.uid</code>, <code class="Cm">process.gid</code>,
+    <code class="Cm">process.sid</code> and <code class="Cm">process.exe</code>,
+    and rejects every other field and value lists with more than one value.
+    There only the exec has <code class="Cm">process.exe</code>.</p>
 </section>
 <section class="Sh">
 <h1 class="Sh" id="EXAMPLES"><a class="permalink" href="#EXAMPLES">EXAMPLES</a></h1>
@@ -579,7 +580,7 @@ drop on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 18, 2026</td>
+    <td class="foot-date">December 22, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
