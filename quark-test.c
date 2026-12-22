@@ -8498,6 +8498,42 @@ t_last_error(const struct test *t, struct quark_queue_attr *unused)
 	return (0);
 }
 
+/*
+ * A kprobe open that runs out of descriptors keeps the reason: the close of
+ * the backend doesn't warn about perf rings that were never added to epoll.
+ */
+static int
+t_last_error_kprobe(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct rlimit		 old_limit, limit;
+	int			 r;
+
+	/*
+	 * Room for the epoll fd, a perf ring per cpu and fewer kprobe fds than
+	 * the 3 per cpu, so the open fails before it adds the rings to epoll
+	 */
+	if (getrlimit(RLIMIT_NOFILE, &old_limit) == -1)
+		err(1, "getrlimit");
+	limit = old_limit;
+	limit.rlim_cur = num_open_fd() + 2 + 2 * sysconf(_SC_NPROCESSORS_ONLN);
+	if (limit.rlim_cur >= old_limit.rlim_cur)
+		return (0);
+	if (setrlimit(RLIMIT_NOFILE, &limit) == -1)
+		err(1, "setrlimit");
+	r = quark_queue_open(&qq, qa);
+	if (setrlimit(RLIMIT_NOFILE, &old_limit) == -1)
+		err(1, "restore rlimit");
+	/* Descriptors above the limit, such as valgrind's, leave more room */
+	if (r == 0) {
+		quark_queue_close(&qq);
+		return (0);
+	}
+	assert(strstr(quark_last_error(), "EPOLL_CTL_DEL") == NULL);
+
+	return (0);
+}
+
 static int
 t_hanson(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -12543,6 +12579,7 @@ struct test all_tests[] = {
 	T(t_backend_flags),
 	T(t_nova_ruleset_validation),
 	T(t_last_error),
+	T_KPROBE(t_last_error_kprobe),
 	T(t_bpf_call_stack),
 	T(t_bpf_telemetry),
 	T(t_bpf_telemetry_retprobe),
