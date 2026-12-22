@@ -326,7 +326,8 @@ opens with
 alone, and fails with
 .Dv QQ_FE_CHMOD
 alone.
-The check uses the classes that the queue asks for.
+.Xr quark_queue_open 3
+compares the values with the classes that the queue asks for.
 On a kernel without a link hook, the queue opens without link events,
 and
 .Dq file.operation link
@@ -786,7 +787,7 @@ fails with
 .Er ENOTSUP .
 .Pp
 The EBPF backend supports every rule.
-A rule with a file field needs the file event classes of its values, see
+Some values of the file fields need a file event class, see
 .Sx File event classes .
 .Pp
 The kprobe backend does not report the cgroup of new processes, so it
