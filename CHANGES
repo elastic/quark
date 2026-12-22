@@ -667,6 +667,11 @@ Changes from 0.12 to 0.13
     process.interactive are new words of the rule language, so a value
     spelled like one of them now fails to load unless it is quoted, as
     in "drop on pod.name "process.comm"".
+  o The entry leader type now ignores a trailing " (deleted)" in the
+    executable names, so a removed sshd, login or ssm-session-worker
+    is still recognised. The kprobe backend can report an executable
+    without a directory, like "sshd". The entry leader type ignored a
+    name without a directory and now uses the name.
   o The rule DSL learned five file fields, for drift detection:
     file.operation, file.change, file.executable, file.type and
     file.old_path. file.operation takes create, modify, delete, rename
@@ -709,8 +714,3 @@ Changes from 0.12 to 0.13
     like a field name now fails to load unless the value is quoted.
   o The ECS output of a rename or a link has the file name of the old
     path in file.Ext.original.name.
-  o The entry leader type now ignores a trailing " (deleted)" in the
-    executable names, so a removed sshd, login or ssm-session-worker
-    is still recognised. The kprobe backend can report an executable
-    without a directory, like "sshd". The entry leader type ignored a
-    name without a directory and now uses the name.
