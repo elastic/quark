@@ -10371,6 +10371,7 @@ struct test all_tests[] = {
 	T_KPROBE(t_stats),
 	T(t_backend_flags),
 	T(t_nova_ruleset_validation),
+	T_NOVA(t_nova_rule_sid),
 	T(t_rule_fields),
 	T_NOVA(t_nova_rule_fields),
 	T(t_bpf_call_stack),
