@@ -470,21 +470,7 @@ done:
 static int
 is_text_field(const struct rule_field_def *def)
 {
-	if (def == NULL)
-		return (0);
-	switch (def->kind) {
-	case RFK_WILD:
-		return (1);
-	case RFK_NONE:		/* FALLTHROUGH */
-	case RFK_PID:		/* FALLTHROUGH */
-	case RFK_ID:		/* FALLTHROUGH */
-	case RFK_WORD:		/* FALLTHROUGH */
-	case RFK_POISON:	/* FALLTHROUGH */
-	case RFK_COMM:
-		break;
-	}
-
-	return (0);
+	return (def != NULL && def->kind == RFK_WILD);
 }
 
 /* Arena allocator so we can free intermediate allocations */

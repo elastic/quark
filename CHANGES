@@ -601,13 +601,13 @@ Changes from 0.12 to 0.13
     a container without a pod and a pod without a namespace don't match.
     Only the ebpf backend supports pod.namespace, the kprobe and nova
     backends reject pod.namespace with ENOTSUP.
-  o The syntax errors of the rule parser name a field by its token:
-    FIELD, or FLAG for a field without a value. poison stays POISON.
-    "drop process.pid" fails with "syntax error, unexpected FIELD,
-    expecting ON", where the error said "unexpected PROCESS_PID". Some
-    syntax errors now list the expected tokens: "drop on" fails with
+  o The syntax errors of the rule parser now say FIELD for a field with
+    a value and FLAG for a field without a value. The poison field stays
+    POISON. "drop process.pid" fails with "syntax error, unexpected
+    FIELD, expecting ON". The error used to say "unexpected PROCESS_PID".
+    Some syntax errors now list the expected tokens. "drop on" fails with
     "syntax error, unexpected '\n', expecting POISON or ANY or FIELD or
-    FLAG", where the error had no list.
+    FLAG". The error used to have no list.
   o The rule DSL learned the process.operation field, with the values
     fork, exec and exit, as in "drop on process.operation exit". It
     matches the QUARK_EV_FORK, QUARK_EV_EXEC and QUARK_EV_EXIT bit of
