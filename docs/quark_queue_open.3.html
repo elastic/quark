@@ -312,7 +312,7 @@
         field, such as <i class="Em">mode</i>,
         <a class="permalink" href="#size"><i class="Em" id="size">size</i></a>
         and the times, from the last one.</p>
-    <p class="Pp" id="file.exec_change"><a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>
+    <p class="Pp" id="file.change"><a class="Xr" href="quark_queue_default_attr.3.html">quark_queue_default_attr(3)</a>
         sets it to zero, which means <code class="Dv">QQ_FE_DEFAULT</code>:
         <code class="Dv">QQ_FE_WRITE</code>,
         <code class="Dv">QQ_FE_TRUNCATE</code>,
@@ -348,17 +348,27 @@
         failed must set <i class="Em">file_events</i> to zero. It also fails
         with <code class="Er">EINVAL</code> if <i class="Em">file_events</i>
         leaves out <code class="Dv">QQ_FE_CHMOD</code> and a rule of
-        <i class="Em">ruleset</i> has
-        <a class="permalink" href="#file.exec_change"><i class="Em">file.exec_change</i></a>,
-        which matches the chmod that makes a file executable. With
+        <i class="Em">ruleset</i> has <i class="Em">file.exec_change</i>, which
+        matches the chmod that makes a file executable. With
         <code class="Dv">QQ_FILE</code> and <code class="Dv">QQ_EBPF</code>, it
         fails with <code class="Er">EINVAL</code> if a field of a rule of
         <i class="Em">ruleset</i> can only match the events of classes that
         <i class="Em">file_events</i> leaves out, as
-        <a class="permalink" href="#file.operation"><i class="Em" id="file.operation">file.operation
-        link</i></a> without <code class="Dv">QQ_FE_LINK</code>, see the File
-        event classes section of
-        <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>.</p>
+        <i class="Em">file.operation link</i> without
+        <code class="Dv">QQ_FE_LINK</code>, see the File event classes section
+        of <a class="Xr" href="quark-ruleset.5.html">quark-ruleset(5)</a>. With
+        <code class="Dv">QQ_EBPF</code> and without
+        <code class="Dv">QQ_FILE</code>, it fails with
+        <code class="Er">EINVAL</code> if a rule of <i class="Em">ruleset</i>
+        has <i class="Em">file.operation</i>,
+        <a class="permalink" href="#file.change"><i class="Em">file.change</i></a>,
+        <a class="permalink" href="#file.executable"><i class="Em" id="file.executable">file.executable</i></a>,
+        <a class="permalink" href="#file.type"><i class="Em" id="file.type">file.type</i></a>
+        or
+        <a class="permalink" href="#file.old_path"><i class="Em" id="file.old_path">file.old_path</i></a>.
+        A rule with
+        <a class="permalink" href="#file.path"><i class="Em" id="file.path">file.path</i></a>
+        or <i class="Em">file.exec_change</i> loads and matches nothing.</p>
   </dd>
 </dl>
 <section class="Sh">
@@ -399,7 +409,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 21, 2026</td>
+    <td class="foot-date">December 22, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

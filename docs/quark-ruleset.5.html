@@ -187,7 +187,11 @@ pass on any</pre>
     <var class="Ar">symlink</var></dt>
   <dd>The type of the file: a regular file, a directory or a symbolic link, as
       in ECS <i class="Em">file.type</i>. A device, a FIFO and a socket match no
-      value. The modify events report regular files only.</dd>
+      value. The modify events report regular files only. A directory shows only
+      in a rename. A symbolic link shows in a rename, a delete and a link.
+      <a class="Xr" href="mkdir.2.html">mkdir(2)</a>,
+      <a class="Xr" href="rmdir.2.html">rmdir(2)</a> and
+      <a class="Xr" href="symlink.2.html">symlink(2)</a> give no event.</dd>
   <dt id="file.old_path"><a class="permalink" href="#file.old_path"><code class="Cm">file.old_path</code></a>
     <var class="Ar">path</var></dt>
   <dd>The old path of a rename, or the path of the linked file of a hard link,
@@ -239,8 +243,12 @@ pass on any</pre>
     only file events. Only the EBPF backend reports file events, with
     <code class="Dv">QQ_FILE</code>, see
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.
-    Without <code class="Dv">QQ_FILE</code>, a rule with a file field loads and
-    matches nothing.</p>
+    Without <code class="Dv">QQ_FILE</code>, the EBPF backend fails to open a
+    queue with a rule that has a file field, except
+    <code class="Cm">file.path</code> and
+    <code class="Cm">file.exec_change</code>. A rule with
+    <code class="Cm">file.path</code> or
+    <code class="Cm">file.exec_change</code> loads and matches nothing.</p>
 <p class="Pp" id="file_events">The
     <a class="permalink" href="#file_events"><i class="Em">file_events</i></a>
     member of the queue attributes selects the classes of modify and link
@@ -633,7 +641,9 @@ drop on any</pre>
 <p class="Pp">When the backend rejects a rule,
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a> fails
     with <code class="Er">ENOTSUP</code>.</p>
-<p class="Pp">The EBPF backend supports every rule.</p>
+<p class="Pp">The EBPF backend supports every rule. A rule with a file field
+    needs the file event classes of its values, see
+    <a class="Sx" href="#File_event_classes">File event classes</a>.</p>
 <p class="Pp">The kprobe backend does not report the cgroup of new processes, so
     it rejects <code class="Cm">event.scope</code>,
     <code class="Cm">pod.name</code>, <code class="Cm">pod.namespace</code> and
@@ -691,7 +701,7 @@ drop on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 21, 2026</td>
+    <td class="foot-date">December 22, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
