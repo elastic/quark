@@ -28,13 +28,14 @@ static const struct rule_field_word scope_words[] = {
  * field from here. A new field needs:
  * - its QUARK_RF_* bit in nova.h;
  * - its entry, with the flag of each backend that takes it at queue open,
- *   see kprobe_check_ruleset() and validate_ruleset();
+ *   see kprobe_check_ruleset() and validate_ruleset(), and RFK_WILD if it
+ *   takes text: each text field of the language takes one * wildcard;
  * - its case in quark_rule_field_match(), which reads the member of its
  *   kind, else the field loads and never matches;
  * - in ruleset-test.c, its keyword case in t_rule_parser(), with a good and
  *   a bad value there that pin its kind, the verdict of each backend
- *   written out, as in t_nova_ruleset_validation() and the kprobe cases of
- *   t_rule_fields(), and a match test of its own;
+ *   written out, as in t_nova_ruleset_validation(), t_nova_rule_fields()
+ *   and t_rule_container_kprobe(), and a match test of its own;
  * - with RFF_NOVA, its case in nova_rule_from_quark() and in the BPF
  *   program, and with a wildcard also its META_RF_* in nova.h, counted in
  *   NOVA_PATH_FIELDS, and its case in alloc_path();
@@ -52,7 +53,7 @@ const struct rule_field_def rule_field_defs[] = {
 	{ QUARK_RF_GID,			"process.gid",		RFK_ID,
 	    RFF_KPROBE | RFF_NOVA, NULL },
 	{ QUARK_RF_SID,			"process.sid",		RFK_ID,
-	    RFF_KPROBE, NULL },
+	    RFF_KPROBE | RFF_NOVA, NULL },
 	{ QUARK_RF_COMM,		"QUARK_RF_COMM",	RFK_COMM,
 	    RFF_KPROBE | RFF_API, NULL },
 	{ QUARK_RF_EXE,			"process.exe",		RFK_WILD,
@@ -69,7 +70,7 @@ const struct rule_field_def rule_field_defs[] = {
 	    0, NULL },
 	{ QUARK_RF_CONTAINER_IMAGE,	"container.image",	RFK_WILD,
 	    0, NULL },
-	{ QUARK_RF_POD_NAMESPACE,	"pod.namespace",	RFK_TEXT,
+	{ QUARK_RF_POD_NAMESPACE,	"pod.namespace",	RFK_WILD,
 	    0, NULL },
 	{ 0 }
 };
@@ -120,10 +121,6 @@ rule_field_free(struct quark_rule_field *rf)
 	case RFK_WILD:
 		free(rf->wild.pre);
 		rf->wild.pre = NULL;
-		break;
-	case RFK_TEXT:
-		free(rf->text);
-		rf->text = NULL;
 		break;
 	case RFK_NONE:		/* FALLTHROUGH */
 	case RFK_PID:		/* FALLTHROUGH */
@@ -296,7 +293,7 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		if (qp != NULL && qp->container != NULL &&
 		    qp->container->pod != NULL &&
 		    qp->container->pod->ns != NULL)
-			return (!strcmp(field->text, qp->container->pod->ns));
+			return (path_match(field, qp->container->pod->ns));
 		break;
 	case QUARK_RF_CONTAINER_IMAGE:
 		if (qp != NULL && qp->container != NULL &&
@@ -593,29 +590,8 @@ wild_init(struct quark_wild *w)
 }
 
 /*
- * Copy the user string in *text, which matches whole: * is no wildcard. On
- * error *text is left untouched and nothing is allocated. Returns -1 with
- * errno set.
- */
-static int
-text_init(char **text)
-{
-	char	*copy;
-	size_t	 len;
-
-	if (*text == NULL || (len = strlen(*text)) == 0 || len >= PATH_MAX)
-		return (errno = EINVAL, -1);
-	if ((copy = strdup(*text)) == NULL)
-		return (-1);
-	*text = copy;
-
-	return (0);
-}
-
-/*
- * Check one value and prepare it for matching. A text value is copied, see
- * wild_init() and text_init(). On error nothing is allocated. Returns -1
- * with errno set.
+ * Check one value and prepare it for matching. A wildcard is copied, see
+ * wild_init(). On error nothing is allocated. Returns -1 with errno set.
  */
 static int
 rule_field_validate(struct quark_rule_field *rf)
@@ -645,10 +621,6 @@ rule_field_validate(struct quark_rule_field *rf)
 		if (wild_init(&rf->wild) == -1)
 			return (-1);
 		break;
-	case RFK_TEXT:
-		if (text_init(&rf->text) == -1)
-			return (-1);
-		break;
 	case RFK_POISON:
 		if (rf->poison_tag == 0)
 			return (errno = EINVAL, -1);
@@ -665,8 +637,8 @@ rule_field_validate(struct quark_rule_field *rf)
 /*
  * Add one field with a list of values to the rule. The field matches when
  * one of the values matches. Every value must have the same code. The
- * values are copied, a text string is copied too. On error the rule is
- * unchanged. Returns -1 with errno set.
+ * values are copied, a wildcard string is copied too. On error the rule
+ * is unchanged. Returns -1 with errno set.
  */
 int
 quark_rule_match_field_list(struct quark_rule *rule,

@@ -120,10 +120,11 @@ alloc_path(struct nova_queue *nqq, int rule_i, struct quark_rule_field *field)
  * matches ends its loop, and the event is dropped unless that rule is a pass,
  * see eval_run() and its callers. So only pass and drop rules work there: a
  * poison rule would drop the event and set no tag. The program only ever
- * marks pid, ppid, uid, gid and exe as present in an event, see
+ * marks pid, ppid, uid, gid, sid and exe as present in an event, see
  * eval_init_task(), bprm_check1() and task_alloc1(), and a rule matches only
  * when the event has every field of the rule, see eval_loop(). A rule with
- * another field would never match. Those five have RFF_NOVA.
+ * another field would never match. The fields that the program marks have
+ * RFF_NOVA in rule_field_defs[].
  */
 static int
 validate_ruleset(const struct quark_ruleset *ruleset)
@@ -206,6 +207,9 @@ nova_rule_from_quark(struct nova_queue *nqq,
 			break;
 		case QUARK_RF_GID:
 			nr->gid = field->id;
+			break;
+		case QUARK_RF_SID:
+			nr->sid = field->id;
 			break;
 		case QUARK_RF_EXE:
 			if ((alloc_path(nqq, qr->number, field)) == -1) {
