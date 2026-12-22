@@ -40,9 +40,11 @@ static const struct rule_field_word boolean_words[] = {
 	{ NULL,		0,	0 }
 };
 
-/* Every class but QQ_FE_LINK gives modify events */
-#define FE_MODIFY	(QQ_FE_WRITE | QQ_FE_TRUNCATE | QQ_FE_CHMOD |	\
-			 QQ_FE_CHOWN | QQ_FE_OPEN_WRITE)
+/*
+ * Every class but QQ_FE_LINK gives modify events. A class added later
+ * counts as one, so that a rule on modify opens the queue.
+ */
+#define FE_MODIFY	(QQ_FE_ALL & ~QQ_FE_LINK)
 
 /*
  * The values of file.operation, each a QUARK_FILE_OP_* bit. Create, remove
