@@ -314,8 +314,9 @@ qlog_append(int do_errno, int saved_errno, const char *fmt, va_list ap)
 		return;
 	if (do_errno) {
 		len = strlen(msg);
-		(void)snprintf(msg + len, sizeof(msg) - len, ": %s",
-		    strerror(saved_errno));
+		/* %m, as strerror() isn't thread safe on older glibc */
+		errno = saved_errno;
+		(void)snprintf(msg + len, sizeof(msg) - len, ": %m");
 	}
 	len = strlen(qlog_errbuf);
 	while (len != 0 && len + 2 + strlen(msg) >= sizeof(qlog_errbuf)) {
