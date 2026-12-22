@@ -90,6 +90,8 @@ static const struct rule_field_word file_type_words[] = {
  *   kind, else the field loads and never matches;
  * - with words, the file event class of a word that matches only the
  *   events of that class, see rule_check_file_events();
+ * - for a file field, RFF_FILE, so that the EBPF backend rejects it without
+ *   QQ_FILE, see rule_check_file_events();
  * - in ruleset-test.c, its keyword case in t_rule_parser(), with a good and
  *   a bad value there that pin its kind, the verdict of each backend
  *   written out, as in t_nova_ruleset_validation() and the kprobe cases of
