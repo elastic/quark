@@ -8156,7 +8156,7 @@ t_kube_container_attach(const struct test *t, struct quark_queue_attr *qa)
 	    NULL);
 	assert(container != NULL);
 	assert(container->pod == NULL);
-	assert(container->privileged == -1);
+	assert(container->privileged == QUARK_PRIV_UNKNOWN);
 	qp = test_process_event(&qq, 100, "/system.slice/docker-abc.scope");
 	assert(qp->container == container);
 
@@ -8178,7 +8178,7 @@ t_kube_container_attach(const struct test *t, struct quark_queue_attr *qa)
 	assert(!strcmp(container->image_name, "nginx"));
 	assert(!strcmp(container->image_tag, "1.25"));
 	assert(!strcmp(container->image_hash, "sha256:abc"));
-	assert(container->privileged == 1);
+	assert(container->privileged == QUARK_PRIV_YES);
 	assert(qp->container == container);
 	assert(TAILQ_FIRST(&container->processes) == qp);
 

@@ -890,8 +890,8 @@ func containerInfoFromC(cc *C.struct_quark_container) ContainerInfo {
 		ImageTag:    C.GoString(cc.image_tag),
 		ImageHash:   C.GoString(cc.image_hash),
 	}
-	if cc.privileged >= 0 {
-		p := cc.privileged == 1
+	if cc.privileged != C.QUARK_PRIV_UNKNOWN {
+		p := cc.privileged == C.QUARK_PRIV_YES
 		ci.Privileged = &p
 	}
 	if cc.pod != nil {
