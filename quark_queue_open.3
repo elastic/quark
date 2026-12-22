@@ -436,29 +436,31 @@ and a rule of
 has
 .Em file.exec_change ,
 which matches the chmod that makes a file executable.
-With
-.Dv QQ_FILE
-and
-.Dv QQ_EBPF ,
-it fails with
+.Pp
+A file field can need a file event class.
+.Nm
+fails with
 .Er EINVAL
-if a field of a rule of
-.Em ruleset
-can only match the events of classes that
+when
 .Em file_events
-leaves out, as
+leaves out the class of every value of a file field in
+.Em ruleset .
+For example,
 .Em file.operation link
-without
-.Dv QQ_FE_LINK ,
-see the File event classes section of
-.Xr quark-ruleset 5 .
+needs
+.Dv QQ_FE_LINK .
+The File event classes section of
+.Xr quark-ruleset 5
+lists the classes.
+.Pp
 With
 .Dv QQ_EBPF
 and without
 .Dv QQ_FILE ,
-it fails with
+.Nm
+fails with
 .Er EINVAL
-if a rule of
+when a rule of
 .Em ruleset
 has
 .Em file.operation ,

@@ -668,43 +668,46 @@ Changes from 0.12 to 0.13
     process.interactive are new words of the rule language, so a value
     spelled like one of them now fails to load unless it is quoted, as
     in "drop on pod.name "process.comm"".
-  o The rule DSL learned five file fields, for drift detection.
-    file.operation takes create, modify, delete, rename and link, and
-    matches a QUARK_FILE_OP_* bit of op_mask. file.change takes
-    open_write, content, perms and owner, and matches a QUARK_FILE_CH_*
-    bit of change_mask. An aggregated event matches each of its bits.
-    file.executable true or false matches an execute bit of the mode, for
-    any file type. file.type takes file, dir and symlink, as ECS
-    file.type does. file.old_path matches the old path of a rename or the
-    linked file of a hard link, with one * as a wildcard. An example:
+  o The rule DSL learned five file fields, for drift detection:
+    file.operation, file.change, file.executable, file.type and
+    file.old_path. file.operation takes create, modify, delete, rename
+    and link. file.operation matches a QUARK_FILE_OP_* bit of op_mask.
+    file.change takes open_write, content, perms and owner. file.change
+    matches a QUARK_FILE_CH_* bit of change_mask. An aggregated event
+    matches each of its bits. file.executable takes true or false.
+    file.executable matches an execute bit of the mode, for any file
+    type. file.type takes file, dir and symlink, as ECS file.type does.
+    file.old_path matches the old path of a rename, or the linked file
+    of a hard link. file.old_path takes one * as a wildcard. An example:
     "tag alert { on file.operation rename file.executable true file.type
-    file }". An event without the data of a field matches no value. Only
-    the ebpf backend supports the five fields, the kprobe and nova
-    backends reject them with ENOTSUP. The fields take the bits
-    QUARK_RF_FILE_OPERATION, QUARK_RF_FILE_CHANGE,
-    QUARK_RF_FILE_EXECUTABLE, QUARK_RF_FILE_TYPE and
-    QUARK_RF_FILE_OLD_PATH. A C program gives a QUARK_FILE_OP_* bit, a
-    QUARK_FILE_CH_* bit, 1 or 0, or S_IFREG, S_IFDIR or S_IFLNK in the id
-    member of quark_rule_field{}, and the old path in wild.pre.
+    file }". An event without the data of a field matches no value of
+    the field. Only the ebpf backend supports the five fields. The
+    kprobe and nova backends reject the five fields with ENOTSUP. In the
+    C API, the id member of quark_rule_field{} holds the value.
+    QUARK_RF_FILE_OPERATION takes a QUARK_FILE_OP_* bit.
+    QUARK_RF_FILE_CHANGE takes a QUARK_FILE_CH_* bit.
+    QUARK_RF_FILE_EXECUTABLE takes 1 or 0. QUARK_RF_FILE_TYPE takes
+    S_IFREG, S_IFDIR or S_IFLNK. QUARK_RF_FILE_OLD_PATH takes the old
+    path in wild.pre.
   o quark_queue_open(3) fails with EINVAL when a file field can only
     match the events of classes that file_events leaves out.
-    "file.operation link" needs QQ_FE_LINK, "file.change open_write"
-    needs QQ_FE_OPEN_WRITE, "file.change content" needs QQ_FE_WRITE or
-    QQ_FE_TRUNCATE, "file.change perms" needs QQ_FE_CHMOD, "file.change
-    owner" needs QQ_FE_CHOWN, and "file.operation modify" needs a class
-    other than QQ_FE_LINK. A value list needs the class of one value.
-    QQ_FE_DEFAULT has no QQ_FE_OPEN_WRITE and no QQ_FE_LINK, so
+    "file.operation link" needs QQ_FE_LINK. "file.operation modify"
+    needs a class other than QQ_FE_LINK. "file.change open_write" needs
+    QQ_FE_OPEN_WRITE. "file.change content" needs QQ_FE_WRITE or
+    QQ_FE_TRUNCATE. "file.change perms" needs QQ_FE_CHMOD. "file.change
+    owner" needs QQ_FE_CHOWN. A value list needs the class of one of its
+    values. QQ_FE_DEFAULT has no QQ_FE_OPEN_WRITE and no QQ_FE_LINK, so
     "file.operation link" fails with the default file_events. With
-    QUARK_VERBOSE set, the warning names the field and the classes
-    that it needs, as in "file.operation matches no event: file_events
+    QUARK_VERBOSE set, the warning names the field and the classes that
+    the field needs, as in "file.operation matches no event: file_events
     needs QQ_FE_LINK".
-  o With the ebpf backend and without QQ_FILE, quark_queue_open(3)
-    fails with EINVAL when a rule has file.operation, file.change,
+  o With the ebpf backend and without QQ_FILE, quark_queue_open(3) fails
+    with EINVAL when a rule has file.operation, file.change,
     file.executable, file.type or file.old_path. A rule with file.path
     or file.exec_change still loads and matches nothing.
   o file.operation, file.change, file.executable, file.type and
-    file.old_path are new words of the rule language, so a value spelled
-    like one of them now fails to load unless it is quoted.
+    file.old_path are new words of the rule language. A value spelled
+    like a field name now fails to load unless the value is quoted.
   o The ECS output of a rename or a link has the file name of the old
     path in file.Ext.original.name.
   o The entry leader type now ignores a trailing " (deleted)" in the
