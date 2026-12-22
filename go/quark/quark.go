@@ -515,11 +515,6 @@ func OpenQueue(attr QueueAttr) (*Queue, error) {
 	var queue Queue
 	var cattr C.struct_quark_queue_attr
 
-	// C.int would drop the bits above 31, check them before
-	if attr.FileEvents&^QQ_FE_ALL != 0 {
-		return nil, syscall.EINVAL
-	}
-
 	C.quark_queue_default_attr(&cattr)
 
 	if attr.RuleText != "" {
@@ -545,6 +540,11 @@ func OpenQueue(attr QueueAttr) (*Queue, error) {
 	cattr.cache_grace_time = C.int(attr.CacheGraceTime)
 	cattr.hold_time = C.int(attr.HoldTime)
 	cattr.file_events = C.int(attr.FileEvents)
+	// C.int drops the bits above 31: give C every bit then, so that
+	// quark_queue_open() rejects the unknown classes
+	if int(cattr.file_events) != attr.FileEvents {
+		cattr.file_events = -1
+	}
 	// quark keeps the reason of a failed open per thread, so read it on
 	// the thread of the open
 	runtime.LockOSThread()
