@@ -8545,12 +8545,12 @@ rule_field_test_value(const struct rule_field_def *def,
 /*
  * The field table: each code is a bit of its own, the codes and the names
  * are unique, each field takes a good value of its kind and rejects a bad
- * one, and each backend takes the fields that have its flag and rejects the
- * others. These loops follow the entries, so a wrong entry passes them; the
- * facts an entry holds are written out where the language is tested: the
- * kinds and the names in t_rule_parser(), the nova verdicts in
- * t_nova_ruleset_validation(), and the kprobe verdict of each field and the
- * kind of the comm of the C API at the end here.
+ * one, and each backend rejects the fields without its flag. These loops
+ * follow the entries, so a wrong entry passes them; the facts an entry
+ * holds are written out where the language is tested: the kinds and the
+ * names in t_rule_parser(), the nova verdicts in t_nova_ruleset_validation()
+ * and t_nova_rule_fields(), the kprobe verdicts in t_rule_container_kprobe(),
+ * and the kind of the comm of the C API at the end here.
  */
 static int
 t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
@@ -8563,20 +8563,13 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 		{ QQ_KPROBE,	RFF_KPROBE,	"kprobe" },
 		{ QQ_NOVA,	RFF_NOVA,	"nova" },
 	};
-	char				*kprobe_rejects[] = {
-		"drop on pod.name a\n",
-		"drop on pod.namespace a\n",
-		"drop on container.image a\n",
-	};
-	const struct rule_field_def	*def, *def2, *stop;
+	const struct rule_field_def	*def, *def2;
 	const struct rule_field_word	*w, *w2;
 	struct quark_queue		 qq;
 	struct quark_queue_attr		 attr;
 	struct quark_ruleset		 ruleset;
 	struct quark_rule		*rule;
 	struct quark_rule_field		 rf, *v;
-	char				 rules[256];
-	char				*kprobe_rules;
 	size_t				 i;
 
 	for (def = rule_field_defs; def->code != 0; def++) {
@@ -8641,73 +8634,27 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 		quark_ruleset_clear(&ruleset);
 	}
 
-	/*
-	 * A backend rejects a field without its flag. A field with the flag
-	 * passes, the check stops at a field without it in the rule after.
-	 */
+	/* A backend rejects a field without its flag */
 	quark_queue_default_attr(&attr);
 	attr.ruleset = &ruleset;
 	for (i = 0; i < nitems(backends); i++) {
 		attr.flags = backends[i].flags;
-		for (stop = rule_field_defs; stop->code != 0; stop++) {
-			if (!(stop->flags & backends[i].field))
-				break;
-		}
-		assert(stop->code != 0);
 		for (def = rule_field_defs; def->code != 0; def++) {
+			if (def->flags & backends[i].field)
+				continue;
 			quark_ruleset_init(&ruleset);
 			rule = quark_ruleset_append_rule(&ruleset,
 			    QUARK_RA_DROP, 0);
 			assert(rule != NULL);
 			rule_field_test_value(def, &rf, 1);
 			assert(quark_rule_match_field(rule, rf) == 0);
-			if (def->flags & backends[i].field) {
-				rule = quark_ruleset_append_rule(&ruleset,
-				    QUARK_RA_DROP, 0);
-				assert(rule != NULL);
-				rule_field_test_value(stop, &rf, 1);
-				assert(quark_rule_match_field(rule, rf) == 0);
-				snprintf(rules, sizeof(rules), "drop on %s\n"
-				    "drop on %s\n", def->name, stop->name);
-			} else {
-				snprintf(rules, sizeof(rules), "drop on %s\n",
-				    def->name);
-			}
 			errno = 0;
 			if (quark_queue_open(&qq, &attr) != -1 ||
 			    errno != ENOTSUP)
-				errx(1, "%s backend, want ENOTSUP:\n%s",
-				    backends[i].name, rules);
+				errx(1, "%s backend took %s", backends[i].name,
+				    def->name);
 			quark_ruleset_clear(&ruleset);
 		}
-	}
-
-	/*
-	 * The kprobe backend takes every field of the first rule, with
-	 * QUARK_RF_COMM from the C API, and rejects event.scope like the
-	 * other fields of containers.
-	 */
-	kprobe_rules = "drop on process.pid 1 process.ppid 1 process.uid 0 "
-	    "process.gid 0 process.sid 1 process.exe /bin/sh file.path /tmp/x "
-	    "poison 1 file.exec_change\ndrop on event.scope host\n";
-	ruleset_from_string(&ruleset, kprobe_rules);
-	bzero(&rf, sizeof(rf));
-	rf.code = QUARK_RF_COMM;
-	strlcpy(rf.comm, "sh", sizeof(rf.comm));
-	assert(quark_rule_match_field(&ruleset.rules[0], rf) == 0);
-	attr.flags = QQ_KPROBE;
-	errno = 0;
-	if (quark_queue_open(&qq, &attr) != -1 || errno != ENOTSUP)
-		errx(1, "kprobe backend, want ENOTSUP:\n%s", kprobe_rules);
-	quark_ruleset_clear(&ruleset);
-	/* And each other field of containers, alone in a rule */
-	for (i = 0; i < nitems(kprobe_rejects); i++) {
-		ruleset_from_string(&ruleset, kprobe_rejects[i]);
-		errno = 0;
-		if (quark_queue_open(&qq, &attr) != -1 || errno != ENOTSUP)
-			errx(1, "kprobe backend, want ENOTSUP:\n%s",
-			    kprobe_rejects[i]);
-		quark_ruleset_clear(&ruleset);
 	}
 
 	/*
@@ -8729,9 +8676,10 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 }
 
 /*
- * A nova queue opens with each field that has RFF_NOVA alone in a rule:
- * validate_ruleset() lets it through, so nova_queue.c must convert it, and
- * a field that takes a wildcard must have its path too.
+ * A nova queue opens with every field that nova takes, written out here,
+ * and with each field that has RFF_NOVA alone in a rule: validate_ruleset()
+ * lets it through, so nova_queue.c must convert it, and a field that takes
+ * a wildcard must have its path too.
  */
 static int
 t_nova_rule_fields(const struct test *t, struct quark_queue_attr *qa)
@@ -8741,6 +8689,14 @@ t_nova_rule_fields(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_ruleset		 ruleset;
 	struct quark_rule		*rule;
 	struct quark_rule_field		 rf;
+
+	ruleset_from_string(&ruleset, "drop on process.pid 1 process.ppid 1 "
+	    "process.uid 0 process.gid 0 process.sid 1 process.exe /bin/*\n");
+	qa->ruleset = &ruleset;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	quark_queue_close(&qq);
+	quark_ruleset_clear(&ruleset);
 
 	for (def = rule_field_defs; def->code != 0; def++) {
 		if (!(def->flags & RFF_NOVA))
@@ -11218,13 +11174,15 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * kprobe doesn't know the cgroup of new processes, so it must reject
- * every container field.
+ * every container field. It takes every other field, QUARK_RF_COMM of the
+ * C API too.
  */
 static int
 t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue	  qq;
 	struct quark_ruleset	  ruleset;
+	struct quark_rule_field	  rf;
 	char			**r, *rules[] = {
 		"pass on event.scope container\ndrop on any\n",
 		"drop on pod.name nginx-*\n",
@@ -11241,6 +11199,19 @@ t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
 		assert(errno == ENOTSUP);
 		quark_ruleset_clear(&ruleset);
 	}
+
+	ruleset_from_string(&ruleset, "drop on process.pid 1 process.ppid 1 "
+	    "process.uid 0 process.gid 0 process.sid 1 process.exe /bin/sh "
+	    "file.path /tmp/x poison 1 file.exec_change\n");
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_COMM;
+	strlcpy(rf.comm, "sh", sizeof(rf.comm));
+	assert(quark_rule_match_field(&ruleset.rules[0], rf) == 0);
+	qa->ruleset = &ruleset;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	quark_queue_close(&qq);
+	quark_ruleset_clear(&ruleset);
 
 	return (0);
 }

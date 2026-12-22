@@ -33,8 +33,8 @@ static const struct rule_field_word scope_words[] = {
  *   kind, else the field loads and never matches;
  * - in quark-test.c, its keyword case in t_rule_parser(), with a good and
  *   a bad value there that pin its kind, the verdict of each backend
- *   written out, as in t_nova_ruleset_validation() and the kprobe cases of
- *   t_rule_fields(), and a match test of its own;
+ *   written out, as in t_nova_ruleset_validation(), t_nova_rule_fields()
+ *   and t_rule_container_kprobe(), and a match test of its own;
  * - with RFF_NOVA, its case in nova_rule_from_quark() and in the BPF
  *   program, and with a wildcard also its META_RF_* in nova.h, counted in
  *   NOVA_PATH_FIELDS, and its case in alloc_path();
