@@ -687,9 +687,9 @@ Changes from 0.12 to 0.13
     file }". An event without the data of a field matches no value of
     the field. Only the ebpf backend supports the five fields. The
     kprobe and nova backends reject the five fields with ENOTSUP. In the
-    C API, the id member of quark_rule_field{} holds the value.
-    QUARK_RF_FILE_OPERATION takes a QUARK_FILE_OP_* bit.
-    QUARK_RF_FILE_CHANGE takes a QUARK_FILE_CH_* bit.
+    C API, the id member of quark_rule_field{} holds the value of the
+    first four fields. QUARK_RF_FILE_OPERATION takes a QUARK_FILE_OP_*
+    bit. QUARK_RF_FILE_CHANGE takes a QUARK_FILE_CH_* bit.
     QUARK_RF_FILE_EXECUTABLE takes 1 or 0. QUARK_RF_FILE_TYPE takes
     S_IFREG, S_IFDIR or S_IFLNK. QUARK_RF_FILE_OLD_PATH takes the old
     path in wild.pre.
