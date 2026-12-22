@@ -5566,9 +5566,9 @@ fail:
 }
 
 /*
- * Keep the warnings of the open at any verbosity, so the caller can read why
- * it failed with quark_last_error(). Only while it runs: a warning while
- * events are read must not cost a formatted message.
+ * Keep the warnings of the open at any verbosity, so the caller can read the
+ * reason of a failure with quark_last_error(). Only the open keeps warnings:
+ * a warning while events are read must not cost a formatted message.
  */
 int
 quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)

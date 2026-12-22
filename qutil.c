@@ -274,16 +274,16 @@ ipv6_supported(void)
 }
 
 /*
- * The warnings that the calling thread logs while it keeps them, joined by
- * "; ", at any verbosity. quark_queue_open() keeps them for
- * quark_last_error().
+ * The warnings that the calling thread logs between qlog_keep(1) and
+ * qlog_keep(0), joined by "; ", at any verbosity. quark_queue_open() keeps
+ * its warnings for quark_last_error().
  */
 static __thread char	qlog_errbuf[512];
 static __thread int	qlog_keeping;
 
 /*
  * Start keeping the warnings of the calling thread, from an empty buffer, or
- * stop keeping them.
+ * stop keeping the warnings.
  */
 void
 qlog_keep(int on)
