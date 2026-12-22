@@ -41,11 +41,6 @@ ifeq ($(shell ldd --version 2>&1|head -n1|grep -q ^musl && echo yes), yes)
 	MUSL?=1
 endif
 
-# Musl doesn't have fts, but distributions provide a libfts
-ifdef MUSL
-EXTRA_LDFLAGS+= -lfts
-endif
-
 ifeq ($(V),1)
 	Q=
 	msg=
