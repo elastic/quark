@@ -1209,9 +1209,11 @@ func (queue *Queue) LookupPod(uid string) (PodInfo, bool) {
 
 // CreateContainer inserts a new container into the queue's container tree.
 // The containerID is the bare hex id. A "<runtime>://" prefix as in
-// "containerd://<id>" is accepted and stripped, ContainerInfo.ContainerID is
-// always the bare id, as are the arguments to LookupContainer and
-// RemoveContainer. If podUID is non-empty the container is linked to that pod, which must already
+// "containerd://<id>" is also accepted: the prefix is stripped and becomes
+// ContainerInfo.Runtime, which is "unknown" for a container created without
+// one. ContainerInfo.ContainerID is always the bare id. LookupContainer and
+// RemoveContainer take either form too. If podUID is non-empty the container
+// is linked to that pod, which must already
 // exist. Returns syscall.EEXIST if a container with the same containerID is
 // already present. A container passed to RemoveContainer, or whose pod was
 // passed to RemovePod, stays present until the cache grace time ends, so

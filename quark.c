@@ -1135,8 +1135,11 @@ container_id_split(const char *id, const char **runtime)
 			break;
 		}
 	}
-
-	return (sep + 3);
+	do {
+		id = sep+3;
+	} while ((sep = strstr(id, "://")) != NULL);
+	
+	return id;
 }
 
 static void
@@ -3102,11 +3105,14 @@ quark_pod_lookup(struct quark_queue *qq, const char *uid)
 }
 
 /*
- * Get or create a container by container_id. If pod_uid is non-NULL the
+ * Get or create a container by container_id, bare or with a "<runtime>://"
+ * prefix as in quark_container_create(). If pod_uid is non-NULL the
  * container is linked to that pod (which must already exist). Returns the
  * existing container if already present, otherwise allocates and inserts one.
  * An existing container without a pod is attached to the requested pod;
  * requesting a different pod for an attached container fails with EEXIST.
+ * An existing container with an unknown runtime takes the runtime of the
+ * prefix and a known runtime is never changed.
  * Caller fills in remaining fields (name, image, etc.).
  */
 struct quark_container *

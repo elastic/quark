@@ -518,4 +518,7 @@ Changes from 0.11 to 0.12
     quark_container{} got a runtime member ("docker", "cri-o",
     "containerd" or "unknown") and ContainerInfo in Go got Runtime. The
     ids in events, lookups and ECS container.id lose the prefix, so
-    stored ids and joins on them need updating.
+    stored ids and joins on them need updating. Creating, looking up
+    and removing a container still take the prefixed form, so the ids
+    passed can stay as they are. Two ids that differ only in the prefix
+    are now the same container.

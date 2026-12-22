@@ -9647,7 +9647,10 @@ rule_kube_process(struct quark_queue *qq, u32 pid, const char *cid,
 	struct quark_process	*qp;
 	char			*cgroup, *container_id;
 
-	/* The cgroup docker-<cid>.scope parses into docker://<cid> */
+/*
+ * Created as kubelet reports it, docker://<cid>. It is stored as the
+ * bare <cid> that the cgroup docker-<cid>.scope parses into.
+ */
 	assert(asprintf(&container_id, "docker://%s", cid) != -1);
 	if (pod_uid != NULL) {
 		pod = quark_pod_get(qq, pod_uid);
@@ -11204,6 +11207,12 @@ t_container_create(const struct test *t, struct quark_queue_attr *qa)
 	orphan = quark_container_create(&qq, "podman://def", NULL, NULL, NULL);
 	assert(orphan != NULL && !strcmp(orphan->container_id, "def"));
 	assert(!strcmp(orphan->runtime, "unknown"));
+	
+	/* No "://" is left in a stored id, so it finds its own container. */
+	orphan = quark_container_create(&qq, "a://b://c", NULL, NULL, NULL);
+	assert(orphan != NULL && !strcmp(orphan->container_id, "c"));
+	assert(quark_container_lookup(&qq, orphan->container_id) == orphan);
+	assert(quark_container_lookup(&qq, "b://c") == orphan);
 
 	/* A missing pod must not cause a container to be inserted. */
 	errno = 0;
