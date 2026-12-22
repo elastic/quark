@@ -577,3 +577,8 @@ Changes from 0.11 to 0.12
     vfs_truncate() reports it, in the QQ_FE_TRUNCATE class. Kernel
     callers of vfs_truncate(), like ksmbd and cachefiles, are reported
     too, attributed to the task that runs them.
+
+Changes from 0.12 to 0.13
+~~~~~~~~~~~~~~~~~~~~~~~~~
+  o Building quark-kube-talker and the Go bindings from source now
+    requires Go 1.25.0 or later.
