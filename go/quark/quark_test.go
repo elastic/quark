@@ -527,6 +527,7 @@ func TestFileEvents(t *testing.T) {
 	attr.RuleText = "pass on file.exec_change"
 	_, err = OpenQueue(attr)
 	require.ErrorIs(t, err, syscall.EINVAL)
+	require.ErrorContains(t, err, "file.exec_change rules need QQ_FE_CHMOD")
 	attr.RuleText = ""
 
 	if os.Geteuid() != 0 {
