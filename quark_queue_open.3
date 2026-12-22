@@ -452,6 +452,26 @@ without
 .Dv QQ_FE_LINK ,
 see the File event classes section of
 .Xr quark-ruleset 5 .
+With
+.Dv QQ_EBPF
+and without
+.Dv QQ_FILE ,
+it fails with
+.Er EINVAL
+if a rule of
+.Em ruleset
+has
+.Em file.operation ,
+.Em file.change ,
+.Em file.executable ,
+.Em file.type
+or
+.Em file.old_path .
+A rule with
+.Em file.path
+or
+.Em file.exec_change
+loads and matches nothing.
 .El
 .Sh RETURN VALUES
 Zero on success, -1 otherwise and

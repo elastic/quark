@@ -269,7 +269,16 @@ see
 .Xr quark_queue_open 3 .
 Without
 .Dv QQ_FILE ,
-a rule with a file field loads and matches nothing.
+the EBPF backend fails to open a queue with a rule that has a file field,
+except
+.Cm file.path
+and
+.Cm file.exec_change .
+A rule with
+.Cm file.path
+or
+.Cm file.exec_change
+loads and matches nothing.
 .Pp
 The
 .Em file_events

@@ -3599,7 +3599,7 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	/*
 	 * A value of a file field needs one of its classes, zero is
 	 * QQ_FE_DEFAULT. A condition opens when one of its values has its
-	 * class, a rule in a tag block too. Without QQ_FILE it opens.
+	 * class, a rule in a tag block too. Without QQ_FILE it fails.
 	 */
 	for (i = 0; i < (int)nitems(rule_cases); i++) {
 		bad = *qa;
@@ -3622,9 +3622,8 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	bad.file_events = 0;
 	ruleset_from_string(&ruleset, rule_cases[0].rules);
 	bad.ruleset = &ruleset;
-	if (quark_queue_open(&qq, &bad) != 0)
-		err(1, "no QQ_FILE with %s", rule_cases[0].rules);
-	quark_queue_close(&qq);
+	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
+		errx(1, "no QQ_FILE with %s not rejected", rule_cases[0].rules);
 	quark_ruleset_clear(&ruleset);
 
 	/*

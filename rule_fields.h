@@ -47,6 +47,7 @@ struct rule_field_def {
 #define RFF_NOVA	0x02	/* the nova backend takes it at queue open */
 #define RFF_API		0x04	/* only the C API has it, name is its code */
 #define RFF_COMM	0x08	/* RFK_WILD, a task name, see RULE_COMM_MAX */
+#define RFF_FILE	0x10	/* the EBPF backend needs QQ_FILE for it */
 
 /* The bytes of a task name, without the NUL, as in quark_process{} */
 #define RULE_COMM_MAX	(sizeof(((struct quark_process *)NULL)->comm) - 1)

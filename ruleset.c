@@ -139,15 +139,15 @@ const struct rule_field_def rule_field_defs[] = {
 	{ QUARK_RF_PROCESS_INTERACTIVE,	"process.interactive",	RFK_WORD,
 	    RFF_KPROBE, boolean_words },
 	{ QUARK_RF_FILE_OPERATION,	"file.operation",	RFK_WORD,
-	    0, file_operation_words },
+	    RFF_FILE, file_operation_words },
 	{ QUARK_RF_FILE_CHANGE,		"file.change",		RFK_WORD,
-	    0, file_change_words },
+	    RFF_FILE, file_change_words },
 	{ QUARK_RF_FILE_EXECUTABLE,	"file.executable",	RFK_WORD,
-	    0, boolean_words },
+	    RFF_FILE, boolean_words },
 	{ QUARK_RF_FILE_TYPE,		"file.type",		RFK_WORD,
-	    0, file_type_words },
+	    RFF_FILE, file_type_words },
 	{ QUARK_RF_FILE_OLD_PATH,	"file.old_path",	RFK_WILD,
-	    0, NULL },
+	    RFF_FILE, NULL },
 	{ 0 }
 };
 
@@ -243,6 +243,7 @@ cond_text(const struct rule_field_def *def,
  * Fail if a condition of the ruleset matches no event that the file event
  * classes fe, QQ_FE_*, collect: each value is a word that needs a class
  * that fe leaves out. A value list with one value that can match passes.
+ * An fe of 0 is a queue without QQ_FILE: an RFF_FILE field fails.
  * Returns -1 with errno set to EINVAL, and a warning that names the
  * condition and the classes that it needs.
  */
@@ -262,7 +263,15 @@ rule_check_file_events(const struct quark_ruleset *ruleset, int fe)
 		for (j = 0; j < ruleset->rules[i].n_conds; j++) {
 			cond = &ruleset->rules[i].conds[j];
 			def = rule_field_def_by_code(cond->code);
-			if (def == NULL || def->kind != RFK_WORD)
+			if (def == NULL)
+				continue;
+			if (fe == 0 && (def->flags & RFF_FILE)) {
+				cond_text(def, cond, text, sizeof(text));
+				qwarnx("%s matches no event: the queue needs "
+				    "QQ_FILE", text);
+				return (errno = EINVAL, -1);
+			}
+			if (def->kind != RFK_WORD)
 				continue;
 			need = 0;
 			for (k = 0; k < cond->n_values; k++) {
