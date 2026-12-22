@@ -3558,6 +3558,7 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	bad.file_events = ~QQ_FE_ALL;
 	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
 		errx(1, "unknown file_events class not rejected");
+	assert(strstr(quark_last_error(), "known QQ_FE_* classes") != NULL);
 	/* Classes without file events */
 	bad = *qa;
 	bad.flags &= ~QQ_FILE;
@@ -8288,7 +8289,16 @@ t_backend_flags(const struct test *t, struct quark_queue_attr *unused)
 		errno = 0;
 		assert(quark_queue_open(&qq, &attr) == -1);
 		assert(errno == EINVAL);
+		assert(strstr(quark_last_error(), "exactly one of") != NULL);
 	}
+
+	/* QQ_BYPASS takes QQ_EBPF alone, without aggregation */
+	quark_queue_default_attr(&attr);
+	attr.flags |= QQ_BYPASS | QQ_MIN_AGG;
+	errno = 0;
+	assert(quark_queue_open(&qq, &attr) == -1);
+	assert(errno == EINVAL);
+	assert(strstr(quark_last_error(), "QQ_BYPASS takes") != NULL);
 
 	return (0);
 }
@@ -8429,13 +8439,14 @@ t_last_error(const struct test *t, struct quark_queue_attr *unused)
 	assert(pthread_join(thread, NULL) == 0);
 	assert(len == 0);
 
-	/* The next open clears it, also when it fails without a warning */
+	/* The next open replaces it, a wrong attribute has a warning too */
 	quark_queue_default_attr(&attr);
 	attr.hold_time = 0;
 	errno = 0;
 	assert(quark_queue_open(&qq, &attr) == -1);
 	assert(errno == EINVAL);
-	assert(*quark_last_error() == 0);
+	assert(!strcmp(quark_last_error(), "max_length must be above 0, "
+	    "cache_grace_time 0 or more and hold_time 10 or more"));
 
 	/*
 	 * The oldest warnings make room for the last one. Debug lines and
@@ -10425,6 +10436,7 @@ t_rule_tag_api(const struct test *t, struct quark_queue_attr *qa)
 	errno = 0;
 	assert(quark_queue_open(&qq, &attr) == -1);
 	assert(errno == EINVAL);
+	assert(strstr(quark_last_error(), "tag block that is not") != NULL);
 
 	/* Except lines first, an except line needs a field */
 	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_EXCEPT, 0);
