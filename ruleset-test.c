@@ -132,6 +132,11 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		"drop on process.comm sh\n",
 		"drop on process.name sh\n",
 		"drop on process.interactive true\n",
+		"drop on file.operation create\n",
+		"drop on file.change content\n",
+		"drop on file.executable true\n",
+		"drop on file.type file\n",
+		"drop on file.old_path /tmp/*\n",
 		/* After a supported field, and in a later rule */
 		"drop on process.sid 1 file.path /tmp/x\n",
 		"drop on process.exe /bin/sh\ndrop on file.path /tmp/x\n",
@@ -2342,8 +2347,10 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * kprobe doesn't know the cgroup of new processes, so it must reject
- * every container field. It takes every other field, QUARK_RF_COMM of the
- * C API too.
+ * every container field. kprobe has no file events: it rejects
+ * file.operation, file.change, file.executable, file.type and file.old_path,
+ * and takes file.path and file.exec_change, which never match there. It
+ * takes every other field, QUARK_RF_COMM of the C API too.
  */
 int
 t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
@@ -2356,6 +2363,11 @@ t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
 		"drop on pod.name nginx-*\n",
 		"drop on pod.namespace kube-system\n",
 		"drop on container.image docker.io/library/nginx:1.25\n",
+		"drop on file.operation create\n",
+		"drop on file.change content\n",
+		"drop on file.executable true\n",
+		"drop on file.type file\n",
+		"drop on file.old_path /tmp/*\n",
 		NULL
 	};
 
@@ -3622,32 +3634,24 @@ t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
  * bits. file.executable matches an execute bit of any inode type, file.type
  * a regular file, a directory or a symbolic link, file.old_path the old path
  * of a rename or a link. An event without a file, or a file without the data
- * of a field, matches no value of the field. Only the EBPF backend takes the
- * file fields.
+ * of a field, matches no value of the field.
  */
 int
 t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 {
-	struct quark_queue_attr	 attr;
-	struct quark_queue	 qq;
 	struct quark_event	 qev;
 	struct quark_file	 file;
-	struct quark_ruleset	 ruleset;
-	char			 rules[128], what[32];
-	size_t			 i, j;
-	const int		 backends[] = { QQ_KPROBE, QQ_NOVA };
+	char			 what[32];
+	size_t			 i;
 	const struct {
 		const char	*name;
-		const char	*one;		/* a value */
 		const char	*every;		/* every value */
 	} fields[] = {
-		{ "file.operation", "link",
-		    "{ create modify delete rename link }" },
-		{ "file.change", "content",
-		    "{ open_write content perms owner }" },
-		{ "file.executable", "true", "{ true false }" },
-		{ "file.type", "file", "{ file dir symlink }" },
-		{ "file.old_path", "/a", "*" },
+		{ "file.operation", "{ create modify delete rename link }" },
+		{ "file.change", "{ open_write content perms owner }" },
+		{ "file.executable", "{ true false }" },
+		{ "file.type", "{ file dir symlink }" },
+		{ "file.old_path", "*" },
 	};
 #define OP(_o)	QUARK_FILE_OP_ ## _o
 #define CH(_c)	QUARK_FILE_CH_ ## _c
@@ -3717,26 +3721,11 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		expect_rule(what, &qev, cases[i].want, "%s", cases[i].fields);
 	}
 
-	/* No file, or a backend other than EBPF */
-	quark_queue_default_attr(&attr);
-	attr.ruleset = &ruleset;
+	/* No file */
 	qev.file = NULL;
-	for (i = 0; i < nitems(fields); i++) {
+	for (i = 0; i < nitems(fields); i++)
 		expect_rule("no file", &qev, 0, "%s %s", fields[i].name,
 		    fields[i].every);
-		snprintf(rules, sizeof(rules), "drop on %s %s\n",
-		    fields[i].name, fields[i].one);
-		for (j = 0; j < nitems(backends); j++) {
-			ruleset_from_string(&ruleset, rules);
-			attr.flags = backends[j];
-			errno = 0;
-			if (quark_queue_open(&qq, &attr) != -1 ||
-			    errno != ENOTSUP)
-				errx(1, "backend 0x%x took %s", backends[j],
-				    rules);
-			quark_ruleset_clear(&ruleset);
-		}
-	}
 
 	return (0);
 }
