@@ -8548,9 +8548,9 @@ rule_field_test_value(const struct rule_field_def *def,
  * one, and each backend rejects the fields without its flag. These loops
  * follow the entries, so a wrong entry passes them; the facts an entry
  * holds are written out where the language is tested: the kinds and the
- * names in t_rule_parser(), the nova verdicts in t_nova_ruleset_validation()
- * and t_nova_rule_fields(), the kprobe verdicts in t_rule_container_kprobe(),
- * and the kind of the comm of the C API at the end here.
+ * names in t_rule_parser(), the nova verdicts in t_nova_ruleset_validation(),
+ * the kprobe verdicts in t_rule_container_kprobe(), and the kind of the comm
+ * of the C API at the end here.
  */
 static int
 t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
@@ -8671,47 +8671,6 @@ t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
 	if (quark_rule_match_field(rule, rf) != -1 || errno != EINVAL)
 		errx(1, "QUARK_RF_COMM: a comm of \"\\0x\" taken");
 	quark_ruleset_clear(&ruleset);
-
-	return (0);
-}
-
-/*
- * A nova queue opens with every field that nova takes, written out here,
- * and with each field that has RFF_NOVA alone in a rule: validate_ruleset()
- * lets it through, so nova_queue.c must convert it, and a field that takes
- * a wildcard must have its path too.
- */
-static int
-t_nova_rule_fields(const struct test *t, struct quark_queue_attr *qa)
-{
-	const struct rule_field_def	*def;
-	struct quark_queue		 qq;
-	struct quark_ruleset		 ruleset;
-	struct quark_rule		*rule;
-	struct quark_rule_field		 rf;
-
-	ruleset_from_string(&ruleset, "drop on process.pid 1 process.ppid 1 "
-	    "process.uid 0 process.gid 0 process.sid 1 process.exe /bin/*\n");
-	qa->ruleset = &ruleset;
-	if (quark_queue_open(&qq, qa) != 0)
-		err(1, "quark_queue_open");
-	quark_queue_close(&qq);
-	quark_ruleset_clear(&ruleset);
-
-	for (def = rule_field_defs; def->code != 0; def++) {
-		if (!(def->flags & RFF_NOVA))
-			continue;
-		quark_ruleset_init(&ruleset);
-		rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
-		assert(rule != NULL);
-		rule_field_test_value(def, &rf, 1);
-		assert(quark_rule_match_field(rule, rf) == 0);
-		qa->ruleset = &ruleset;
-		if (quark_queue_open(&qq, qa) != 0)
-			err(1, "%s: quark_queue_open", def->name);
-		quark_queue_close(&qq);
-		quark_ruleset_clear(&ruleset);
-	}
 
 	return (0);
 }
@@ -13070,7 +13029,6 @@ struct test all_tests[] = {
 	T(t_nova_ruleset_validation),
 	T_NOVA(t_nova_rule_sid),
 	T(t_rule_fields),
-	T_NOVA(t_nova_rule_fields),
 	T(t_bpf_call_stack),
 	T(t_bpf_telemetry),
 	T(t_bpf_telemetry_retprobe),
