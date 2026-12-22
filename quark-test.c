@@ -3600,6 +3600,15 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
 		errx(1, "no QQ_FILE with %s not rejected", rule_cases[0].rules);
 	quark_ruleset_clear(&ruleset);
+	/* The default classes have no QQ_FE_LINK */
+	bad = *qa;
+	bad.file_events = 0;
+	ruleset_from_string(&ruleset, rule_cases[1].rules);
+	bad.ruleset = &ruleset;
+	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
+		errx(1, "file_events 0 with %s not rejected",
+		    rule_cases[1].rules);
+	quark_ruleset_clear(&ruleset);
 
 	/*
 	 * Run the cases with fentry, then with the kprobe fallback, unless

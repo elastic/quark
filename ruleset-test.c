@@ -4191,10 +4191,13 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		{ OP(MODIFY), CH(OWNER), 0, "file.change owner", 1 },
 		{ OP(MODIFY), CH(XATTRS), 0,
 		    "file.change { open_write content perms owner }", 0 },
+		{ OP(MODIFY), CH(CONTENT) | CH(PERMS), 0,
+		    "file.change content file.change perms", 1 },
 		/* An execute bit of any inode type */
 		{ OP(CREATE), 0, S_IFREG | 0755, "file.executable true", 1 },
 		{ OP(CREATE), 0, S_IFREG | 0644, "file.executable true", 0 },
 		{ OP(CREATE), 0, S_IFREG | 0644, "file.executable false", 1 },
+		{ OP(CREATE), 0, S_IFREG | 0100, "file.executable false", 0 },
 		{ OP(MOVE), 0, S_IFDIR | 0010, "file.executable true", 1 },
 		{ OP(MODIFY), CH(PERMS), S_IFREG | 06666,
 		    "file.executable true", 0 },
