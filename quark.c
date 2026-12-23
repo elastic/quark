@@ -1189,6 +1189,7 @@ container_delete(struct quark_queue *qq, struct quark_container *container)
 	free(container->image);
 	free(container->image_id);
 	free(container->image_name);
+	free(container->image_full_name);
 	free(container->image_tag);
 	free(container->image_hash);
 	free(container);
@@ -1300,37 +1301,58 @@ debug_json(cJSON *json)
 	free(debug);
 }
 
+/*
+ * Split the image name and tag from the image, and the hash from the image
+ * id. A container with a part from quark_container_set_image() keeps its
+ * parts and gets only the hash. On error the container is unchanged.
+ */
 static int
 demux_image(struct quark_container *container)
 {
-	const char *tag, *tag_base, *hash;
+	const char	*tag, *tag_base, *hash;
+	char		*name_copy = NULL, *tag_copy = NULL, *hash_copy = NULL;
 	/*
 	 * "image": "registry.k8s.io/e2e-test-images/agnhost:2.39",
 	 *                                 image_name^       ^tag
 	 * "imageID": "docker-pullable://registry.k8s.io/e2e-test-images/agnhost@sha256:7e8bdd271312fd25fc5ff5a8f04727be84044eb3d7d8d03611972a6752e2e11e",
 	 */
-	if ((tag_base = safe_basename(container->image)) != NULL &&
+	if (container->image_name == NULL &&
+	    container->image_full_name == NULL &&
+	    container->image_tag == NULL &&
+	    (tag_base = safe_basename(container->image)) != NULL &&
 	    (tag = strchr(tag_base, ':')) != NULL &&
 	    tag[1] != 0) {
-		container->image_name = strndup(tag_base, tag - tag_base);
-		if (container->image_name == NULL)
-			return (-1);
+		name_copy = strndup(tag_base, tag - tag_base);
+		if (name_copy == NULL)
+			goto fail;
 		tag++;		/* skip : */
-		container->image_tag = strdup(tag);
-		if (container->image_tag == NULL)
-			return (-1);
+		tag_copy = strdup(tag);
+		if (tag_copy == NULL)
+			goto fail;
 	}
 
 	if ((hash = safe_basename(container->image_id)) != NULL &&
 	    (hash = strchr(hash, '@')) != NULL &&
 	    hash[1] != 0) {
 		hash++;		/* skip @ */
-		container->image_hash = strdup(hash);
-		if (container->image_hash == NULL)
-			return (-1);
+		hash_copy = strdup(hash);
+		if (hash_copy == NULL)
+			goto fail;
 	}
 
+	if (name_copy != NULL) {
+		container->image_name = name_copy;
+		container->image_tag = tag_copy;
+	}
+	if (hash_copy != NULL)
+		container->image_hash = hash_copy;
+
 	return (0);
+fail:
+	free(name_copy);
+	free(tag_copy);
+
+	return (errno = ENOMEM, -1);
 }
 
 /*
@@ -1437,15 +1459,10 @@ kube_handle_container(struct quark_queue *qq, struct quark_pod *pod,
 		/*
 		 * Roll back on failure so that the next pod update can retry
 		 * the full image demux instead of leaving it half done.
+		 * demux_image() changes nothing on failure.
 		 */
 		if (demux_image(container) == -1) {
-			free(container->image_name);
-			free(container->image_tag);
-			free(container->image_hash);
 			free(container->image_id);
-			container->image_name = NULL;
-			container->image_tag = NULL;
-			container->image_hash = NULL;
 			container->image_id = NULL;
 			return (-1);
 		}
@@ -3353,11 +3370,72 @@ fail:
  * quark_container_remove() or by its pod's removal stays present until the
  * grace time ends, so creating the same container_id within that window also
  * fails with EEXIST. Container ids are unique per container instance, so this
- * only happens on out-of-order or duplicated input.
+ * only happens on out-of-order or duplicated input. The image is the raw
+ * image, the container has no parts of it, see
+ * quark_container_create_with_image().
  */
 struct quark_container *
 quark_container_create(struct quark_queue *qq, const char *container_id,
     const char *pod_uid, const char *name, const char *image)
+{
+	struct quark_container_image	ci;
+
+	bzero(&ci, sizeof(ci));
+	ci.raw = image;
+
+	return (quark_container_create_with_image(qq, container_id, pod_uid,
+	    name, &ci));
+}
+
+/*
+ * Replace the image of a container and its parts with copies of the strings
+ * of image, a NULL image or member clears the value. The four values change
+ * together: on error the container keeps all of them. Returns -1 with errno
+ * set.
+ */
+static int
+container_set_image(struct quark_container *container,
+    const struct quark_container_image *image)
+{
+	struct quark_container_image	 none;
+	char				*raw, *name, *full_name, *tag;
+
+	if (image == NULL) {
+		bzero(&none, sizeof(none));
+		image = &none;
+	}
+	raw = name = full_name = tag = NULL;
+	if ((image->raw != NULL && (raw = strdup(image->raw)) == NULL) ||
+	    (image->name != NULL && (name = strdup(image->name)) == NULL) ||
+	    (image->full_name != NULL &&
+	    (full_name = strdup(image->full_name)) == NULL) ||
+	    (image->tag != NULL && (tag = strdup(image->tag)) == NULL)) {
+		free(raw);
+		free(name);
+		free(full_name);
+		free(tag);
+		return (errno = ENOMEM, -1);
+	}
+	free(container->image);
+	free(container->image_name);
+	free(container->image_full_name);
+	free(container->image_tag);
+	container->image = raw;
+	container->image_name = name;
+	container->image_full_name = full_name;
+	container->image_tag = tag;
+
+	return (0);
+}
+
+/*
+ * As quark_container_create(), with the image and its parts, see
+ * quark_container_image{}. A NULL image is no image. The strings are copied.
+ */
+struct quark_container *
+quark_container_create_with_image(struct quark_queue *qq,
+    const char *container_id, const char *pod_uid, const char *name,
+    const struct quark_container_image *image)
 {
 	struct quark_container	*container, *col;
 	struct quark_pod	*pod = NULL;
@@ -3381,7 +3459,7 @@ quark_container_create(struct quark_queue *qq, const char *container_id,
 		goto fail;
 	if (name != NULL && (container->name = strdup(name)) == NULL)
 		goto fail;
-	if (image != NULL && (container->image = strdup(image)) == NULL)
+	if (container_set_image(container, image) == -1)
 		goto fail;
 
 	col = container_by_id_RB_INSERT(&qq->container_by_id, container);
@@ -3409,9 +3487,33 @@ fail:
 		free(container->container_id);
 		free(container->name);
 		free(container->image);
+		free(container->image_name);
+		free(container->image_full_name);
+		free(container->image_tag);
 		free(container);
 	}
 	return (NULL);
+}
+
+/*
+ * Replace the image of a container and its parts, see
+ * quark_container_image{}. The four values change together: a NULL member
+ * clears its value, a NULL image clears all four, and on error the
+ * container keeps all of them. The strings are copied. A container
+ * scheduled for removal is still present and takes the image. Returns 0, or
+ * -1 with errno set to ESRCH if the container is absent, ENOMEM if a copy
+ * fails.
+ */
+int
+quark_container_set_image(struct quark_queue *qq, const char *container_id,
+    const struct quark_container_image *image)
+{
+	struct quark_container	*container;
+
+	if ((container = container_lookup(qq, container_id)) == NULL)
+		return (-1);
+
+	return (container_set_image(container, image));
 }
 
 /*

@@ -45,6 +45,7 @@ struct quark_sockaddr;
 struct quark_queue;
 struct quark_queue_attr;
 struct quark_queue_stats;
+struct quark_container_image;
 typedef int (*quark_can_aggregate_fn)(struct quark_queue *,
     struct raw_event *, struct raw_event *);
 struct raw_event	*raw_event_alloc(int);
@@ -92,6 +93,13 @@ struct quark_pod	*quark_pod_create(struct quark_queue *, const char *,
 struct quark_container	*quark_container_create(struct quark_queue *,
 			     const char *, const char *, const char *,
 			     const char *);
+struct quark_container	*quark_container_create_with_image(
+			     struct quark_queue *, const char *, const char *,
+			     const char *,
+			     const struct quark_container_image *);
+int			 quark_container_set_image(struct quark_queue *,
+			     const char *,
+			     const struct quark_container_image *);
 int			 quark_pod_remove(struct quark_queue *, const char *);
 int			 quark_container_remove(struct quark_queue *, const char *);
 int			 quark_queue_set_agg_matrix(struct quark_queue *,
@@ -834,12 +842,30 @@ struct quark_container {
 	const char			*runtime;	/* "docker", "cri-o", "containerd" or "unknown" */
 	struct quark_pod		*pod;		/* backpointer to owner */
 	char				*name;
-	char				*image;
+	char				*image;		/* raw */
 	char				*image_id;
-	char				*image_name;
+	char				*image_name;	/* the short name */
+	char				*image_full_name;
 	char				*image_tag;
 	char				*image_hash;
 	int				 privileged;	/* QUARK_PRIV_* */
+};
+
+/*
+ * The image of a container and its parts, as the caller parsed them, see
+ * quark_container_set_image(). A NULL member is unknown. For nginx:1.25:
+ *	raw		"nginx:1.25"
+ *	name		"nginx", the last component of full_name
+ *	full_name	"docker.io/library/nginx"
+ *	tag		"1.25"
+ * quark_container{} keeps them in image, image_name, image_full_name and
+ * image_tag.
+ */
+struct quark_container_image {
+	const char	*raw;
+	const char	*name;
+	const char	*full_name;
+	const char	*tag;
 };
 
 /*

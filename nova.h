@@ -48,6 +48,9 @@
 #define QUARK_RF_FILE_EXECUTABLE (1ULL << 20)
 #define QUARK_RF_FILE_TYPE	(1ULL << 21)
 #define QUARK_RF_FILE_OLD_PATH	(1ULL << 22)
+#define QUARK_RF_CONTAINER_IMAGE_NAME (1ULL << 23)
+#define QUARK_RF_CONTAINER_IMAGE_FULL_NAME (1ULL << 24)
+#define QUARK_RF_CONTAINER_IMAGE_TAG (1ULL << 25)
 
 /*
  * event.scope, every event has exactly one of the valid values.

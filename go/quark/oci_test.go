@@ -118,3 +118,42 @@ func TestOCIRemoveByID(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, "replacement", replacement.Name)
 }
+
+// CreateContainerWithImage keeps the parts of the image as given.
+func TestOCICreateWithImage(t *testing.T) {
+	queue := newTestQueue()
+	defer queue.Close()
+
+	image := ContainerImage{"nginx:1.25", "nginx", "docker.io/library/nginx", "1.25"}
+	want := ContainerInfo{
+		ContainerID: "a", Runtime: "unknown", Image: image.Raw,
+		ImageName: image.Name, ImageFullName: image.FullName, ImageTag: image.Tag,
+	}
+	created, err := queue.CreateContainerWithImage("a", "", "", image)
+	require.NoError(t, err)
+	require.Equal(t, want, created)
+	found, ok := queue.LookupContainer("a")
+	require.True(t, ok)
+	require.Equal(t, want, found)
+}
+
+// SetContainerImage replaces the image and its three parts together, and the
+// zero ContainerImage clears them.
+func TestOCISetImage(t *testing.T) {
+	queue := newTestQueue()
+	defer queue.Close()
+
+	_, err := queue.CreateContainer("a", "", "", "nginx:1.25")
+	require.NoError(t, err)
+	require.ErrorIs(t, queue.SetContainerImage("absent", ContainerImage{}), syscall.ESRCH)
+	for _, image := range []ContainerImage{
+		{"busybox:1.36", "busybox", "docker.io/library/busybox", "1.36"},
+		{Raw: "alpine"},
+		{},
+	} {
+		require.NoError(t, queue.SetContainerImage("a", image))
+		got, ok := queue.LookupContainer("a")
+		require.True(t, ok)
+		require.Equal(t, image, ContainerImage{got.Image, got.ImageName, got.ImageFullName, got.ImageTag})
+	}
+}

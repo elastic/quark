@@ -151,6 +151,12 @@ const struct rule_field_def rule_field_defs[] = {
 	    RFF_FILE, file_type_words },
 	{ QUARK_RF_FILE_OLD_PATH,	"file.old_path",	RFK_WILD,
 	    RFF_FILE, NULL },
+	{ QUARK_RF_CONTAINER_IMAGE_NAME, "container.image.name", RFK_WILD,
+	    0, NULL },
+	{ QUARK_RF_CONTAINER_IMAGE_FULL_NAME, "container.image.full_name",
+	    RFK_WILD, 0, NULL },
+	{ QUARK_RF_CONTAINER_IMAGE_TAG,	"container.image.tag",	RFK_WILD,
+	    0, NULL },
 	{ 0 }
 };
 
@@ -535,6 +541,22 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		if (qp != NULL && qp->container != NULL &&
 		    qp->container->image != NULL)
 			return (path_match(field, qp->container->image));
+		break;
+	case QUARK_RF_CONTAINER_IMAGE_NAME:
+		if (qp != NULL && qp->container != NULL &&
+		    qp->container->image_name != NULL)
+			return (path_match(field, qp->container->image_name));
+		break;
+	case QUARK_RF_CONTAINER_IMAGE_FULL_NAME:
+		if (qp != NULL && qp->container != NULL &&
+		    qp->container->image_full_name != NULL)
+			return (path_match(field,
+			    qp->container->image_full_name));
+		break;
+	case QUARK_RF_CONTAINER_IMAGE_TAG:
+		if (qp != NULL && qp->container != NULL &&
+		    qp->container->image_tag != NULL)
+			return (path_match(field, qp->container->image_tag));
 		break;
 	case QUARK_RF_EVENT_SCOPE:
 		return ((int)field->id == event_scope(qev));

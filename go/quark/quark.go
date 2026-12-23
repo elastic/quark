@@ -132,16 +132,17 @@ type PodInfo struct {
 // ContainerInfo is a copy of the container data and its optional parent pod.
 // It remains valid after collection or queue close.
 type ContainerInfo struct {
-	ContainerID string
-	Runtime     string // "docker", "cri-o", "containerd" or "unknown"
-	Name        string
-	Image       string
-	ImageID     string
-	ImageName   string
-	ImageTag    string
-	ImageHash   string
-	Privileged  *bool    // nil if unknown
-	Pod         *PodInfo // nil if the container has no pod link
+	ContainerID   string
+	Runtime       string // "docker", "cri-o", "containerd" or "unknown"
+	Name          string
+	Image         string
+	ImageID       string
+	ImageName     string // "nginx", see ContainerImage
+	ImageFullName string // "docker.io/library/nginx"
+	ImageTag      string
+	ImageHash     string
+	Privileged    *bool    // nil if unknown
+	Pod           *PodInfo // nil if the container has no pod link
 }
 
 // Process represents a single process.
@@ -889,14 +890,15 @@ func podInfoFromC(cp *C.struct_quark_pod) PodInfo {
 
 func containerInfoFromC(cc *C.struct_quark_container) ContainerInfo {
 	ci := ContainerInfo{
-		ContainerID: C.GoString(cc.container_id),
-		Runtime:     C.GoString(cc.runtime),
-		Name:        C.GoString(cc.name),
-		Image:       C.GoString(cc.image),
-		ImageID:     C.GoString(cc.image_id),
-		ImageName:   C.GoString(cc.image_name),
-		ImageTag:    C.GoString(cc.image_tag),
-		ImageHash:   C.GoString(cc.image_hash),
+		ContainerID:   C.GoString(cc.container_id),
+		Runtime:       C.GoString(cc.runtime),
+		Name:          C.GoString(cc.name),
+		Image:         C.GoString(cc.image),
+		ImageID:       C.GoString(cc.image_id),
+		ImageName:     C.GoString(cc.image_name),
+		ImageFullName: C.GoString(cc.image_full_name),
+		ImageTag:      C.GoString(cc.image_tag),
+		ImageHash:     C.GoString(cc.image_hash),
 	}
 	if cc.privileged != C.QUARK_PRIV_UNKNOWN {
 		p := cc.privileged == C.QUARK_PRIV_YES
@@ -1234,6 +1236,33 @@ func (queue *Queue) LookupPod(uid string) (PodInfo, bool) {
 	return podInfoFromC(pod), true
 }
 
+// ContainerImage is the image of a container and its parts. The caller
+// parses the image, quark does not. An empty string is unknown. For
+// "nginx:1.25": Raw "nginx:1.25", Name "nginx", FullName
+// "docker.io/library/nginx" and Tag "1.25".
+type ContainerImage struct {
+	Raw      string
+	Name     string
+	FullName string
+	Tag      string
+}
+
+// cContainerImage returns the image in a C struct, and a function that frees
+// its strings.
+func cContainerImage(image ContainerImage) (*C.struct_quark_container_image, func()) {
+	ci := new(C.struct_quark_container_image)
+	ci.raw = optCString(image.Raw)
+	ci.name = optCString(image.Name)
+	ci.full_name = optCString(image.FullName)
+	ci.tag = optCString(image.Tag)
+	return ci, func() {
+		C.free(unsafe.Pointer(ci.raw))
+		C.free(unsafe.Pointer(ci.name))
+		C.free(unsafe.Pointer(ci.full_name))
+		C.free(unsafe.Pointer(ci.tag))
+	}
+}
+
 // CreateContainer inserts a new container into the queue's container tree.
 // The containerID is the bare hex id. A "<runtime>://" prefix as in
 // "containerd://<id>" is also accepted: the prefix is stripped and becomes
@@ -1246,21 +1275,46 @@ func (queue *Queue) LookupPod(uid string) (PodInfo, bool) {
 // passed to RemovePod, stays present until the cache grace time ends, so
 // creating the same containerID within that window also returns
 // syscall.EEXIST. The result is a data copy.
+// The image has no parts, see CreateContainerWithImage.
 func (queue *Queue) CreateContainer(containerID, podUID, name, image string) (ContainerInfo, error) {
+	return queue.CreateContainerWithImage(containerID, podUID, name,
+		ContainerImage{Raw: image})
+}
+
+// CreateContainerWithImage is CreateContainer with the image and its parts.
+func (queue *Queue) CreateContainerWithImage(containerID, podUID, name string, image ContainerImage) (ContainerInfo, error) {
 	cContainerID := C.CString(containerID)
 	defer C.free(unsafe.Pointer(cContainerID))
 	cPodUID := optCString(podUID)
 	defer C.free(unsafe.Pointer(cPodUID))
 	cName := optCString(name)
 	defer C.free(unsafe.Pointer(cName))
-	cImage := optCString(image)
-	defer C.free(unsafe.Pointer(cImage))
+	cImage, freeImage := cContainerImage(image)
+	defer freeImage()
 
-	container, err := C.quark_container_create(queue.quarkQueue, cContainerID, cPodUID, cName, cImage)
+	container, err := C.quark_container_create_with_image(queue.quarkQueue,
+		cContainerID, cPodUID, cName, cImage)
 	if container == nil {
 		return ContainerInfo{}, wrapErrno(err)
 	}
 	return containerInfoFromC(container), nil
+}
+
+// SetContainerImage replaces the image of a container and its three parts
+// together. The zero ContainerImage clears them. ImageID and ImageHash stay.
+// Returns syscall.ESRCH if the containerID is absent.
+func (queue *Queue) SetContainerImage(containerID string, image ContainerImage) error {
+	cContainerID := C.CString(containerID)
+	defer C.free(unsafe.Pointer(cContainerID))
+	cImage, freeImage := cContainerImage(image)
+	defer freeImage()
+
+	ret, err := C.quark_container_set_image(queue.quarkQueue, cContainerID,
+		cImage)
+	if ret == -1 {
+		return wrapErrno(err)
+	}
+	return nil
 }
 
 // RemovePod schedules the current pod with this UID for removal after the

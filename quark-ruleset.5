@@ -232,6 +232,19 @@ The image of the process container, as given to
 .Fn quark_container_create
 or reported by quark-kube-talker, as in
 .Dq container.image docker.io/library/nginx:1.25 .
+.It Cm container.image.name Ar name
+The short name of the image of the process container, without registry,
+repository path and tag, as in
+.Dq container.image.name nginx .
+.It Cm container.image.full_name Ar name
+The registry and the repository path of the image of the process container,
+as in
+.Dq container.image.full_name docker.io/library/nginx .
+The ECS output writes this value as
+.Cm container.image.name .
+.It Cm container.image.tag Ar tag
+The tag of the image of the process container, as in
+.Dq container.image.tag 1.25 .
 .It Cm poison Ar N
 The process has the poison tag
 .Ar N .
@@ -243,9 +256,12 @@ The process has the poison tag
 .Cm file.path ,
 .Cm file.old_path ,
 .Cm pod.name ,
-.Cm pod.namespace
+.Cm pod.namespace ,
+.Cm container.image ,
+.Cm container.image.name ,
+.Cm container.image.full_name
 and
-.Cm container.image
+.Cm container.image.tag
 accept one
 .Sq *
 wildcard at any position, it matches any text, including
@@ -267,6 +283,57 @@ and
 and
 .Dq container.image */nginx:1.25
 matches that image from any registry.
+.Ss Image parts
+.Cm container.image
+matches the whole image as given.
+.Cm container.image.name ,
+.Cm container.image.full_name
+and
+.Cm container.image.tag
+match the parts of the image.
+For the image
+.Ql nginx:1.25 :
+.Bl -column "container.image.full_name" "docker.io/library/nginx"
+.It Cm container.image Ta Ql nginx:1.25
+.It Cm container.image.name Ta Ql nginx
+.It Cm container.image.full_name Ta Ql docker.io/library/nginx
+.It Cm container.image.tag Ta Ql 1.25
+.El
+.Pp
+A program gives the parts to
+.Fn quark_container_create_with_image
+or
+.Fn quark_container_set_image .
+The program parses the image: quark does not parse an image that a program
+gives.
+.Pp
+With quark-kube-talker, quark splits the image itself, when the container
+has no part yet.
+The split takes the last component of the image, after the last
+.Sq / ,
+and cuts the component at the first
+.Sq \&: .
+The split never gives a full name.
+The split does not cut off a digest.
+An image without a
+.Sq /
+gets no parts.
+An image without a
+.Sq \&:
+in the last component gets no parts.
+Some images and the parts from the split:
+.Bl -column "docker.io/library/nginx:1.25@sha256:01" "nginx@sha256" "Tag"
+.It Sy Image Ta Sy Name Ta Sy Tag
+.It Ql registry.k8s.io/pause:3.9 Ta Ql pause Ta Ql 3.9
+.It Ql docker.io/library/nginx@sha256:01 Ta Ql nginx@sha256 Ta Ql 01
+.It Ql docker.io/library/nginx:1.25@sha256:01 Ta Ql nginx Ta Ql 1.25@sha256:01
+.It Ql nginx:1.25 Ta none Ta none
+.It Ql registry.example:5000/app Ta none Ta none
+.El
+.Pp
+A container without a value for a part does not match a rule on the part,
+not even
+.Dq container.image.tag * .
 .Ss File event classes
 The fields that start with
 .Cm file.\&
@@ -791,13 +858,16 @@ The EBPF backend supports every rule.
 Some values of the file fields need a file event class, see
 .Sx File event classes .
 .Pp
-The kprobe backend does not report the cgroup of new processes, so it
-rejects
+The kprobe backend does not report the cgroup of new processes.
+It rejects
 .Cm event.scope ,
 .Cm pod.name ,
-.Cm pod.namespace
+.Cm pod.namespace ,
+.Cm container.image ,
+.Cm container.image.name ,
+.Cm container.image.full_name
 and
-.Cm container.image .
+.Cm container.image.tag .
 The kprobe backend has no file events.
 The kprobe backend accepts
 .Cm file.path
