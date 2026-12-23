@@ -646,4 +646,6 @@ Changes from 0.12 to 0.13
     directory, so the event named the mountpoint, or /, as the file.
     Such a path is now "(unreachable)", the mark getcwd(2) and mountinfo
     use for a path the kernel can't name, in every path the backend
-    resolves: file events, and the filename of an exec of such a file.
+    resolves: file events, the filename of an exec of such a file, and
+    the path of a file-backed mprotect event. quark_queue_open(3)
+    documents "(unreachable)".

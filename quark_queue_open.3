@@ -98,6 +98,19 @@ fentry program for other tasks on that cpu, and a missed exit leaves the
 process cached.
 It is fentry only if the kprobe can't be attached, or kprobes are disabled in
 .Pa /sys/kernel/debug/kprobes/enabled .
+.Pp
+A path that the kernel can't name is reported as
+.Dq (unreachable) ,
+the mark that
+.Lk https://man7.org/linux/man-pages/man2/getcwd.2.html getcwd(2)
+uses.
+The kernel can't name a file opened with
+.Lk https://man7.org/linux/man-pages/man2/open_by_handle_at.2.html open_by_handle_at(2)
+when the file was not in its cache.
+The path of a file event, the filename of an exec and the path of a
+file-backed mprotect event are then
+.Dq (unreachable) ,
+which is not the path of a file.
 .It Dv QQ_KPROBE
 Use the KPROBE backend.
 Event times are CLOCK_MONOTONIC samples translated to CLOCK_BOOTTIME,
