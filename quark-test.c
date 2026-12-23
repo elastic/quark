@@ -9903,9 +9903,9 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "bad number: abc: invalid at line 1 column 24" },
 		{ "drop on process.ppid 4294967296\n",
 		    "bad number: 4294967296: too large at line 1 column 32" },
-		/* a bad word names the field with a space for each dot */
+		/* a bad word names the field as written in a rule */
 		{ "drop on event.scope guest\n",
-		    "bad event scope: guest at line 1 column 26" },
+		    "bad event.scope: guest at line 1 column 26" },
 		/* a missing value after except on */
 		{ "tag log {\n\texcept on pod.name event.scope host\n"
 		    "\ton any\n}\n", "missing value before event.scope" },

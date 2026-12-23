@@ -626,3 +626,6 @@ Changes from 0.12 to 0.13
     Some syntax errors now list the expected tokens. "drop on" fails with
     "syntax error, unexpected '\n', expecting POISON or ANY or FIELD or
     FLAG". The error used to have no list.
+  o The rule parser now names event.scope in the error for an unknown
+    scope. "drop on event.scope guest" fails with "bad event.scope:
+    guest". The error used to say "bad event scope: guest".

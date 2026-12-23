@@ -383,7 +383,6 @@ value_from_string(struct quark_parser_ctx *ctx,
     struct quark_rule_field *rf)
 {
 	const struct rule_field_word	*w;
-	char				 what[64], *p;
 
 	bzero(rf, sizeof(*rf));
 	rf->code = def->code;
@@ -400,13 +399,7 @@ value_from_string(struct quark_parser_ctx *ctx,
 				return (0);
 			}
 		}
-		/* The field with a space for each dot, as in event scope */
-		strlcpy(what, def->name, sizeof(what));
-		for (p = what; *p != 0; p++) {
-			if (*p == '.')
-				*p = ' ';
-		}
-		yyerror(ctx, "bad %s: %s", what, str);
+		yyerror(ctx, "bad %s: %s", def->name, str);
 		return (-1);
 	case RFK_WILD:
 		/* Copied by quark_rule_match_field_list() */
