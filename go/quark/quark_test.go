@@ -603,7 +603,7 @@ func TestRuleText(t *testing.T) {
 
 	attr.RuleText = "drop on process.comm 1234567890123456\n"
 	_, err = OpenQueue(attr)
-	require.ErrorContains(t, err, "bad process comm: 1234567890123456: "+
+	require.ErrorContains(t, err, "bad process.comm: 1234567890123456: "+
 		"a task name has at most 15 bytes")
 }
 

@@ -1340,19 +1340,19 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "drop on process.operation\n",
 		    "missing value at line 1 column 26" },
 		{ "drop on process.operation clone\n",
-		    "bad process operation: clone at line 1 column 32" },
+		    "bad process.operation: clone at line 1 column 32" },
 		{ "drop on process.operation { fork exit execve }\n",
-		    "bad process operation: execve at line 1 column" },
+		    "bad process.operation: execve at line 1 column" },
 		{ "drop on process.operation any\n",
 		    "any matches every event only after on, leave the field "
 		    "out to match every value, or write on any if it is the "
 		    "only field at line 1" },
 		/* process.comm is a task name, 15 bytes besides a * */
 		{ "drop on process.comm 1234567890123456\n",
-		    "bad process comm: 1234567890123456: a task name has at "
+		    "bad process.comm: 1234567890123456: a task name has at "
 		    "most 15 bytes at line 1 column 38" },
 		{ "drop on process.comm { sh 123456789012345*6 }\n",
-		    "bad process comm: 123456789012345*6: a task name has at "
+		    "bad process.comm: 123456789012345*6: a task name has at "
 		    "most 15 bytes at line 1 column" },
 		{ "drop on process.comm a**\n", "can't add match field" },
 		{ "drop on process.comm any\n",
@@ -1368,9 +1368,9 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "drop on process.interactive\n",
 		    "missing value at line 1 column 28" },
 		{ "drop on process.interactive 1\n",
-		    "bad process interactive: 1 at line 1 column 30" },
+		    "bad process.interactive: 1 at line 1 column 30" },
 		{ "drop on process.interactive { true yes }\n",
-		    "bad process interactive: yes at line 1 column" },
+		    "bad process.interactive: yes at line 1 column" },
 		{ NULL, NULL }
 	};
 	/* v: plain value, f: field name, a: any */
