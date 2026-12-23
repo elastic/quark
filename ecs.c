@@ -533,7 +533,11 @@ ecs_container(struct hanson *h, struct quark_container *container, int *first)
 		if (container->image != NULL)
 			hanson_add_key_value(h, "full_id", container->image,
 			    &image_first);
-		if (container->image_name != NULL)
+		/* The full name if known, else the short name */
+		if (container->image_full_name != NULL)
+			hanson_add_key_value(h, "name",
+			    container->image_full_name, &image_first);
+		else if (container->image_name != NULL)
 			hanson_add_key_value(h, "name", container->image_name,
 			    &image_first);
 		if (container->image_tag != NULL)
