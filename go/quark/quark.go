@@ -69,10 +69,6 @@ import "C"
 
 import (
 	"bytes"
-	// An image reference with a sha256, sha384 or sha512 digest parses only
-	// with the hash linked in
-	_ "crypto/sha256"
-	_ "crypto/sha512"
 	"errors"
 	"fmt"
 	"math"
@@ -80,8 +76,6 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
-
-	"github.com/distribution/reference"
 	//	"encoding/binary"
 )
 
@@ -143,7 +137,7 @@ type ContainerInfo struct {
 	Name          string
 	Image         string
 	ImageID       string
-	ImageName     string // "nginx", see CreateContainer
+	ImageName     string // "nginx", see ContainerImage
 	ImageFullName string // "docker.io/library/nginx"
 	ImageTag      string
 	ImageHash     string
@@ -1242,39 +1236,25 @@ func (queue *Queue) LookupPod(uid string) (PodInfo, bool) {
 	return podInfoFromC(pod), true
 }
 
-// imageParts parses an image reference as the container runtimes do, and
-// returns its short name, its full name and its tag. The short name is the
-// last component of the full name. A reference without a tag has the tag
-// latest, also with a digest: nginx@sha256:<hex> has the tag latest. ok is
-// false if the reference does not parse.
-func imageParts(image string) (name, fullName, tag string, ok bool) {
-	ref, err := reference.ParseNormalizedNamed(image)
-	if err != nil {
-		return "", "", "", false
-	}
-	fullName = ref.Name()
-	name = fullName[strings.LastIndexByte(fullName, '/')+1:]
-	tag = "latest"
-	if tagged, isTagged := ref.(reference.NamedTagged); isTagged {
-		tag = tagged.Tag()
-	}
-	return name, fullName, tag, true
+// ContainerImage is the image of a container and its parts. The caller
+// parses the image, quark does not. An empty string is unknown. For
+// "nginx:1.25": Raw "nginx:1.25", Name "nginx", FullName
+// "docker.io/library/nginx" and Tag "1.25".
+type ContainerImage struct {
+	Raw      string
+	Name     string
+	FullName string
+	Tag      string
 }
 
-// cContainerImage returns the image and its parts in C strings, and a
-// function that frees them. An empty image is no image, nil. An image that
-// does not parse has no parts.
-func cContainerImage(image string) (*C.struct_quark_container_image, func()) {
-	if image == "" {
-		return nil, func() {}
-	}
+// cContainerImage returns the image in a C struct, and a function that frees
+// its strings.
+func cContainerImage(image ContainerImage) (*C.struct_quark_container_image, func()) {
 	ci := new(C.struct_quark_container_image)
-	ci.raw = C.CString(image)
-	if name, fullName, tag, ok := imageParts(image); ok {
-		ci.name = C.CString(name)
-		ci.full_name = C.CString(fullName)
-		ci.tag = C.CString(tag)
-	}
+	ci.raw = optCString(image.Raw)
+	ci.name = optCString(image.Name)
+	ci.full_name = optCString(image.FullName)
+	ci.tag = optCString(image.Tag)
 	return ci, func() {
 		C.free(unsafe.Pointer(ci.raw))
 		C.free(unsafe.Pointer(ci.name))
@@ -1295,14 +1275,14 @@ func cContainerImage(image string) (*C.struct_quark_container_image, func()) {
 // passed to RemovePod, stays present until the cache grace time ends, so
 // creating the same containerID within that window also returns
 // syscall.EEXIST. The result is a data copy.
-//
-// The image is parsed as the container runtimes do. "nginx:1.25" has
-// ImageName "nginx", ImageFullName "docker.io/library/nginx" and ImageTag
-// "1.25". An image without a tag has ImageTag "latest", also with a digest
-// alone, as in "nginx@sha256:<hex>". An image that does not parse is kept
-// in Image, and has no ImageName, ImageFullName or ImageTag. An empty image
-// is no image.
+// The image has no parts, see CreateContainerWithImage.
 func (queue *Queue) CreateContainer(containerID, podUID, name, image string) (ContainerInfo, error) {
+	return queue.CreateContainerWithImage(containerID, podUID, name,
+		ContainerImage{Raw: image})
+}
+
+// CreateContainerWithImage is CreateContainer with the image and its parts.
+func (queue *Queue) CreateContainerWithImage(containerID, podUID, name string, image ContainerImage) (ContainerInfo, error) {
 	cContainerID := C.CString(containerID)
 	defer C.free(unsafe.Pointer(cContainerID))
 	cPodUID := optCString(podUID)
@@ -1320,12 +1300,10 @@ func (queue *Queue) CreateContainer(containerID, podUID, name, image string) (Co
 	return containerInfoFromC(container), nil
 }
 
-// SetContainerImage replaces the image of a container, parsed as in
-// CreateContainer. An image that does not parse clears ImageName,
-// ImageFullName and ImageTag. An empty image clears the image and its parts.
-// ImageID and ImageHash stay. Returns syscall.ESRCH if the containerID is
-// absent.
-func (queue *Queue) SetContainerImage(containerID, image string) error {
+// SetContainerImage replaces the image of a container and its three parts
+// together. The zero ContainerImage clears them. ImageID and ImageHash stay.
+// Returns syscall.ESRCH if the containerID is absent.
+func (queue *Queue) SetContainerImage(containerID string, image ContainerImage) error {
 	cContainerID := C.CString(containerID)
 	defer C.free(unsafe.Pointer(cContainerID))
 	cImage, freeImage := cContainerImage(image)

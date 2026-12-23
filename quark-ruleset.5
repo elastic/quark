@@ -249,17 +249,9 @@ The image of the process container, as given to
 or reported by quark-kube-talker, as in
 .Dq container.image docker.io/library/nginx:1.25 .
 .It Cm container.image.name Ar name
-The short name of the image of the process container, the last component of
-.Cm container.image.full_name ,
-as in
+The short name of the image of the process container, without registry,
+repository path and tag, as in
 .Dq container.image.name nginx .
-When the image has a full name, the ECS output writes the full name in
-.Cm container.image.name ,
-so a value copied from the
-.Cm container.image.name
-of an event goes into a
-.Cm container.image.full_name
-rule.
 .It Cm container.image.full_name Ar name
 The registry and the repository path of the image of the process container,
 as in
@@ -269,15 +261,6 @@ The ECS output writes this value as
 .It Cm container.image.tag Ar tag
 The tag of the image of the process container, as in
 .Dq container.image.tag 1.25 .
-The Go binding gives the tag
-.Ql latest
-to an image without a tag.
-With the Go binding, an image with a digest and no tag gets
-.Ql latest
-too:
-.Ql nginx@sha256:0123...
-has the tag
-.Ql latest .
 .It Cm poison Ar N
 The process has the poison tag
 .Ar N .
@@ -338,8 +321,7 @@ A program gives the parts to
 .Fn quark_container_create_with_image
 or
 .Fn quark_container_set_image .
-The Go binding parses each image as the container runtimes do and gives
-the parts.
+The program parses the image, quark does not.
 .Pp
 With quark-kube-talker, quark splits the image itself, when the container
 has no part yet.
@@ -984,8 +966,8 @@ The EBPF backend supports every rule.
 Some values of the file fields need a file event class, see
 .Sx File event classes .
 .Pp
-The kprobe backend does not report the cgroup of new processes, so it
-rejects
+The kprobe backend does not report the cgroup of new processes.
+It rejects
 .Cm event.scope ,
 .Cm pod.name ,
 .Cm pod.namespace ,
