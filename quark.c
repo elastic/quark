@@ -1128,6 +1128,43 @@ container_by_id_cmp(struct quark_container *a, struct quark_container *b)
 	return (strcmp(a->container_id, b->container_id));
 }
 
+/*
+ * Container ids come with a "<runtime>://" prefix from kubernetes. We only
+ * keep the bare id and remember the runtime. Returns the bare id and sets
+ * *runtime to a static string, "unknown" if there is no prefix or its scheme
+ * isn't known. Any "<scheme>://" prefix is stripped.
+ */
+static const char *
+container_id_split(const char *id, const char **runtime)
+{
+	static const struct {
+		const char	*scheme;
+		size_t		 len;
+		const char	*runtime;
+	} schemes[] = {
+		{ "docker://",		9,	"docker" },
+		{ "cri-o://",		8,	"cri-o" },
+		{ "containerd://",	13,	"containerd" },
+	};
+	const char	*sep;
+	size_t		 i;
+
+	*runtime = "unknown";
+	if ((sep = strstr(id, "://")) == NULL)
+		return (id);
+	for (i = 0; i < nitems(schemes); i++) {
+		if (!strncmp(id, schemes[i].scheme, schemes[i].len)) {
+			*runtime = schemes[i].runtime;
+			break;
+		}
+	}
+	do {
+		id = sep+3;
+	} while ((sep = strstr(id, "://")) != NULL);
+	
+	return id;
+}
+
 static void
 container_delete(struct quark_queue *qq, struct quark_container *container)
 {
@@ -1160,8 +1197,9 @@ static struct quark_container *
 container_lookup(struct quark_queue *qq, const char *container_id)
 {
 	struct quark_container	 key, *k;
+	const char		*runtime;
 
-	key.container_id = (char *)container_id;
+	key.container_id = (char *)container_id_split(container_id, &runtime);
 	k = RB_FIND(container_by_id, &qq->container_by_id, &key);
 	if (k == NULL)
 		errno = ESRCH;
@@ -1889,10 +1927,10 @@ kube_read_events(struct quark_queue *qq)
 /*
  * Container scopes of the systemd cgroup driver, <prefix><id>.scope, where
  * <id> is the container ID in lowercase hex:
- * docker-<id>.scope                 -> docker://<id>
- * crio-<id>.scope|libpod-<id>.scope -> cri-o://<id>
- * cri-containerd-<id>.scope         -> containerd://<id>
- * containerd-<id>.scope             -> containerd://<id>
+ * docker-<id>.scope
+ * crio-<id>.scope|libpod-<id>.scope
+ * cri-containerd-<id>.scope
+ * containerd-<id>.scope
  * The hex ID keeps out host units that share a prefix, like the conmon
  * monitor in crio-conmon-<id>.scope or libpod-conmon-<id>.scope, and
  * services like crio-wipe.service.
@@ -1900,15 +1938,14 @@ kube_read_events(struct quark_queue *qq)
 struct container_scope {
 	const char	*prefix;
 	size_t		 prefix_len;
-	const char	*runtime;
 };
 
 static const struct container_scope container_scopes[] = {
-	{ "docker-",		7,	"docker" },
-	{ "crio-",		5,	"cri-o" },
-	{ "libpod-",		7,	"cri-o" },
-	{ "cri-containerd-",	15,	"containerd" },
-	{ "containerd-",	11,	"containerd" },
+	{ "docker-",		7 },
+	{ "crio-",		5 },
+	{ "libpod-",		7 },
+	{ "cri-containerd-",	15 },
+	{ "containerd-",	11 },
 };
 
 #define CONTAINER_SCOPE_SUFFIX		".scope"
@@ -1951,9 +1988,9 @@ container_scope_lookup(const char *name, size_t len)
 }
 
 /*
- * Build the kubernetes container_id from a cgroup
+ * Build the container_id from a cgroup
  * cgroup is what we get from the kernel, like docker-<id>.scope.
- * container_id is how kubernetes sees it, like docker://<id>.
+ * container_id is the bare hex <id>, without any runtime prefix.
  * Returns 0 if container_id is filled, -1 otherwise.
  * Keep this function non static so we can test it.
  */
@@ -1974,8 +2011,8 @@ parse_container_cgroup(const char *cgroup, char *container_id, size_t container_
 		return (-1);
 	id_len = len - cs->prefix_len - CONTAINER_SCOPE_SUFFIX_LEN;
 
-	r = snprintf(container_id, container_id_len, "%s://%.*s",
-	    cs->runtime, (int)id_len, name + cs->prefix_len);
+	r = snprintf(container_id, container_id_len, "%.*s",
+	    (int)id_len, name + cs->prefix_len);
 	if (r < 0 || r >= (int)container_id_len)
 		return (-1);
 
@@ -3031,6 +3068,7 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 			    container->name != NULL ? container->name : "<unknown>",
 			    container->image != NULL ? container->image : "<unknown>");
 			PF(fl, "container_id=%s\n", container->container_id);
+			PF(fl, "runtime=%s\n", container->runtime);
 		}
 	}
 
@@ -3094,11 +3132,14 @@ quark_pod_lookup(struct quark_queue *qq, const char *uid)
 }
 
 /*
- * Get or create a container by container_id. If pod_uid is non-NULL the
+ * Get or create a container by container_id, bare or with a "<runtime>://"
+ * prefix as in quark_container_create(). If pod_uid is non-NULL the
  * container is linked to that pod (which must already exist). Returns the
  * existing container if already present, otherwise allocates and inserts one.
  * An existing container without a pod is attached to the requested pod;
  * requesting a different pod for an attached container fails with EEXIST.
+ * An existing container with an unknown runtime takes the runtime of the
+ * prefix and a known runtime is never changed.
  * Caller fills in remaining fields (name, image, etc.).
  */
 struct quark_container *
@@ -3116,6 +3157,9 @@ quark_container_get(struct quark_queue *qq, const char *container_id,
 
 	container = container_lookup(qq, container_id);
 	if (container != NULL) {
+		if (!strcmp(container->runtime, "unknown"))
+			(void)container_id_split(container_id,
+			    &container->runtime);
 		if (pod != NULL && container->pod != pod) {
 			if (container->pod != NULL)
 				return (errno = EEXIST, NULL);
@@ -3132,7 +3176,8 @@ quark_container_get(struct quark_queue *qq, const char *container_id,
 	if (container == NULL)
 		return (NULL);
 	TAILQ_INIT(&container->processes);
-	container->container_id = strdup(container_id);
+	container->container_id = strdup(container_id_split(container_id,
+	    &container->runtime));
 	if (container->container_id == NULL) {
 		free(container);
 		return (NULL);
@@ -3208,10 +3253,9 @@ fail:
 }
 
 /*
- * Create a container by container_id. The id must be in the form the cgroup
- * parser produces, "<runtime>://<id>" as in "containerd://<id>" or
- * "docker://<id>", otherwise processes never link to it and lookups and
- * removals by the bare id miss. If pod_uid is non-NULL the container is
+ * Create a container by container_id. The id is the bare hex id, a
+ * "<runtime>://" prefix as in "containerd://<id>" is accepted, stripped and
+ * kept as the container's runtime. If pod_uid is non-NULL the container is
  * linked to that pod, which must already exist. Fails with EEXIST if the
  * container_id is already present. A container scheduled for removal by
  * quark_container_remove() or by its pod's removal stays present until the
@@ -3239,7 +3283,8 @@ quark_container_create(struct quark_queue *qq, const char *container_id,
 	if (container == NULL)
 		return (NULL);
 	TAILQ_INIT(&container->processes);
-	container->container_id = strdup(container_id);
+	container->container_id = strdup(container_id_split(container_id,
+	    &container->runtime));
 	if (container->container_id == NULL)
 		goto fail;
 	if (name != NULL && (container->name = strdup(name)) == NULL)
