@@ -140,6 +140,8 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		"drop on container.image.name nginx\n",
 		"drop on container.image.full_name docker.io/library/nginx\n",
 		"drop on container.image.tag 1.25\n",
+		"drop on file.target /tmp/*\n",
+		"drop on file.action create\n",
 		/* After a supported field, and in a later rule */
 		"drop on process.sid 1 file.path /tmp/x\n",
 		"drop on process.exe /bin/sh\ndrop on file.path /tmp/x\n",
@@ -1106,6 +1108,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on container.image a:1 container.image.name a\n",
 		"pass on container.image.full_name docker.io/library/*\n",
 		"drop on container.image.tag { 1.* latest }\n",
+		"drop on file.target { /etc/* *.conf } file.path /x\n",
+		"drop on file.action { create exec_modify } file.target /x\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1209,6 +1213,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on container.image.name a*b*\n",
 		"drop on container.image.full_name\n",
 		"drop on container.image.tag { 1 a** }\n",
+		"drop on file.target a**\n",
+		"drop on file.action rename\n",
 		NULL
 	};
 	struct {
@@ -1438,6 +1444,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "container.image.name", 'f' },
 		{ "container.image.full_name", 'f' },
 		{ "container.image.tag", 'f' },
+		{ "file.target", 'f' },
+		{ "file.action", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -2372,9 +2380,10 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 /*
  * kprobe doesn't know the cgroup of new processes, so it must reject
  * every container field, the parts of an image too. kprobe has no file
- * events: it rejects file.operation, file.change, file.executable, file.type
- * and file.old_path, and takes file.path and file.exec_change, which never
- * match there. It takes every other field, QUARK_RF_COMM of the C API too.
+ * events: it rejects file.operation, file.change, file.executable, file.type,
+ * file.old_path, file.target and file.action, and takes file.path and
+ * file.exec_change, which never match there. It takes every other field,
+ * QUARK_RF_COMM of the C API too.
  */
 int
 t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
@@ -2395,6 +2404,8 @@ t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
 		"drop on container.image.name nginx\n",
 		"drop on container.image.full_name docker.io/library/nginx\n",
 		"drop on container.image.tag 1.25\n",
+		"drop on file.target /tmp/*\n",
+		"drop on file.action create\n",
 		NULL
 	};
 
@@ -3738,9 +3749,10 @@ t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
  * file.change value matches its bit, and an aggregated event each of its
  * bits. file.executable matches an execute bit of any inode type, file.type
  * a regular file, a directory or a symbolic link, file.old_path the old path
- * of a rename or a link. An event without a file, or a file without the data
- * of a field, matches no value of the field. file.exec_change, as
- * file.executable, needs a mode with a type.
+ * of a rename or a link, file.target the path or the old path. An event
+ * without a file, or a file without the data of a field, matches no value
+ * of the field. file.exec_change, as file.executable, needs a mode with a
+ * type.
  */
 int
 t_rule_file(const struct test *t, struct quark_queue_attr *qa)
@@ -3758,6 +3770,9 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		{ "file.executable", "{ true false }" },
 		{ "file.type", "{ file dir symlink }" },
 		{ "file.old_path", "*" },
+		{ "file.target", "*" },
+		{ "file.action",
+		    "{ create delete modify exec_create exec_modify }" },
 	};
 #define OP(_o)	QUARK_FILE_OP_ ## _o
 #define CH(_c)	QUARK_FILE_CH_ ## _c
@@ -3810,6 +3825,13 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		{ OP(LINK), 0, 0,	"file.old_path { /c /a/x }", 1 },
 		{ OP(LINK), 0, 0,	"file.path /b file.old_path *x", 1 },
 		{ OP(CREATE), 0, 0,	"file.old_path *", 0 },
+		/* file.target, either path */
+		{ OP(CREATE), 0, 0,	"file.target /b", 1 },
+		{ OP(CREATE), 0, 0,	"file.target /a/*", 0 },
+		{ OP(MOVE), 0, 0,	"file.target /b", 1 },
+		{ OP(MOVE), 0, 0,	"file.target /a/*", 1 },
+		{ OP(LINK), 0, 0,	"file.target { /c /a/x }", 1 },
+		{ OP(LINK), 0, 0,	"file.target { /c /a }", 0 },
 	};
 #undef OP
 #undef CH
@@ -3834,6 +3856,70 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 	for (i = 0; i < nitems(fields); i++)
 		expect_rule("no file", &qev, 0, "%s %s", fields[i].name,
 		    fields[i].every);
+
+	return (0);
+}
+
+/*
+ * Each value of file.action gives the verdict of its conditions, one pass
+ * rule each, on every event of one operation with no change or one change,
+ * on a regular file with or without an execute bit and on a directory.
+ * Each value must match an event and miss one.
+ */
+int
+t_rule_file_action(const struct test *t, struct quark_queue_attr *qa)
+{
+	const struct {
+		const char	*value;
+		char		*conds;
+	} values[] = {
+		{ "create", "pass on file.operation { create rename link }\n" },
+		{ "delete", "pass on file.operation { delete rename }\n" },
+		{ "modify", "pass on file.change { open_write content perms }\n"
+		    "pass on file.operation { create link }\n" },
+		{ "exec_create", "pass on file.exec_change\n"
+		    "pass on file.operation rename file.executable true\n" },
+		{ "exec_modify", "pass on file.change { open_write content } "
+		    "file.executable true\n"
+		    "pass on file.operation { create link } "
+		    "file.executable true\n" },
+	};
+	const u32		 modes[] = {
+		S_IFREG | 0644, S_IFREG | 0755, S_IFDIR | 0755
+	};
+	struct quark_ruleset	 ruleset;
+	struct quark_event	 qev, copy;
+	struct quark_file	 file;
+	char			 what[64];
+	size_t			 i, k;
+	int			 want, seen[2];
+
+	bzero(&qev, sizeof(qev));
+	qev.events = QUARK_EV_FILE;
+	qev.file = &file;
+	for (i = 0; i < nitems(values); i++) {
+		ruleset_from_string(&ruleset, values[i].conds);
+		seen[0] = seen[1] = 0;
+		/* Each QUARK_FILE_OP_* bit, no QUARK_FILE_CH_* bit or one */
+		for (k = 0; k < 5 * 6 * nitems(modes); k++) {
+			bzero(&file, sizeof(file));
+			file.path = "/b";
+			file.op_mask = 1 << (k / nitems(modes) / 6);
+			file.change_mask = (1 << (k / nitems(modes) % 6)) >> 1;
+			file.mode = modes[k % nitems(modes)];
+			copy = qev;
+			want = quark_ruleset_match(&ruleset, &copy) != NULL;
+			seen[want] = 1;
+			snprintf(what, sizeof(what), "op %#x ch %#x mode %#o",
+			    file.op_mask, file.change_mask, file.mode);
+			expect_rule(what, &qev, want, "file.action %s",
+			    values[i].value);
+		}
+		quark_ruleset_clear(&ruleset);
+		if (!seen[0] || !seen[1])
+			errx(1, "%s matches no event or every event",
+			    values[i].value);
+	}
 
 	return (0);
 }
@@ -3870,6 +3956,12 @@ t_rule_file_events(const struct test *t, struct quark_queue_attr *unused)
 		{ "file.executable { true false }",	EVERY },
 		{ "file.type { file dir symlink }",	EVERY },
 		{ "file.old_path /a",			EVERY },
+		{ "file.target /a",			EVERY },
+		{ "file.action create",		EVERY },
+		{ "file.action delete",		EVERY },
+		{ "file.action modify",		EVERY },
+		{ "file.action exec_create",		EVERY },
+		{ "file.action exec_modify",		EVERY },
 		{ "file.change { open_write content }",
 		    QQ_FE_OPEN_WRITE | QQ_FE_WRITE | QQ_FE_TRUNCATE },
 		{ "file.operation { link modify }",	EVERY },
@@ -3979,6 +4071,8 @@ t_rule_file_ops(const struct test *t, struct quark_queue_attr *qa)
 		err(1, "link");
 	qev = drain_file_under(&qq, dir, lnk);
 	expect_rule("link", qev, 1, "file.operation link file.old_path \"%s\"",
+	    exe);
+	expect_rule("link", qev, 1, "file.action create file.target \"%s\"",
 	    exe);
 	quark_queue_close(&qq);
 

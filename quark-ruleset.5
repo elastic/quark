@@ -215,6 +215,22 @@ as in
 .Cm file.path
 is the new path of the rename or the link.
 An event without an old path does not match.
+.It Cm file.target Ar path
+The path or the old path of a file event.
+An event with one path matches when the path matches.
+A rename or a link matches when the new path or the old path matches:
+.Dq file.target /etc/*
+matches
+.Ql mv /etc/a /tmp/b
+and
+.Ql mv /tmp/b /etc/a .
+.Cm file.path
+and
+.Cm file.old_path
+tell the two paths apart.
+.It Cm file.action Ar create | delete | modify | exec_create | exec_modify
+A short form of conditions on the other file fields, see
+.Sx File actions .
 .It Cm event.scope Ar container | host | unknown
 See
 .Sx CONTAINER SCOPE .
@@ -255,6 +271,7 @@ The process has the poison tag
 .Cm process.name ,
 .Cm file.path ,
 .Cm file.old_path ,
+.Cm file.target ,
 .Cm pod.name ,
 .Cm pod.namespace ,
 .Cm container.image ,
@@ -334,6 +351,69 @@ Some images and the parts from the split:
 A container without a value for a part does not match a rule on the part,
 not even
 .Dq container.image.tag * .
+.Ss File actions
+A value of
+.Cm file.action
+matches an event that matches one of the conditions of the value:
+.Bl -column "exec_modify" "file.operation { create rename link }"
+.It Sy Value Ta Sy Conditions
+.It Cm create Ta Cm file.operation { create rename link }
+.It Cm delete Ta Cm file.operation { delete rename }
+.It Cm modify Ta Cm file.change { open_write content perms }
+.It Ta Cm file.operation create
+.It Ta Cm file.operation link
+.It Cm exec_create Ta Cm file.exec_change
+.It Ta Cm file.operation rename file.executable true
+.It Cm exec_modify Ta Cm file.change { open_write content }
+.Cm file.executable true
+.It Ta Cm file.operation create file.executable true
+.It Ta Cm file.operation link file.executable true
+.El
+.Pp
+A change of the owner alone matches no value.
+.Cm exec_create
+and
+.Cm exec_modify
+look at the mode of any type of file.
+A rename of a directory or of a symbolic link matches
+.Cm exec_create .
+Add
+.Cm file.type file
+to match regular files only.
+.Pp
+.Cm file.action
+does not look at the path.
+.Dq file.action delete file.target /etc/*
+matches a delete or a rename where the old path or the new path is under
+.Pa /etc .
+So it matches a file moved into
+.Pa /etc
+too.
+The except line of the tag block below skips a rename of
+.Pa /etc/a
+to
+.Pa /tmp/b ,
+a hard link of
+.Pa /etc/a
+at
+.Pa /tmp/b ,
+and a rename of
+.Pa /tmp/b
+to
+.Pa /etc/a :
+.Bd -literal -offset indent
+tag alert {
+	except on file.target /tmp/*
+	on file.action { create delete } file.target /etc/*
+}
+.Ed
+.Pp
+.Ql mv
+across file systems is a create and a delete, not a rename.
+A rule that must tell the two paths apart uses
+.Cm file.path
+and
+.Cm file.old_path .
 .Ss File event classes
 The fields that start with
 .Cm file.\&
@@ -403,6 +483,35 @@ matches nothing, see
 .Dv QQ_FE_LINK
 in
 .Xr quark_queue_open 3 .
+.Pp
+.Cm file.action
+needs no class.
+Each value has a condition on create, delete or rename events, which are
+always collected.
+A value sees fewer events when the queue leaves out a class.
+For example,
+.Cm file.action modify
+sees no chmod without
+.Dv QQ_FE_CHMOD .
+The classes that a value needs to see all of its events:
+.Bl -column "exec_create" "QQ_FE_OPEN_WRITE, QQ_FE_WRITE, QQ_FE_TRUNCATE,"
+.It Sy Value Ta Sy Classes
+.It Cm create Ta Dv QQ_FE_LINK
+.It Cm delete Ta none
+.It Cm modify Ta Dv QQ_FE_OPEN_WRITE , QQ_FE_WRITE , QQ_FE_TRUNCATE ,
+.Dv QQ_FE_CHMOD , QQ_FE_LINK
+.It Cm exec_create Ta Dv QQ_FE_CHMOD
+.It Cm exec_modify Ta Dv QQ_FE_OPEN_WRITE , QQ_FE_WRITE , QQ_FE_TRUNCATE ,
+.Dv QQ_FE_LINK
+.El
+.Pp
+Without
+.Dv QQ_FE_CHMOD ,
+.Xr quark_queue_open 3
+fails on
+.Cm file.exec_change ,
+and opens with
+.Cm file.action exec_create .
 .Ss Quoting
 A value with a blank, a
 .Sq # ,
@@ -882,9 +991,11 @@ The kprobe backend rejects
 .Cm file.operation ,
 .Cm file.change ,
 .Cm file.executable ,
-.Cm file.type
+.Cm file.type ,
+.Cm file.old_path ,
+.Cm file.target
 and
-.Cm file.old_path .
+.Cm file.action .
 .Pp
 The NOVA backend evaluates the rules in the kernel, on each fork, exec and
 exit before aggregation.

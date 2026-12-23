@@ -786,3 +786,30 @@ Changes from 0.12 to 0.13
     container.image.tag are new words of the rule language. A value
     spelled like a field name now fails to load unless the value is
     quoted.
+  o The rule DSL learned the file.target field. file.target takes a path
+    with one * as a wildcard, and a value list. file.target matches the
+    path or the old path of a file event. A rename or a link matches
+    when the new path or the old path matches: "file.target /etc/*"
+    matches mv /etc/a /tmp/b and mv /tmp/b /etc/a. file.path and
+    file.old_path tell the two paths apart.
+  o The rule DSL learned the file.action field, with the values create,
+    delete, modify, exec_create and exec_modify. Each value is a short
+    form of conditions on file.operation, file.change, file.executable
+    and file.exec_change, listed in quark-ruleset(5). For example,
+    "file.action delete" is the same as
+    "file.operation { delete rename }". file.action does not look at the
+    path. file.action needs no file event class. A value matches fewer
+    events when the queue leaves out a class: without QQ_FE_CHMOD,
+    "file.action modify" matches no chmod.
+  o Only the ebpf backend supports file.target and file.action. With the
+    ebpf backend and without QQ_FILE, quark_queue_open(3) fails with
+    EINVAL on file.target and file.action. The kprobe and nova backends
+    reject file.target and file.action with ENOTSUP. In the C API,
+    QUARK_RF_FILE_TARGET takes the path in wild.pre.
+    QUARK_RF_FILE_ACTION takes one of QUARK_FILE_ACTION_CREATE,
+    QUARK_FILE_ACTION_DELETE, QUARK_FILE_ACTION_MODIFY,
+    QUARK_FILE_ACTION_EXEC_CREATE and QUARK_FILE_ACTION_EXEC_MODIFY in
+    the id member of quark_rule_field{}.
+  o file.target and file.action are new words of the rule language. A
+    value spelled like a field name now fails to load unless the value
+    is quoted.

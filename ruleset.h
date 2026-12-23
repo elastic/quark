@@ -18,6 +18,13 @@ struct quark_event;
 #define QUARK_TAG_LOG		(1ULL << 0)
 #define QUARK_TAG_ALERT		(1ULL << 1)
 
+/* The values of file.action, see quark-ruleset(5) */
+#define QUARK_FILE_ACTION_CREATE	(1 << 0)
+#define QUARK_FILE_ACTION_DELETE	(1 << 1)
+#define QUARK_FILE_ACTION_MODIFY	(1 << 2)
+#define QUARK_FILE_ACTION_EXEC_CREATE	(1 << 3)
+#define QUARK_FILE_ACTION_EXEC_MODIFY	(1 << 4)
+
 /*
  * post points into pre
  */
@@ -35,12 +42,13 @@ struct quark_wild {
  * with EINVAL, a task name is never longer. QUARK_RF_PROCESS_OPERATION
  * takes one of QUARK_EV_FORK, QUARK_EV_EXEC and QUARK_EV_EXIT in id,
  * QUARK_RF_PROCESS_INTERACTIVE 1 or 0.
- * QUARK_RF_FILE_OLD_PATH also takes text in wild.pre, where one * is a
- * wildcard.
+ * QUARK_RF_FILE_OLD_PATH and QUARK_RF_FILE_TARGET also take text in
+ * wild.pre, where one * is a wildcard.
  * QUARK_RF_FILE_OPERATION takes one QUARK_FILE_OP_* bit in id,
  * QUARK_RF_FILE_CHANGE one QUARK_FILE_CH_* bit other than
  * QUARK_FILE_CH_XATTRS, QUARK_RF_FILE_EXECUTABLE 1 or 0, QUARK_RF_FILE_TYPE
- * S_IFREG, S_IFDIR or S_IFLNK.
+ * S_IFREG, S_IFDIR or S_IFLNK, QUARK_RF_FILE_ACTION one
+ * QUARK_FILE_ACTION_* value.
  */
 struct quark_rule_field {
 	u64		 code;

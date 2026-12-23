@@ -10774,6 +10774,7 @@ struct test all_tests[] = {
 	T_EBPF(t_rule_process_tty),
 	T_KPROBE(t_rule_process_tty),
 	T(t_rule_file),
+	T(t_rule_file_action),
 	T(t_rule_file_events),
 	T_EBPF(t_rule_file_ops),
 	T_EBPF(t_trusted_pid),
