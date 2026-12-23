@@ -57,11 +57,18 @@
       <a class="Xr" href="quark_queue_block.3.html">quark_queue_block(3)</a>.</li>
   <li>If EBPF is selected, it initializes an EBPF ringbuffer, support for old
       style perf-rings with EBPF is currently not supported.</li>
-  <li>Scrapes <span class="Pa">/proc</span> for a snapshot of the existing
-      processes in the system. <code class="Nm">quark_queue_open</code> is smart
-      enough to open the rings before the scraping, as to be make sure no
-      process is lost. These initial processes are available through
-      <a class="Xr" href="quark_process_iter.3.html">quark_process_iter(3)</a>.</li>
+  <li id="exe">Scrapes <span class="Pa">/proc</span> for a snapshot of the
+      existing processes in the system. <code class="Nm">quark_queue_open</code>
+      is smart enough to open the rings before the scraping, as to be make sure
+      no process is lost. These initial processes are available through
+      <a class="Xr" href="quark_process_iter.3.html">quark_process_iter(3)</a>.
+      In the snapshot,
+      <a class="permalink" href="#exe"><i class="Em">exe</i></a> omits the
+      &#x201C; (deleted)&#x201D; suffix that the kernel adds to an unlinked
+      executable if the file has no links left. The suffix is kept if the file
+      system still reports a link for the file: another hard link remains, or
+      the file belongs to a container image and was removed inside the
+      container.</li>
 </ul>
 <p class="Pp">Default queue behaviour can be tweaked with
     <var class="Fa">attr</var>. A default configuration for tweaking can be
@@ -391,7 +398,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 17, 2026</td>
+    <td class="foot-date">December 22, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

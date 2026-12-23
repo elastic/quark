@@ -3880,8 +3880,8 @@ sproc_stat(struct quark_process *qp, int dfd)
 	if (r == 4) {
 		qp->proc_pgid = pgid;
 		qp->proc_sid = sid;
-		/* See proc(5) */
-		qp->proc_tty_major = (tty >> 8) & 0xff;
+		/* tty_nr packs the major in bits 8 to 19, the minor around it. */
+		qp->proc_tty_major = (tty >> 8) & 0xfff;
 		qp->proc_tty_minor = ((tty >> 12) & 0xfff00) | (tty & 0xff);
 		hz = quark_hz();
 		qp->proc_time_boot =
@@ -4164,6 +4164,37 @@ sproc_pid_sockets(struct quark_queue *qq,
 	return (0);
 }
 
+static char *
+sproc_exe(int dfd)
+{
+	static const char	 deleted[] = " (deleted)";
+	const ssize_t		 len = sizeof(deleted) - 1;
+	char			 path[PATH_MAX], *exe;
+	struct stat		 st;
+	ssize_t			 n;
+
+	/* Read one byte past the longest path we keep to detect truncation. */
+	n = readlinkat(dfd, "exe", path, sizeof(path));
+	if (n <= 0)
+		return (NULL);
+	if ((size_t)n == sizeof(path))
+		return (strndup(path, sizeof(path) - 1));
+	if ((exe = strndup(path, n)) == NULL)
+		return (NULL);
+
+	/*
+	 * A linked file can have this suffix in its name. If it was
+	 * unlinked between readlinkat and fstatat the link text changed.
+	 */
+	if (n > len && !strcmp(exe + n - len, deleted) &&
+	    fstatat(dfd, "exe", &st, 0) == 0 && st.st_nlink == 0 &&
+	    readlinkat(dfd, "exe", path, sizeof(path)) == n &&
+	    !memcmp(path, exe, n))
+		exe[n - len] = 0;
+
+	return (exe);
+}
+
 static int
 sproc_pid(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode,
     int pid, int dfd)
@@ -4192,9 +4223,8 @@ sproc_pid(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode,
 	/* comm */
 	if (readlineat(dfd, "comm", qp->comm, sizeof(qp->comm)) < 1)
 		qp->comm[0] = 0;
-	/* filename */
-	if (qreadlinkat(dfd, "exe", path, sizeof(path)) > 0)
-		qp->exe = strdup(path);
+	/* exe */
+	qp->exe = sproc_exe(dfd);
 	/* cmdline */
 	sproc_cmdline(qp, dfd);
 	/* cwd */

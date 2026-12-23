@@ -62,6 +62,15 @@ is smart enough to open the rings before the scraping, as to be make sure no
 process is lost.
 These initial processes are available through
 .Xr quark_process_iter 3 .
+In the snapshot,
+.Em exe
+omits the
+.Dq " (deleted)"
+suffix that the kernel adds to an unlinked executable if the file has no
+links left.
+The suffix is kept if the file system still reports a link for the file:
+another hard link remains, or the file belongs to a container image and
+was removed inside the container.
 .El
 .Pp
 Default queue behaviour can be tweaked with
