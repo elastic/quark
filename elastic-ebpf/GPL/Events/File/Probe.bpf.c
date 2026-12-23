@@ -172,63 +172,52 @@ int BPF_KRETPROBE(kretprobe__filename_unlinkat)
 
 static int mnt_want_write__enter(struct vfsmount *mnt)
 {
-    struct ebpf_events_state *state = NULL;
+    struct ebpf_events_state *state;
 
+    // Each state takes the mount for itself. A state that outlived its
+    // syscall, after a missed exit probe, must not keep the mount from the
+    // state of the operation that runs now.
+
+    // Certain filesystems (eg. overlayfs) call mnt_want_write
+    // multiple times during the same execution context.
+    // Only take into account the first invocation.
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_UNLINK);
-    if (state) {
-        // Certain filesystems (eg. overlayfs) call mnt_want_write
-        // multiple times during the same execution context.
-        // Only take into account the first invocation.
-        if (state->unlink.step != UNLINK_STATE_INIT)
-            goto out;
+    if (state && state->unlink.step == UNLINK_STATE_INIT) {
         state->unlink.mnt  = mnt;
         state->unlink.step = UNLINK_STATE_MOUNT_SET;
-        goto out;
     }
 
+    // The first invocation only, as for unlink
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_RENAME);
-    if (state) {
-        // Certain filesystems (eg. overlayfs) call mnt_want_write
-        // multiple times during the same execution context.
-        // Only take into account the first invocation.
-        if (state->rename.step != RENAME_STATE_INIT)
-            goto out;
+    if (state && state->rename.step == RENAME_STATE_INIT) {
         state->rename.mnt  = mnt;
         state->rename.step = RENAME_STATE_MOUNT_SET;
-        goto out;
     }
 
+    // The mount is the one of the new name, a link across mounts fails
+    // with EXDEV before vfs_link. Taken from each call outside vfs_link,
+    // so a retry of do_linkat (ESTALE, broken delegation), which looks
+    // both names up again, takes the mount of its new lookup. The calls
+    // of overlayfs are inside vfs_link, where depth is not 0.
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_LINK);
-    if (state) {
-        // The mount is the one of the new name, a link across mounts fails
-        // with EXDEV before vfs_link. Taken from each call outside vfs_link,
-        // so a retry of do_linkat (ESTALE, broken delegation), which looks
-        // both names up again, takes the mount of its new lookup. The calls
-        // of overlayfs are inside vfs_link, where depth is not 0.
-        if (state->link.step == LINK_STATE_PATHS_SET && state->link.depth > 0)
-            goto out;
+    if (state && !(state->link.step == LINK_STATE_PATHS_SET && state->link.depth > 0)) {
         state->link.mnt  = mnt;
         state->link.step = LINK_STATE_MOUNT_SET;
-        goto out;
     }
 
+    // Taken by each attempt: a failed vfs_create() (ESTALE, a broken
+    // delegation) resets the state to INIT for the retry. Not inside
+    // vfs_create(), where overlayfs calls it for the upper layer, nor
+    // again before vfs_create(): a state that outlived its syscall would
+    // take the upper mount of an overlayfs open(O_CREAT), which the check
+    // of vfs_create__exit() then passes. A retry after an ESTALE lookup
+    // keeps the first mount, and loses its event if it moved.
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD);
-    if (state) {
-        // Taken by each attempt: a failed vfs_create() (ESTALE, a broken
-        // delegation) resets the state to INIT for the retry. Not inside
-        // vfs_create(), where overlayfs calls it for the upper layer, nor
-        // again before vfs_create(): a state that outlived its syscall would
-        // take the upper mount of an overlayfs open(O_CREAT), which the check
-        // of vfs_create__exit() then passes. A retry after an ESTALE lookup
-        // keeps the first mount, and loses its event if it moved.
-        if (state->mknod.depth > 0 || state->mknod.step != MKNOD_STATE_INIT)
-            goto out;
+    if (state && state->mknod.depth == 0 && state->mknod.step == MKNOD_STATE_INIT) {
         state->mknod.mnt  = mnt;
         state->mknod.step = MKNOD_STATE_MOUNT_SET;
-        goto out;
     }
 
-out:
     return 0;
 }
 
@@ -2003,224 +1992,89 @@ out:
     return 0;
 }
 
-// Threads with an MKNOD state, so that raw_tracepoint__mknod_sys_exit(), which
-// runs at every syscall exit, skips the state lookup while there are none. It
-// can only drift up, when the LRU map evicts a state: that costs lookups.
-struct {
-    __uint(type, BPF_MAP_TYPE_ARRAY);
-    __uint(max_entries, 1);
-    __type(key, u32);
-    __type(value, u64);
-} mknod_armed SEC(".maps");
-
-static void mknod_armed__add(u64 v)
-{
-    u32 zero = 0;
-    u64 *n   = bpf_map_lookup_elem(&mknod_armed, &zero);
-
-    // Relaxed with the result unused compiles to BPF_XADD, lock +=, that
-    // 4.18 has. __sync_fetch_and_add() compiles to atomic_fetch_add with
-    // -mcpu=v3, the default of clang 20, and kernels before 5.12 reject it.
-    if (n)
-        (void)__atomic_fetch_add(n, v, __ATOMIC_RELAXED);
-}
-
 /*
  * mknod(2) of a regular file, or with no file type, calls vfs_create() and
  * never opens the file, so the open probe does not see the create. The state
- * machine is the one of unlink: do_mknodat (filename_mknodat on 7.0) sets the
- * state, mnt_want_write stores the mount and vfs_create the dentry. A FIFO, a
- * device or a socket goes through vfs_mknod() and gives no event.
+ * machine is the one of unlink: the syscall sets the state, mnt_want_write
+ * stores the mount and vfs_create the dentry. A FIFO, a device or a socket
+ * goes through vfs_mknod() and gives no event.
  */
-static int do_mknodat__enter()
+static int sys_mknod__enter()
 {
     struct ebpf_events_state state = {};
     state.mknod.step               = MKNOD_STATE_INIT;
 
     if (ebpf_events_is_trusted_pid())
         return 0;
-    if (ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD) == NULL)
-        mknod_armed__add(1);
     ebpf_events_state__set(EBPF_EVENTS_STATE_MKNOD, &state);
     return 0;
 }
 
-SEC("fentry/do_mknodat")
-int BPF_PROG(fentry__do_mknodat)
+// Ends the mknod. On 4.18, also the FS_CREATE state that mknod raises for
+// every file type. Known gap: a kretprobe misses the return when it runs out
+// of instances, many tasks asleep in mknod at once, and an fexit can be
+// skipped under recursion. The state then stays until the next mknod of the
+// thread or LRU eviction. mnt_want_write__enter() keeps a later operation from
+// pairing it with a mount of another filesystem, a vfs_create() on its own
+// filesystem still passes: on overlayfs an open(O_CREAT) of the thread then
+// gives a second CREATE, with the path in the upper layer.
+static int sys_mknod__exit()
 {
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__enter();
-    preempt_enable();
-
-    return r;
-}
-
-SEC("kprobe/do_mknodat")
-int BPF_KPROBE(kprobe__do_mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__enter();
-    preempt_enable();
-
-    return r;
-}
-
-SEC("fentry/filename_mknodat")
-int BPF_PROG(fentry__filename_mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__enter();
-    preempt_enable();
-
-    return r;
-}
-
-SEC("kprobe/filename_mknodat")
-int BPF_KPROBE(kprobe__filename_mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__enter();
-    preempt_enable();
-
-    return r;
-}
-
-// Fallback where do_mknodat can't be probed, static and maybe inlined on 5.11
-// to 5.14. These are kprobes on the syscall wrappers, not the syscall
-// tracepoints: kernels with "tracing: perf: Fix stale head for perf syscall
-// tracing" (Ubuntu 7.0) drop most sys_enter events of calls with a user
-// pointer, see ksyscall__memfd_create(). Compat (32-bit) calls go through the
-// __ia32_sys_ wrappers below. raw_tracepoint__mknod_sys_exit() ends the state.
-SEC("ksyscall/mknodat")
-int BPF_KSYSCALL(ksyscall__mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__enter();
-    preempt_enable();
-
-    return r;
-}
-
-SEC("ksyscall/mknod")
-int BPF_KSYSCALL(ksyscall__mknod)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__enter();
-    preempt_enable();
-
-    return r;
-}
-
-// Ends the mknod: fexit in fentry mode with the function hook, else
-// raw_tracepoint__mknod_sys_exit(). On 4.18, also the FS_CREATE state that
-// mknod raises for every file type. Known gap: fexit can be skipped under
-// recursion and a probe attached before its exit runs without it, leaving the
-// state; mnt_want_write__enter() keeps a later operation from pairing it with
-// a mount of another filesystem, a create on its own filesystem still passes.
-static int do_mknodat__exit()
-{
-    if (ebpf_events_state__del(EBPF_EVENTS_STATE_MKNOD) == 0)
-        mknod_armed__add(-1);
+    ebpf_events_state__del(EBPF_EVENTS_STATE_MKNOD);
     ebpf_events_state__del(EBPF_EVENTS_STATE_FS_CREATE);
     return 0;
 }
 
-SEC("fexit/do_mknodat")
-int BPF_PROG(fexit__do_mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__exit();
-    preempt_enable();
-
-    return r;
-}
-
-SEC("fexit/filename_mknodat")
-int BPF_PROG(fexit__filename_mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__exit();
-    preempt_enable();
-
-    return r;
-}
-
-// 32-bit tasks on x86_64 enter through these wrappers, the ksyscall programs
-// above only attach to the native ones. Loaded with them, when kallsyms has
-// the wrappers.
-SEC("kprobe/__ia32_sys_mknodat")
-int BPF_KPROBE(kprobe__ia32_sys_mknodat)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__enter();
-    preempt_enable();
-
-    return r;
-}
-
-SEC("kprobe/__ia32_sys_mknod")
-int BPF_KPROBE(kprobe__ia32_sys_mknod)
-{
-    int r;
-
-    preempt_disable();
-    r = do_mknodat__enter();
-    preempt_enable();
-
-    return r;
-}
-
-// Clear state at the syscall boundary when the entry hook is a kprobe.
-// A kretprobe can miss the return when it runs out of instances. The raw
-// tracepoint sees compat syscalls and has no kretprobe instance limit.
-SEC("raw_tracepoint/sys_exit")
-int BPF_PROG(raw_tracepoint__mknod_sys_exit, const struct pt_regs *regs)
-{
+// The state is set and ended on the syscall wrappers, not on do_mknodat()
+// (filename_mknodat() since 7.0): that one is static from 5.9 to 6.19 and can
+// be inlined, and only the syscalls call it. The wrappers cost nothing to the
+// other syscalls, a program on the exit of every syscall would. In kprobe
+// mode these are kprobes on the wrappers and not the syscall tracepoints, see
+// ksyscall__memfd_create(). 32-bit tasks on x86_64 enter through the
+// __ia32_sys_ wrappers. On arm64 only AArch32 has mknod(2), and its mknodat(2)
+// goes to the native wrapper. The loader picks the programs whose wrapper the
+// kernel has.
 #if defined(__TARGET_ARCH_x86)
-    // x86-64 mknod/mknodat (including x32), i386 mknod/mknodat.
-    u32 nr = (u32)BPF_CORE_READ(regs, orig_ax) & ~0x40000000U;
-    if (nr != 133 && nr != 259 && nr != 14 && nr != 297)
-        return 0;
+#define SYS_WRAPPER "__x64_sys_"
 #elif defined(__TARGET_ARCH_arm64)
-    // AArch64 mknodat, AArch32 mknod/mknodat.
-    int nr = BPF_CORE_READ(regs, syscallno);
-    if (nr != 33 && nr != 14 && nr != 324)
-        return 0;
+#define SYS_WRAPPER "__arm64_sys_"
 #endif
 
-    // Syscall numbers overlap between ABIs (ia32 mknod is rt_sigprocmask on
-    // x86_64): most of these exits are not a mknod with a state.
-    u32 zero = 0;
-    u64 *armed = bpf_map_lookup_elem(&mknod_armed, &zero);
-    if (armed == NULL || *armed == 0)
-        return 0;
+#define MKNOD_PROG(sec, kind, name, fn)                                                            \
+    SEC(sec)                                                                                       \
+    int kind(name)                                                                                 \
+    {                                                                                              \
+        int r;                                                                                     \
+                                                                                                   \
+        preempt_disable();                                                                         \
+        r = fn();                                                                                  \
+        preempt_enable();                                                                          \
+                                                                                                   \
+        return r;                                                                                  \
+    }
 
-    preempt_disable();
-    // Clear FS_CREATE only when an mknod entry probe armed this thread,
-    // including after a CREATE.
-    if (ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD))
-        do_mknodat__exit();
-    preempt_enable();
-    return 0;
-}
+MKNOD_PROG("fentry/" SYS_WRAPPER "mknodat", BPF_PROG, fentry__sys_mknodat, sys_mknod__enter)
+MKNOD_PROG("fexit/" SYS_WRAPPER "mknodat", BPF_PROG, fexit__sys_mknodat, sys_mknod__exit)
+MKNOD_PROG("ksyscall/mknodat", BPF_KSYSCALL, ksyscall__mknodat, sys_mknod__enter)
+MKNOD_PROG("kretsyscall/mknodat", BPF_KRETPROBE, kretsyscall__mknodat, sys_mknod__exit)
+
+MKNOD_PROG("fentry/" SYS_WRAPPER "mknod", BPF_PROG, fentry__sys_mknod, sys_mknod__enter)
+MKNOD_PROG("fexit/" SYS_WRAPPER "mknod", BPF_PROG, fexit__sys_mknod, sys_mknod__exit)
+MKNOD_PROG("ksyscall/mknod", BPF_KSYSCALL, ksyscall__mknod, sys_mknod__enter)
+MKNOD_PROG("kretsyscall/mknod", BPF_KRETPROBE, kretsyscall__mknod, sys_mknod__exit)
+
+MKNOD_PROG("fentry/__ia32_sys_mknodat", BPF_PROG, fentry__ia32_sys_mknodat, sys_mknod__enter)
+MKNOD_PROG("fexit/__ia32_sys_mknodat", BPF_PROG, fexit__ia32_sys_mknodat, sys_mknod__exit)
+MKNOD_PROG("kprobe/__ia32_sys_mknodat", BPF_KPROBE, kprobe__ia32_sys_mknodat, sys_mknod__enter)
+MKNOD_PROG("kretprobe/__ia32_sys_mknodat",
+           BPF_KRETPROBE,
+           kretprobe__ia32_sys_mknodat,
+           sys_mknod__exit)
+
+MKNOD_PROG("fentry/__ia32_sys_mknod", BPF_PROG, fentry__ia32_sys_mknod, sys_mknod__enter)
+MKNOD_PROG("fexit/__ia32_sys_mknod", BPF_PROG, fexit__ia32_sys_mknod, sys_mknod__exit)
+MKNOD_PROG("kprobe/__ia32_sys_mknod", BPF_KPROBE, kprobe__ia32_sys_mknod, sys_mknod__enter)
+MKNOD_PROG("kretprobe/__ia32_sys_mknod", BPF_KRETPROBE, kretprobe__ia32_sys_mknod, sys_mknod__exit)
 
 // A vfs_create() without the state is not a mknod: overlayfs calls it for an
 // open(O_CREAT), which the open probe reports.
@@ -2289,6 +2143,16 @@ static int vfs_create__exit(int ret)
 
     struct dentry *de    = state->mknod.de;
     struct vfsmount *mnt = state->mknod.mnt;
+
+    // A return of 0 with a negative dentry is the one of an inner call whose
+    // entry probe was missed: overlayfs gives the dentry its inode after the
+    // vfs_create() of the upper layer. Count the outer call again, its return
+    // sends the event.
+    if (ret == 0 && BPF_CORE_READ(de, d_inode) == NULL) {
+        state->mknod.depth = 1;
+        goto out;
+    }
+
     state->mknod.de      = NULL;
     state->mknod.mnt     = NULL;
     state->mknod.step    = ret == 0 ? MKNOD_STATE_DONE : MKNOD_STATE_INIT;

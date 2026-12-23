@@ -3363,8 +3363,8 @@ mknod_ia32(char *buf, const char *path, mode_t mode)
 }
 #endif	/* __x86_64__ */
 
-static void
-file_mknod_run(struct quark_queue_attr *qa)
+static int
+t_file_mknod(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue		 qq;
 	const struct quark_file		*qf;
@@ -3427,7 +3427,7 @@ file_mknod_run(struct quark_queue_attr *qa)
 	assert(qf->mode == st.st_mode);
 
 #ifdef __x86_64__
-	/* A 32-bit task, the syscall kprobes need the ia32 wrapper */
+	/* A 32-bit task, it enters through the ia32 wrapper */
 	if (!has_ia32)
 		warnx("no 32-bit syscalls, skipping the ia32 mknod");
 	else if ((low = low_page()) == NULL)
@@ -3489,27 +3489,6 @@ file_mknod_run(struct quark_queue_attr *qa)
 	if (rmdir(dir) == -1)
 		err(1, "rmdir");
 	umask(omask);
-}
-
-/*
- * Run it with the mknod hook of this kernel, then with the syscall kprobes
- * that replace it where do_mknodat can't be probed, unless
- * QUARK_BPF_MKNOD_SYSCALL already selects them.
- */
-static int
-t_file_mknod(const struct test *t, struct quark_queue_attr *qa)
-{
-	struct quark_queue_attr	tqa;
-
-	tqa = *qa;
-	file_mknod_run(qa);
-	if (getenv("QUARK_BPF_MKNOD_SYSCALL") == NULL) {
-		if (setenv("QUARK_BPF_MKNOD_SYSCALL", "1", 1) == -1)
-			err(1, "setenv");
-		file_mknod_run(&tqa);
-		if (unsetenv("QUARK_BPF_MKNOD_SYSCALL") == -1)
-			err(1, "unsetenv");
-	}
 
 	return (0);
 }
