@@ -127,12 +127,14 @@ type PodInfo struct {
 // It remains valid after collection or queue close.
 type ContainerInfo struct {
 	ContainerID string
+	Runtime     string // "docker", "cri-o", "containerd" or "unknown"
 	Name        string
 	Image       string
 	ImageID     string
 	ImageName   string
 	ImageTag    string
 	ImageHash   string
+	Privileged  *bool    // nil if unknown
 	Pod         *PodInfo // nil if the container has no pod link
 }
 
@@ -883,12 +885,17 @@ func podInfoFromC(cp *C.struct_quark_pod) PodInfo {
 func containerInfoFromC(cc *C.struct_quark_container) ContainerInfo {
 	ci := ContainerInfo{
 		ContainerID: C.GoString(cc.container_id),
+		Runtime:     C.GoString(cc.runtime),
 		Name:        C.GoString(cc.name),
 		Image:       C.GoString(cc.image),
 		ImageID:     C.GoString(cc.image_id),
 		ImageName:   C.GoString(cc.image_name),
 		ImageTag:    C.GoString(cc.image_tag),
 		ImageHash:   C.GoString(cc.image_hash),
+	}
+	if cc.privileged != C.QUARK_PRIV_UNKNOWN {
+		p := cc.privileged == C.QUARK_PRIV_YES
+		ci.Privileged = &p
 	}
 	if cc.pod != nil {
 		pi := podInfoFromC(cc.pod)
@@ -1222,10 +1229,12 @@ func (queue *Queue) LookupPod(uid string) (PodInfo, bool) {
 }
 
 // CreateContainer inserts a new container into the queue's container tree.
-// The containerID must be in the form the cgroup parser produces,
-// "<runtime>://<id>" as in "containerd://<id>" or "docker://<id>", otherwise
-// processes never link to it and lookups and removals by the bare id miss. If
-// podUID is non-empty the container is linked to that pod, which must already
+// The containerID is the bare hex id. A "<runtime>://" prefix as in
+// "containerd://<id>" is also accepted: the prefix is stripped and becomes
+// ContainerInfo.Runtime, which is "unknown" for a container created without
+// one. ContainerInfo.ContainerID is always the bare id. LookupContainer and
+// RemoveContainer take either form too. If podUID is non-empty the container
+// is linked to that pod, which must already
 // exist. Returns syscall.EEXIST if a container with the same containerID is
 // already present. A container passed to RemoveContainer, or whose pod was
 // passed to RemovePod, stays present until the cache grace time ends, so
