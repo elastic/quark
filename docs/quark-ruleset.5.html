@@ -151,9 +151,9 @@ pass on any</pre>
   <dd>The path of the file of a file event.</dd>
   <dt id="file.exec_change"><a class="permalink" href="#file.exec_change"><code class="Cm">file.exec_change</code></a></dt>
   <dd>A file event that creates a file or changes its permissions, where the
-      file has an execute bit, for the user, the group or others, afterwards.
-      The field takes no value, it is the whole condition, as in &#x201C;on
-      file.exec_change&#x201D;.</dd>
+      file has an execute bit, for the user, the group or others, afterwards. A
+      file event without a mode does not match. The field takes no value, it is
+      the whole condition, as in &#x201C;on file.exec_change&#x201D;.</dd>
   <dt id="file.operation"><a class="permalink" href="#file.operation"><code class="Cm">file.operation</code></a>
     <var class="Ar">create</var> | <var class="Ar">modify</var> |
     <var class="Ar">delete</var> | <var class="Ar">rename</var> |

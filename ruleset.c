@@ -481,6 +481,19 @@ event_scope(struct quark_event *qev)
 	return (qp->host_scope);
 }
 
+/*
+ * 1 if the file has an execute bit, for the user, the group or others, 0 if
+ * not, -1 if its mode has no type: a mode without a type is unknown.
+ */
+static int
+file_executable(const struct quark_file *file)
+{
+	if ((file->mode & S_IFMT) == 0)
+		return (-1);
+
+	return ((file->mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0);
+}
+
 static int	file_action_match(struct quark_rule *, u32,
 		    struct quark_event *);
 
@@ -540,7 +553,7 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		if (qev->file != NULL)
 			return (((qev->file->op_mask & QUARK_FILE_OP_CREATE) ||
 			    (qev->file->change_mask & QUARK_FILE_CH_PERMS)) &&
-			    (qev->file->mode & (S_IXUSR | S_IXGRP | S_IXOTH)));
+			    file_executable(qev->file) == 1);
 		break;
 	case QUARK_RF_FILE_OPERATION:
 		/* An aggregated event has several, each one matches */
@@ -553,9 +566,8 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		break;
 	case QUARK_RF_FILE_EXECUTABLE:
 		/* A mode without a type is unknown, no value matches */
-		if (qev->file != NULL && (qev->file->mode & S_IFMT) != 0)
-			return (!!(qev->file->mode &
-			    (S_IXUSR | S_IXGRP | S_IXOTH)) == (int)field->id);
+		if (qev->file != NULL)
+			return (file_executable(qev->file) == (int)field->id);
 		break;
 	case QUARK_RF_FILE_TYPE:
 		if (qev->file != NULL)

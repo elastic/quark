@@ -1763,7 +1763,10 @@ t_rule_values(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
-/* An event of a process with pid, its file is NULL unless path is set */
+/*
+ * An event of a process with pid, its file is NULL unless path is set, and
+ * then a regular file with mode
+ */
 static void
 tag_test_event(struct quark_event *qev, struct quark_process *qp,
     struct quark_file *file, u32 pid, const char *path, u32 mode, u32 op)
@@ -1775,7 +1778,7 @@ tag_test_event(struct quark_event *qev, struct quark_process *qp,
 	qev->process = qp;
 	if (path != NULL) {
 		file->path = path;
-		file->mode = mode;
+		file->mode = S_IFREG | mode;
 		file->op_mask = op;
 		qev->file = file;
 	}
@@ -3747,7 +3750,8 @@ t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
  * bits. file.executable matches an execute bit of any inode type, file.type
  * a regular file, a directory or a symbolic link, file.old_path the old path
  * of a rename or a link. An event without a file, or a file without the data
- * of a field, matches no value of the field.
+ * of a field, matches no value of the field. file.exec_change, as
+ * file.executable, needs a mode with a type.
  */
 int
 t_rule_file(const struct test *t, struct quark_queue_attr *qa)
@@ -3806,6 +3810,8 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		    "file.executable true", 0 },
 		/* A mode without a type is unknown */
 		{ OP(REMOVE), 0, 0755, "file.executable { true false }", 0 },
+		{ OP(CREATE), 0, 0755, "file.exec_change", 0 },
+		{ OP(CREATE), 0, S_IFREG | 0755, "file.exec_change", 1 },
 		/* The type bits of the mode, whole */
 		{ OP(MOVE), 0, S_IFREG | 0644, "file.type file", 1 },
 		{ OP(MOVE), 0, S_IFDIR | 0755, "file.type dir", 1 },
