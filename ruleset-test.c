@@ -1249,6 +1249,13 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "drop on process.pid { 1 any }\n",
 		    "any is not a value in a list, if the list lacks its }, "
 		    "end it before the next rule at" },
+		/* the hint in a list follows the field of the list */
+		{ "drop on pod.name a process.pid { 1 any }\n",
+		    "any is not a value in a list, if the list lacks its }, "
+		    "end it before the next rule at" },
+		{ "drop on process.pid 1 pod.name { a any }\n",
+		    "any is not a value in a list, quote it to match the word "
+		    "any" },
 		/* a } after the next field of the same rule */
 		{ "drop on process.pid { 1 process.uid 0 }\n",
 		    "process.uid is a field name, end the list with } before it "
@@ -1306,9 +1313,9 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "bad number: abc: invalid at line 1 column 24" },
 		{ "drop on process.ppid 4294967296\n",
 		    "bad number: 4294967296: too large at line 1 column 32" },
-		/* a bad word names the field with a space for each dot */
+		/* a bad word names the field as written in a rule */
 		{ "drop on event.scope guest\n",
-		    "bad event scope: guest at line 1 column 26" },
+		    "bad event.scope: guest at line 1 column 26" },
 		/* a missing value after except on */
 		{ "tag log {\n\texcept on pod.name event.scope host\n"
 		    "\ton any\n}\n", "missing value before event.scope" },
