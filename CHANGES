@@ -748,7 +748,7 @@ Changes from 0.12 to 0.13
     component of the image at the first ":", as before:
     registry.k8s.io/pause:3.9 gives the name pause and the tag 3.9. The
     split never gives a full name. The split needs a "/" in the image
-    and a tag in the last component, so nginx:1.25 gets no parts. The
+    and a ":" in the last component, so nginx:1.25 gets no parts. The
     split does not cut off a digest:
     docker.io/library/nginx@sha256:0123 gives the name nginx@sha256. A
     container without a value for a field does not match the field, not

@@ -236,7 +236,7 @@ The short name of the image of the process container, the last component of
 .Cm container.image.full_name ,
 as in
 .Dq container.image.name nginx .
-The ECS output writes the full name in
+When the image has a full name, the ECS output writes the full name in
 .Cm container.image.name ,
 so a value copied from the
 .Cm container.image.name
@@ -255,7 +255,7 @@ The tag of the image of the process container, as in
 The Go binding gives the tag
 .Ql latest
 to an image without a tag.
-An image with a digest and no tag gets
+With the Go binding, an image with a digest and no tag gets
 .Ql latest
 too:
 .Ql nginx@sha256:0123...
@@ -334,7 +334,9 @@ The split does not cut off a digest.
 An image without a
 .Sq /
 gets no parts.
-An image without a tag in the last component gets no parts.
+An image without a
+.Sq \&:
+in the last component gets no parts.
 Some images and the parts from the split:
 .Bl -column "docker.io/library/nginx:1.25@sha256:01" "nginx@sha256" "Tag"
 .It Sy Image Ta Sy Name Ta Sy Tag

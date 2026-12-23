@@ -225,10 +225,11 @@ pass on any</pre>
     <var class="Ar">name</var></dt>
   <dd>The short name of the image of the process container, the last component
       of <code class="Cm">container.image.full_name</code>, as in
-      &#x201C;container.image.name nginx&#x201D;. The ECS output writes the full
-      name in <code class="Cm">container.image.name</code>, so a value copied
-      from the <code class="Cm">container.image.name</code> of an event goes
-      into a <code class="Cm">container.image.full_name</code> rule.</dd>
+      &#x201C;container.image.name nginx&#x201D;. When the image has a full
+      name, the ECS output writes the full name in
+      <code class="Cm">container.image.name</code>, so a value copied from the
+      <code class="Cm">container.image.name</code> of an event goes into a
+      <code class="Cm">container.image.full_name</code> rule.</dd>
   <dt id="container.image.full_name"><a class="permalink" href="#container.image.full_name"><code class="Cm">container.image.full_name</code></a>
     <var class="Ar">name</var></dt>
   <dd>The registry and the repository path of the image of the process
@@ -240,7 +241,7 @@ pass on any</pre>
   <dd>The tag of the image of the process container, as in
       &#x201C;container.image.tag 1.25&#x201D;. The Go binding gives the tag
       &#x2018;<code class="Li">latest</code>&#x2019; to an image without a tag.
-      An image with a digest and no tag gets
+      With the Go binding, an image with a digest and no tag gets
       &#x2018;<code class="Li">latest</code>&#x2019; too:
       &#x2018;<code class="Li">nginx@sha256:0123...</code>&#x2019; has the tag
       &#x2018;<code class="Li">latest</code>&#x2019;.</dd>
@@ -304,8 +305,8 @@ pass on any</pre>
     after the last &#x2018;/&#x2019;, and cuts the component at the first
     &#x2018;:&#x2019;. The split never gives a full name. The split does not cut
     off a digest. An image without a &#x2018;/&#x2019; gets no parts. An image
-    without a tag in the last component gets no parts. Some images and the parts
-    from the split:</p>
+    without a &#x2018;:&#x2019; in the last component gets no parts. Some images
+    and the parts from the split:</p>
 <table class="Bl-column">
   <tr id="Image">
     <td><a class="permalink" href="#Image"><b class="Sy">Image</b></a></td>
