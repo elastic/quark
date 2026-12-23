@@ -27,6 +27,7 @@ sudo apt-get -o Acquire::Retries=5 -qq install -y --no-install-recommends	\
      qemu-system-x86					\
      qemu-kvm						\
      rpm2cpio						\
+     xz-utils					\
      zstd						\
      > /dev/null
 
@@ -39,6 +40,7 @@ sudo kvm-ok
 KRUN=(sudo env "KRUN_APPEND=${KRUN_APPEND:-}" "KRUN_MEM=${KRUN_MEM:-}")
 
 case "$DISTRO" in
+cos)		"${KRUN[@]}" ./krun-cos.sh initramfs.gz "$DISTROVER" quark-test "$@";;
 fedora)		"${KRUN[@]}" ./krun-fedora.sh initramfs.gz "$DISTROVER" quark-test $@;;
 rhel)		"${KRUN[@]}" ./krun-rhel.sh initramfs.gz "$DISTROVER" quark-test $@;;
 # Only Ubuntu kernels build in loop, which the ext4 fixture needs. The guest

@@ -1525,11 +1525,36 @@ bpf_attach_exit(struct bpf_probes *p)
 	return (0);
 }
 
+/*
+ * Older do_ftruncate() takes an fd instead of a file. A static function
+ * may also disappear entirely or have no attachable symbol despite BTF.
+ * Keep the do_truncate() probes in all cases, including for O_TRUNC.
+ */
+static int
+ftruncate_autoload(struct bpf_probes *p, struct btf *btf, int use_fentry)
+{
+	if (btf_index_of_param(btf, "do_ftruncate", "file") != 0)
+		return (0);
+	if (use_fentry) {
+		if (relo_ret(btf, &p->rodata->ret__do_ftruncate__,
+		    "do_ftruncate") == -1)
+			return (0);
+		bpf_program__set_autoload(p->progs.fentry__do_ftruncate, 1);
+		bpf_program__set_autoload(p->progs.fexit__do_ftruncate, 1);
+	} else {
+		bpf_program__set_autoload(p->progs.kprobe__do_ftruncate, 1);
+		bpf_program__set_autoload(p->progs.kretprobe__do_ftruncate, 1);
+	}
+
+	return (1);
+}
+
 static int
 bpf_queue_open1(struct quark_queue *qq, int use_fentry,
     const struct link_kallsyms *ks)
 {
 	int				 harden;
+	int				 try_ftruncate = 1, have_ftruncate = 0;
 	struct bpf_queue		*bqq;
 	struct bpf_probes		*p;
 	struct bpf_program		*prog;
@@ -1542,6 +1567,7 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 
 	setup_libbpf_logs();
 
+retry:
 	if ((bqq = calloc(1, sizeof(*bqq))) == NULL)
 		return (-1);
 
@@ -1794,8 +1820,10 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 			    "vfs_rename", "new_dentry") == -1)
 				goto fail;
 		}
-		/* do_truncate(), vfs_truncate() */
+		/* do_truncate(), do_ftruncate(), vfs_truncate() */
 		if (fe & QQ_FE_TRUNCATE) {
+			if (try_ftruncate)
+				have_ftruncate = ftruncate_autoload(p, btf, use_fentry);
 			if (relo_ret(btf, &p->rodata->ret__do_truncate__,
 			    "do_truncate") == -1)
 				goto fail;
@@ -2020,7 +2048,7 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 
 	if (bpf_probes__load(p) != 0) {
 		qwarn("bpf_probes__load");
-		goto fail;
+		goto probe_fail;
 	}
 
 	if (harden & BPF_HARDEN_FREEZE)
@@ -2073,7 +2101,7 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 		goto fail;
 	if (bpf_probes__attach(p) != 0) {
 		qwarn("bpf_probes__attach");
-		goto fail;
+		goto probe_fail;
 	}
 
 	bqq->ringbuf = ring_buffer__new(bpf_map__fd(p->maps.ringbuf),
@@ -2102,6 +2130,10 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 	btf__free(btf);
 
 	return (0);
+probe_fail:
+	/* Retry this probe mode once without the optional hook. */
+	if (have_ftruncate)
+		try_ftruncate = 0;
 fail:
 	if (cgroup_fd != -1) {
 		close(cgroup_fd);
@@ -2112,6 +2144,11 @@ fail:
 		btf__free(btf);
 
 	bpf_queue_close(qq);
+	if (have_ftruncate && !try_ftruncate) {
+		qwarnx("retrying without do_ftruncate");
+		have_ftruncate = 0;
+		goto retry;
+	}
 
 	return (-1);
 }

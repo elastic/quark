@@ -25,6 +25,7 @@ enum ebpf_events_state_op {
     EBPF_EVENTS_STATE_MEMFD_CREATE   = 11,
     EBPF_EVENTS_STATE_LINK           = 12,
     EBPF_EVENTS_STATE_VFS_TRUNCATE   = 13,
+    EBPF_EVENTS_STATE_FTRUNCATE      = 14,
 };
 
 struct ebpf_events_key {
