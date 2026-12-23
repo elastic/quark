@@ -548,9 +548,6 @@ Changes from 0.11 to 0.12
     The kprobe can still be skipped, much more rarely, while a task
     preempted on the same cpu is in a bpf(2) map call, and such an exit
     isn't counted as lost either.
-  o quark_container{} got a "privileged" member, -1 if unknown, learned from
-    the pod spec. ContainerInfo in go got a Privileged *bool. ECS events with
-    container data carry container.security_context.privileged when known.
   o QQ_FILE got hard link events, a new file operation
     QUARK_FILE_OP_LINK with the new name in path and the linked file in
     old_path, from link(2) and linkat(2), also of an O_TMPFILE file. They
@@ -580,3 +577,10 @@ Changes from 0.11 to 0.12
     vfs_truncate() reports it, in the QQ_FE_TRUNCATE class. Kernel
     callers of vfs_truncate(), like ksmbd and cachefiles, are reported
     too, attributed to the task that runs them.
+
+Changes from 0.12 to 0.13
+~~~~~~~~~~~~~~~~~~~~~~~~~
+  o quark_container{} got a "privileged" member, one of QUARK_PRIV_*, learned from
+    the pod spec. It is QUARK_PRIV_UNKNOWN when not known. ContainerInfo in go
+    got a Privileged *bool. ECS events with container data carry
+    container.security_context.privileged when known.
