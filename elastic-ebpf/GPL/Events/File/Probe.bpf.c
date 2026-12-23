@@ -2144,6 +2144,15 @@ static int vfs_create__exit(int ret)
     struct dentry *de    = state->mknod.de;
     struct vfsmount *mnt = state->mknod.mnt;
 
+    // A return of 0 with a negative dentry is the one of an inner call whose
+    // entry probe was missed: overlayfs gives the dentry its inode after the
+    // vfs_create() of the upper layer. Count the outer call again, its return
+    // sends the event.
+    if (ret == 0 && BPF_CORE_READ(de, d_inode) == NULL) {
+        state->mknod.depth = 1;
+        goto out;
+    }
+
     state->mknod.de      = NULL;
     state->mknod.mnt     = NULL;
     state->mknod.step    = ret == 0 ? MKNOD_STATE_DONE : MKNOD_STATE_INIT;
