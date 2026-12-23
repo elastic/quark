@@ -3904,13 +3904,13 @@ t_rule_file_action(const struct test *t, struct quark_queue_attr *qa)
 		for (k = 0; k < 5 * 6 * nitems(modes); k++) {
 			bzero(&file, sizeof(file));
 			file.path = "/b";
-			file.op_mask = 1 << (k / 18);
-			file.change_mask = (1 << (k / 3 % 6)) >> 1;
-			file.mode = modes[k % 3];
+			file.op_mask = 1 << (k / nitems(modes) / 6);
+			file.change_mask = (1 << (k / nitems(modes) % 6)) >> 1;
+			file.mode = modes[k % nitems(modes)];
 			copy = qev;
 			want = quark_ruleset_match(&ruleset, &copy) != NULL;
 			seen[want] = 1;
-			snprintf(what, sizeof(what), "op %x change %x mode %o",
+			snprintf(what, sizeof(what), "op %#x ch %#x mode %#o",
 			    file.op_mask, file.change_mask, file.mode);
 			expect_rule(what, &qev, want, "file.action %s",
 			    values[i].value);
