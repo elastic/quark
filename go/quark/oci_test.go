@@ -6,8 +6,6 @@
 package quark
 
 import (
-	"fmt"
-	"strings"
 	"syscall"
 	"testing"
 
@@ -29,9 +27,7 @@ func TestOCISnapshots(t *testing.T) {
 	container, err := queue.CreateContainer("container", "pod", "test-container", "test-image")
 	require.NoError(t, err)
 	wantContainer := ContainerInfo{
-		ContainerID: "container", Runtime: "unknown", Name: "test-container", Image: "test-image",
-		ImageName: "test-image", ImageFullName: "docker.io/library/test-image", ImageTag: "latest",
-		Pod: &wantPod,
+		ContainerID: "container", Runtime: "unknown", Name: "test-container", Image: "test-image", Pod: &wantPod,
 	}
 	require.Equal(t, wantContainer, container)
 
@@ -123,64 +119,41 @@ func TestOCIRemoveByID(t *testing.T) {
 	require.Equal(t, "replacement", replacement.Name)
 }
 
-// The image is parsed as the container runtimes do, an image that does not
-// parse has no parts.
-func TestOCIImageParts(t *testing.T) {
+// CreateContainerWithImage keeps the parts of the image as given.
+func TestOCICreateWithImage(t *testing.T) {
 	queue := newTestQueue()
 	defer queue.Close()
 
-	hex := strings.Repeat("0123456789abcdef", 4)
-	digest := "sha256:" + hex
-	cases := []struct {
-		image, name, fullName, tag string
-	}{
-		{"nginx", "nginx", "docker.io/library/nginx", "latest"},
-		{"nginx:1.25", "nginx", "docker.io/library/nginx", "1.25"},
-		{"registry.example:5000/team/app:v2", "app", "registry.example:5000/team/app", "v2"},
-		{"[2001:db8::1]:5000/app:1", "app", "[2001:db8::1]:5000/app", "1"},
-		{"nginx@" + digest, "nginx", "docker.io/library/nginx", "latest"},
-		{"nginx:1.25@" + digest, "nginx", "docker.io/library/nginx", "1.25"},
-		{"nginx@sha512:" + hex + hex, "nginx", "docker.io/library/nginx", "latest"},
-		{digest, "sha256", "docker.io/library/sha256", hex},
-		{"Nginx:1.25", "", "", ""},
-		{"nginx@sha256:abc", "", "", ""},
-		{"", "", "", ""},
+	image := ContainerImage{"nginx:1.25", "nginx", "docker.io/library/nginx", "1.25"}
+	want := ContainerInfo{
+		ContainerID: "a", Runtime: "unknown", Image: image.Raw,
+		ImageName: image.Name, ImageFullName: image.FullName, ImageTag: image.Tag,
 	}
-	for i, c := range cases {
-		id := fmt.Sprintf("c%d", i)
-		created, err := queue.CreateContainer(id, "", "", c.image)
-		require.NoError(t, err)
-		want := ContainerInfo{
-			ContainerID: id, Runtime: "unknown", Image: c.image,
-			ImageName: c.name, ImageFullName: c.fullName, ImageTag: c.tag,
-		}
-		require.Equal(t, want, created, c.image)
-		found, ok := queue.LookupContainer(id)
-		require.True(t, ok)
-		require.Equal(t, want, found, c.image)
-	}
+	created, err := queue.CreateContainerWithImage("a", "", "", image)
+	require.NoError(t, err)
+	require.Equal(t, want, created)
+	found, ok := queue.LookupContainer("a")
+	require.True(t, ok)
+	require.Equal(t, want, found)
 }
 
-// SetContainerImage replaces the image and its three parts, an image that
-// does not parse has no parts, and an empty image clears the image.
+// SetContainerImage replaces the image and its three parts together, and the
+// zero ContainerImage clears them.
 func TestOCISetImage(t *testing.T) {
 	queue := newTestQueue()
 	defer queue.Close()
 
 	_, err := queue.CreateContainer("a", "", "", "nginx:1.25")
 	require.NoError(t, err)
-	require.ErrorIs(t, queue.SetContainerImage("absent", "nginx"), syscall.ESRCH)
-	for _, c := range []struct {
-		image, name, fullName, tag string
-	}{
+	require.ErrorIs(t, queue.SetContainerImage("absent", ContainerImage{}), syscall.ESRCH)
+	for _, image := range []ContainerImage{
 		{"busybox:1.36", "busybox", "docker.io/library/busybox", "1.36"},
-		{"nginx@sha256:abc", "", "", ""},
-		{"", "", "", ""},
+		{Raw: "alpine"},
+		{},
 	} {
-		require.NoError(t, queue.SetContainerImage("a", c.image))
+		require.NoError(t, queue.SetContainerImage("a", image))
 		got, ok := queue.LookupContainer("a")
 		require.True(t, ok)
-		require.Equal(t, []string{c.image, c.name, c.fullName, c.tag},
-			[]string{got.Image, got.ImageName, got.ImageFullName, got.ImageTag})
+		require.Equal(t, image, ContainerImage{got.Image, got.ImageName, got.ImageFullName, got.ImageTag})
 	}
 }
