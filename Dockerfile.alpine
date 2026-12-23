@@ -14,6 +14,4 @@ RUN apk add 						\
 	libbsd-dev					\
 	linux-headers					\
 	m4                                              \
-	make						\
-	musl-fts					\
-	musl-fts-dev
+	make
