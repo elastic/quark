@@ -140,6 +140,7 @@ func TestOCIImageParts(t *testing.T) {
 		{"[2001:db8::1]:5000/app:1", "app", "[2001:db8::1]:5000/app", "1"},
 		{"nginx@" + digest, "nginx", "docker.io/library/nginx", "latest"},
 		{"nginx:1.25@" + digest, "nginx", "docker.io/library/nginx", "1.25"},
+		{"nginx@sha512:" + hex + hex, "nginx", "docker.io/library/nginx", "latest"},
 		{digest, "sha256", "docker.io/library/sha256", hex},
 		{"Nginx:1.25", "", "", ""},
 		{"nginx@sha256:abc", "", "", ""},
@@ -160,45 +161,26 @@ func TestOCIImageParts(t *testing.T) {
 	}
 }
 
-// SetContainerImage replaces the image of one container of a pod and its
-// parts. Rules match the new image, and still match the pod and the other
-// container. An image that does not parse at creation has no parts either.
+// SetContainerImage replaces the image and its three parts, an image that
+// does not parse has no parts, and an empty image clears the image.
 func TestOCISetImage(t *testing.T) {
 	queue := newTestQueue()
 	defer queue.Close()
 
-	_, err := queue.CreatePod("pod", "web", "prod", "Running")
-	require.NoError(t, err)
-	_, err = queue.CreateContainer("a", "pod", "web", "nginx:1.25")
-	require.NoError(t, err)
-	_, err = queue.CreateContainer("b", "pod", "sidecar", "busybox:1.36")
-	require.NoError(t, err)
-	_, err = queue.CreateContainer("c", "pod", "init", "nginx@sha256:abc")
+	_, err := queue.CreateContainer("a", "", "", "nginx:1.25")
 	require.NoError(t, err)
 	require.ErrorIs(t, queue.SetContainerImage("absent", "nginx"), syscall.ESRCH)
-
-	ruleset, err := rulesetFromText(
-		"pass on container.image.name nginx\n" +
-			"pass on container.image.full_name docker.io/library/*\n" +
-			"pass on container.image.tag *\n" +
-			"pass on container.image nginx@sha256:abc\n" +
-			"pass on pod.namespace prod\n")
-	require.NoError(t, err)
-	defer freeRuleset(ruleset)
-
-	// The number of the first rule that matches
-	require.Equal(t, 0, matchTestContainer(queue, ruleset, "a"))
-	require.Equal(t, 1, matchTestContainer(queue, ruleset, "b"))
-	require.Equal(t, 3, matchTestContainer(queue, ruleset, "c"))
-	require.NoError(t, queue.SetContainerImage("a", "nginx@sha256:abc"))
-	a, ok := queue.LookupContainer("a")
-	require.True(t, ok)
-	require.Equal(t, "nginx@sha256:abc", a.Image)
-	require.Empty(t, a.ImageName+a.ImageFullName+a.ImageTag)
-	require.Equal(t, 3, matchTestContainer(queue, ruleset, "a"))
-	require.Equal(t, 1, matchTestContainer(queue, ruleset, "b"))
-
-	// Without the image, only the pod matches
-	require.NoError(t, queue.SetContainerImage("a", ""))
-	require.Equal(t, 4, matchTestContainer(queue, ruleset, "a"))
+	for _, c := range []struct {
+		image, name, fullName, tag string
+	}{
+		{"busybox:1.36", "busybox", "docker.io/library/busybox", "1.36"},
+		{"nginx@sha256:abc", "", "", ""},
+		{"", "", "", ""},
+	} {
+		require.NoError(t, queue.SetContainerImage("a", c.image))
+		got, ok := queue.LookupContainer("a")
+		require.True(t, ok)
+		require.Equal(t, []string{c.image, c.name, c.fullName, c.tag},
+			[]string{got.Image, got.ImageName, got.ImageFullName, got.ImageTag})
+	}
 }

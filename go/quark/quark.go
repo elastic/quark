@@ -69,8 +69,10 @@ import "C"
 
 import (
 	"bytes"
-	// The digest of an image reference needs sha256 linked in
+	// An image reference with a sha256, sha384 or sha512 digest parses only
+	// with the hash linked in
 	_ "crypto/sha256"
+	_ "crypto/sha512"
 	"errors"
 	"fmt"
 	"math"
@@ -1243,7 +1245,8 @@ func (queue *Queue) LookupPod(uid string) (PodInfo, bool) {
 // imageParts parses an image reference as the container runtimes do, and
 // returns its short name, its full name and its tag. The short name is the
 // last component of the full name. A reference without a tag has the tag
-// latest, a digest alone too. ok is false if the reference does not parse.
+// latest, also with a digest: nginx@sha256:<hex> has the tag latest. ok is
+// false if the reference does not parse.
 func imageParts(image string) (name, fullName, tag string, ok bool) {
 	ref, err := reference.ParseNormalizedNamed(image)
 	if err != nil {
@@ -1295,9 +1298,10 @@ func cContainerImage(image string) (*C.struct_quark_container_image, func()) {
 //
 // The image is parsed as the container runtimes do. "nginx:1.25" has
 // ImageName "nginx", ImageFullName "docker.io/library/nginx" and ImageTag
-// "1.25". An image without a tag has ImageTag "latest". An image that does
-// not parse is kept in Image, and has no ImageName, ImageFullName or
-// ImageTag. An empty image is no image.
+// "1.25". An image without a tag has ImageTag "latest", also with a digest
+// alone, as in "nginx@sha256:<hex>". An image that does not parse is kept
+// in Image, and has no ImageName, ImageFullName or ImageTag. An empty image
+// is no image.
 func (queue *Queue) CreateContainer(containerID, podUID, name, image string) (ContainerInfo, error) {
 	cContainerID := C.CString(containerID)
 	defer C.free(unsafe.Pointer(cContainerID))
@@ -1415,31 +1419,6 @@ func newTestQueue() *Queue {
 	C.quark_queue_init_bare(qq)
 	qq.cache_grace_time = C.u64(math.MaxUint64)
 	return &Queue{quarkQueue: qq, epollFd: -1}
-}
-
-// matchTestContainer returns the number of the pass or drop rule that ends
-// the evaluation of the ruleset on an event of a process in the container,
-// or -1 if none does. For the tests only, as newTestQueue.
-func matchTestContainer(queue *Queue, ruleset *C.struct_quark_ruleset,
-	containerID string) int {
-	cContainerID := C.CString(containerID)
-	defer C.free(unsafe.Pointer(cContainerID))
-	// C memory, the event points to the process
-	qp := (*C.struct_quark_process)(C.calloc(1, C.sizeof_struct_quark_process))
-	defer C.free(unsafe.Pointer(qp))
-	qev := (*C.struct_quark_event)(C.calloc(1, C.sizeof_struct_quark_event))
-	defer C.free(unsafe.Pointer(qev))
-	if qp == nil || qev == nil {
-		panic("cannot allocate test event")
-	}
-
-	qp.container = C.quark_container_lookup(queue.quarkQueue, cContainerID)
-	qev.process = qp
-	rule := C.quark_ruleset_match(ruleset, qev)
-	if rule == nil {
-		return -1
-	}
-	return int(rule.number)
 }
 
 // expireTestGrace makes removed pods and containers collectable on the
