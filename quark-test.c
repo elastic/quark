@@ -10362,6 +10362,123 @@ t_container_create(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/* The image and its parts of a container are raw, name, full_name and tag */
+static void
+expect_container_image(const struct quark_container *container,
+    const char *raw, const char *name, const char *full_name, const char *tag)
+{
+	const char	*member[] = { "raw", "name", "full_name", "tag" };
+	const char	*got[] = { container->image, container->image_name,
+	    container->image_full_name, container->image_tag };
+	const char	*want[] = { raw, name, full_name, tag };
+	size_t		 i;
+
+	for (i = 0; i < nitems(want); i++) {
+		if (got[i] == NULL && want[i] == NULL)
+			continue;
+		if (got[i] == NULL || want[i] == NULL ||
+		    strcmp(got[i], want[i]))
+			errx(1, "container %s image %s is %s, want %s",
+			    container->container_id, member[i],
+			    got[i] ? got[i] : "NULL",
+			    want[i] ? want[i] : "NULL");
+	}
+}
+
+/*
+ * quark_container_create_with_image() and quark_container_set_image() keep
+ * copies of the image and its parts and replace the four together. A
+ * duplicate create changes none of the four. The kube talker keeps the
+ * parts and adds the hash.
+ */
+static int
+t_container_image(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct quark_container		*container;
+	cJSON				*json;
+	char				 raw[] = "nginx:1.25", name[] = "nginx";
+	char				 full_name[] = "docker.io/library/nginx";
+	char				 tag[] = "1.25";
+	struct quark_container_image	 nginx = { raw, name, full_name, tag };
+	struct quark_container_image	 busybox = {
+		"busybox", "busybox", NULL, NULL
+	};
+	const char			*pod_json =
+	    "{\"kind\":\"Pod\","
+	    "\"metadata\":{\"name\":\"web\",\"namespace\":\"default\","
+	    "\"uid\":\"pod-1\"},"
+	    "\"spec\":{\"containers\":[{\"name\":\"web\"}]},"
+	    "\"status\":{\"phase\":\"Running\","
+	    "\"containerStatuses\":[{\"name\":\"web\","
+	    "\"image\":\"registry.k8s.io/pause:3.9\","
+	    "\"imageID\":\"docker-pullable://registry.k8s.io/pause@sha256:abc\","
+	    "\"containerID\":\"docker://ccc\","
+	    "\"state\":{\"running\":{}}}]}}";
+
+	quark_queue_init_bare(&qq);
+
+	/* Created with the parts, the strings are copies */
+	container = quark_container_create_with_image(&qq, "docker://aaa", NULL,
+	    "web", &nginx);
+	assert(container != NULL);
+	raw[0] = name[0] = full_name[0] = tag[0] = 'x';
+	nginx.raw = "nginx:1.25";
+	nginx.name = "nginx";
+	nginx.full_name = "docker.io/library/nginx";
+	nginx.tag = "1.25";
+	expect_container_image(container, "nginx:1.25", "nginx",
+	    "docker.io/library/nginx", "1.25");
+
+	/* A duplicate create keeps the image and the parts */
+	errno = 0;
+	assert(quark_container_create(&qq, "aaa", NULL, NULL, "new") == NULL);
+	assert(errno == EEXIST);
+	errno = 0;
+	assert(quark_container_create_with_image(&qq, "aaa", NULL, NULL,
+	    &busybox) == NULL);
+	assert(errno == EEXIST);
+	expect_container_image(container, "nginx:1.25", "nginx",
+	    "docker.io/library/nginx", "1.25");
+
+	/* A set replaces all four */
+	assert(quark_container_set_image(&qq, "aaa", &busybox) == 0);
+	expect_container_image(container, "busybox", "busybox", NULL, NULL);
+	assert(quark_container_set_image(&qq, "aaa", NULL) == 0);
+	expect_container_image(container, NULL, NULL, NULL, NULL);
+
+	errno = 0;
+	assert(quark_container_set_image(&qq, "absent", &nginx) == -1);
+	assert(errno == ESRCH);
+
+	/* Created with the image alone, the parts come later */
+	container = quark_container_create(&qq, "bbb", NULL, NULL, "nginx:1.25");
+	assert(container != NULL);
+	expect_container_image(container, "nginx:1.25", NULL, NULL, NULL);
+	assert(quark_container_set_image(&qq, "containerd://bbb", &nginx) == 0);
+	expect_container_image(container, "nginx:1.25", "nginx",
+	    "docker.io/library/nginx", "1.25");
+
+	/* The kube talker keeps the parts and the image, and adds the hash */
+	container = quark_container_create_with_image(&qq, "docker://ccc", NULL,
+	    NULL, &nginx);
+	assert(container != NULL);
+	json = cJSON_Parse(pod_json);
+	assert(json != NULL);
+	assert(kube_handle_pod(&qq, json) == 0);
+	cJSON_Delete(json);
+	assert(container->pod != NULL);
+	expect_container_image(container, "nginx:1.25", "nginx",
+	    "docker.io/library/nginx", "1.25");
+	assert(!strcmp(container->image_hash, "sha256:abc"));
+	assert(quark_container_set_image(&qq, "ccc", &busybox) == 0);
+	assert(!strcmp(container->image_hash, "sha256:abc"));
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
 static int
 t_container_get(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -10553,6 +10670,7 @@ struct test all_tests[] = {
 	T(t_container_dump),
 	T(t_container_get),
 	T(t_container_create),
+	T(t_container_image),
 	T(t_pod_remove),
 	T(t_container_remove),
 	T(t_hanson),
