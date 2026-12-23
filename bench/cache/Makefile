@@ -13,16 +13,6 @@ BENCHCPP=	-D_GNU_SOURCE -I$(QUARK) -I$(QUARK)/include
 CDIAGFLAGS=	-Wall -Wextra -Werror -Wmissing-prototypes -Wshadow
 CDIAGFLAGS+=	-Wstrict-prototypes -Wno-unused-parameter
 
-# The top level Makefile hands us the libraries quark needs in LDLIBS. If the
-# build starts here this doesn't take place, and on musl quark needs one extra
-# library.
-ifeq ($(shell ldd --version 2>&1|head -n1|grep -q ^musl && echo yes), yes)
-MUSL?= 1
-endif
-ifdef MUSL
-LDLIBS?= -lfts
-endif
-
 # As in ../Makefile
 ifeq ($(V),1)
 Q=
