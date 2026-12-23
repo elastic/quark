@@ -9077,20 +9077,36 @@ check_nova_ruleset_errno(struct quark_queue_attr *attr)
 	assert(saved_errno == ENOTSUP);
 }
 
+/*
+ * The nova backend only evaluates pass and drop rules on some fields. Each
+ * rejected field has a policy of its own, where it is alone in a drop rule
+ * with a single value outside of a tag block, so that the rejection of tag
+ * blocks, poison rules and value lists can't hide a field that is let
+ * through.
+ */
 static int
 t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 {
 	struct quark_queue	 qq;
 	struct quark_queue_attr	 attr;
 	struct quark_ruleset	 ruleset;
+	struct quark_rule	*rule;
+	struct quark_rule_field	 rf;
 	size_t			 i;
 	char			*policies[] = {
 		"tag log {\n on any\n}\n",
 		"drop on process.pid { 1 2 }\n",
+		"drop on file.path /tmp/x\n",
+		"drop on poison 1\n",
+		"poison 1 on process.pid 1\n",
 		"drop on file.exec_change\n",
 		"drop on event.scope container\n",
 		"drop on pod.name test\n",
+		"drop on pod.namespace test\n",
 		"drop on container.image test\n",
+		/* After a supported field, and in a later rule */
+		"drop on process.sid 1 file.path /tmp/x\n",
+		"drop on process.exe /bin/sh\ndrop on file.path /tmp/x\n",
 	};
 
 	quark_queue_default_attr(&attr);
@@ -9104,6 +9120,19 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		quark_ruleset_clear(&ruleset);
 	}
 
+	/* QUARK_RF_COMM has no word in the rule language, only the API */
+	quark_ruleset_init(&ruleset);
+	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
+	assert(rule != NULL);
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_COMM;
+	strlcpy(rf.comm, "sh", sizeof(rf.comm));
+	assert(quark_rule_match_field(rule, rf) == 0);
+	errno = 0;
+	assert(quark_queue_open(&qq, &attr) == -1);
+	assert(errno == ENOTSUP);
+	quark_ruleset_clear(&ruleset);
+
 	ruleset_from_string(&ruleset, policies[0]);
 	check_nova_ruleset_errno(&attr);
 	quark_ruleset_clear(&ruleset);
@@ -9115,6 +9144,85 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 	errno = 0;
 	assert(quark_queue_open(&qq, &attr) == -1);
 	assert(errno == EFBIG);
+	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
+/*
+ * Fork a child that starts a session with setsid(2) and waits until a byte
+ * is written to *go, then runs n fork_exec_nop() and exits. Returns the pid
+ * of the child, which is the sid of the session.
+ */
+static pid_t
+sid_session_fork(int n, int *go)
+{
+	pid_t	child;
+	int	fds[2];
+	char	c;
+
+	if (pipe(fds) == -1)
+		err(1, "pipe");
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		close(fds[1]);
+		if (setsid() == -1 || read(fds[0], &c, 1) != 1)
+			_exit(1);
+		while (n-- > 0)
+			fork_exec_nop();
+		_exit(0);
+	}
+	close(fds[0]);
+	*go = fds[1];
+
+	return (child);
+}
+
+/*
+ * A process.sid rule matches the events of its session only. A session
+ * leader has its new sid on exit, and its children inherit the sid. In the
+ * kernel, each child is one task_alloc, fork, exec and exit, and the leader
+ * one exit.
+ */
+static int
+t_nova_rule_sid(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct quark_queue_stats	 stats;
+	struct quark_ruleset		 ruleset;
+	char				*rules;
+	pid_t				 sid[2];
+	int				 go[2], n[2] = { 1, 2 }, i, status;
+
+	for (i = 0; i < 2; i++)
+		sid[i] = sid_session_fork(n[i], &go[i]);
+	if (asprintf(&rules, "drop on process.sid %d\ndrop on process.sid %d\n",
+	    sid[0], sid[1]) == -1)
+		err(1, "asprintf");
+	ruleset_from_string(&ruleset, rules);
+	free(rules);
+	qa->ruleset = &ruleset;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	for (i = 0; i < 2; i++) {
+		if (write(go[i], "", 1) != 1)
+			err(1, "write");
+		close(go[i]);
+		if (waitpid(sid[i], &status, 0) == -1)
+			err(1, "waitpid");
+		if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+			errx(1, "session %d failed", sid[i]);
+	}
+
+	quark_queue_get_stats(&qq, &stats);
+	for (i = 0; i < 2; i++)
+		if (ruleset.rules[i].hits != (u64)(4 * n[i] + 1))
+			errx(1, "sid %d: %llu hits, want %d", sid[i],
+			    ruleset.rules[i].hits, 4 * n[i] + 1);
+
+	quark_queue_close(&qq);
 	quark_ruleset_clear(&ruleset);
 
 	return (0);
@@ -10270,6 +10378,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on event.scope { host guest }\n",
 		"drop on pod.name\n",
 		"drop on pod.name a*b*\n",
+		"drop on pod.namespace a*b*\n",
 		"drop on container.image\n",
 		"drop on container.image */nginx:*\n",
 		/* value lists */
@@ -10444,6 +10553,9 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "\ton any\n}\n", "missing value before event.scope" },
 		{ "drop on pod.name {\n\tfile.path\n}\n",
 		    "file.path is a field name" },
+		/* pod.namespace takes text and a wildcard, like pod.name */
+		{ "pass on pod.namespace any\ndrop on any\n",
+		    "use * to match every value" },
 		{ NULL, NULL }
 	};
 	/* v: plain value, f: field name, a: any */
@@ -10468,6 +10580,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "file.exec_change", 'f' },
 		{ "event.scope", 'f' },
 		{ "pod.name", 'f' },
+		{ "pod.namespace", 'f' },
 		{ "container.image", 'f' },
 		{ NULL, 0 }
 	};
@@ -11391,6 +11504,7 @@ t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
 	char			**r, *rules[] = {
 		"pass on event.scope container\ndrop on any\n",
 		"drop on pod.name nginx-*\n",
+		"drop on pod.namespace kube-system\n",
 		"drop on container.image docker.io/library/nginx:1.25\n",
 		NULL
 	};
@@ -11536,6 +11650,99 @@ t_rule_pod_name(const struct test *t, struct quark_queue_attr *qa)
 	qev.process = qp;
 	assert(qp->container->pod == NULL);
 	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+
+	quark_ruleset_clear(&ruleset);
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * As rule_kube_process(), the pod is created first through the public API
+ * with the namespace ns, which may be NULL. The container and pod ids come
+ * from pid, which must be unique within a test.
+ */
+static struct quark_process *
+rule_kube_ns_process(struct quark_queue *qq, u32 pid, const char *pod_name,
+    const char *ns)
+{
+	char	cid[16], pod_uid[32];
+
+	snprintf(cid, sizeof(cid), "%06x", pid);
+	snprintf(pod_uid, sizeof(pod_uid), "pod-%u", pid);
+	assert(quark_pod_create(qq, pod_uid, NULL, ns, NULL) != NULL);
+
+	return (rule_kube_process(qq, pid, cid, pod_uid, pod_name, NULL));
+}
+
+/* pod.namespace matches like pod.name, one * is a wildcard. */
+static int
+t_rule_pod_namespace(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct quark_event	 qev;
+	struct quark_process	 bare;
+	struct quark_process	*qp;
+	struct quark_rule	*rule;
+	struct quark_ruleset	 ruleset;
+	size_t			 i;
+	int			 got;
+	struct {
+		const char	*name;
+		const char	*ns;
+		int		 rule;	/* -1 for no match */
+		u64		 poison_tag;
+	} cases[] = {
+		/* No namespace, the name doesn't help */
+		{ "kube-proxy", NULL, -1, 0 },
+		/* Prefix wildcard, a pod without a name still matches */
+		{ NULL, "kube-system", 0, 0 },
+		{ NULL, "kube", -1, 0 },
+		/* A list, its exact value and its suffix wildcard */
+		{ "web-1", "default", 1, 0 },
+		{ NULL, "team-staging", 1, 0 },
+		{ NULL, "defaults", -1, 0 },
+		/* With pod.name, both must match */
+		{ "web-1", "prod", -1, 7 },
+		{ "api-1", "prod", -1, 0 },
+		{ "web-1", "production", -1, 0 },
+	};
+
+	quark_queue_init_bare(&qq);
+	bzero(&qev, sizeof(qev));
+	bzero(&bare, sizeof(bare));
+
+	ruleset_from_string(&ruleset,
+	    "pass on pod.namespace kube-*\n"
+	    "drop on pod.namespace { default *-staging }\n"
+	    "poison 7 on pod.namespace prod pod.name web-*\n");
+
+	/* No process, no match. */
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+
+	/* Process without a container, no match. */
+	qev.process = &bare;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+
+	/* Container without a pod, no match. */
+	qp = rule_kube_process(&qq, 100, "aaa", NULL, NULL, NULL);
+	qev.process = qp;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+
+	for (i = 0; i < nitems(cases); i++) {
+		qp = rule_kube_ns_process(&qq, 101 + i, cases[i].name,
+		    cases[i].ns);
+		qev.process = qp;
+		rule = quark_ruleset_match(&ruleset, &qev);
+		got = rule == NULL ? -1 : (int)rule->number;
+		if (got != cases[i].rule ||
+		    qp->poison_tag != cases[i].poison_tag)
+			errx(1, "pod %s in namespace %s: rule %d, poison %llu, "
+			    "want rule %d, poison %llu",
+			    cases[i].name ? cases[i].name : "without a name",
+			    cases[i].ns ? cases[i].ns : "none", got,
+			    qp->poison_tag, cases[i].rule, cases[i].poison_tag);
+	}
 
 	quark_ruleset_clear(&ruleset);
 	quark_queue_close(&qq);
@@ -13165,6 +13372,7 @@ struct test all_tests[] = {
 	T_KPROBE(t_stats),
 	T(t_backend_flags),
 	T(t_nova_ruleset_validation),
+	T_NOVA(t_nova_rule_sid),
 	T(t_bpf_call_stack),
 	T(t_bpf_telemetry),
 	T(t_bpf_telemetry_retprobe),
@@ -13201,6 +13409,7 @@ struct test all_tests[] = {
 	T(t_rule_scope),
 	T_KPROBE(t_rule_container_kprobe),
 	T(t_rule_pod_name),
+	T(t_rule_pod_namespace),
 	T(t_rule_container_image),
 	T_EBPF(t_trusted_pid),
 	T_EBPF(t_trusted_map_rdonly),

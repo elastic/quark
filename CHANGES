@@ -598,6 +598,27 @@ Changes from 0.12 to 0.13
     are directories, so the scrape skipped every process and the parents
     and entry leaders of later processes were 0. The /proc scrape no
     longer uses fts, so musl builds no longer need libfts.
+  o BREAKING: The nova backend now fails with ENOTSUP when the queue
+    opens on a rule field that it can't evaluate, and with QUARK_VERBOSE
+    set the warning names the field. Nova evaluates process.pid,
+    process.ppid, process.uid, process.gid, process.sid and process.exe.
+    Nova used to accept file.path, the poison field and QUARK_RF_COMM,
+    and a rule on file.path, poison or QUARK_RF_COMM never matched. A
+    ruleset with file.path, poison or QUARK_RF_COMM now fails to open. A
+    process.sid rule, as in "drop on process.sid 1234", now matches on
+    nova, where the rule loaded and never matched. Nova also rejects
+    poison rules, as in "poison 7 on process.exe /usr/bin/sudo", with
+    ENOTSUP: nova decides in the kernel at the first matching rule
+    whether the event is passed on or dropped, so a poison rule tagged
+    nothing there and dropped every event that it matched.
+  o The rule DSL learned the pod.namespace field. It matches the
+    Kubernetes namespace of the pod of the process container, as in
+    "drop on pod.namespace kube-system". Like pod.name, pod.namespace
+    takes a value list and one * wildcard: "pod.namespace kube-*"
+    matches kube-system and kube-public. A process without a container,
+    a container without a pod and a pod without a namespace don't match.
+    Only the ebpf backend supports pod.namespace, the kprobe and nova
+    backends reject pod.namespace with ENOTSUP.
   o quark_file{} got old_mode, the mode of the file before a chmod, so a
     consumer can tell a chmod that removes the execute bits from one
     that adds them. It is zero for the other changes, and when unknown.
@@ -607,13 +628,13 @@ Changes from 0.12 to 0.13
     old_mode, and the mode the chmod set, in new probes on
     notify_change(), under the inode lock of the chmod; if a probe
     missed part of it, old_mode is zero and the mode is read after the
-    lock. The wire file modify event carries old_mode
-    in a new variable length field, EBPF_VL_FIELD_OLD_MODE, so its fixed
-    part is unchanged for QQ_BYPASS consumers, which must skip variable
-    length fields of unknown types. With QQ_FE_CHMOD the notify_change()
-    probes run on every setattr, a state lookup when no chmod runs.
-    quark_queue_open(3) documents it, quark_event_dump(3) prints it, and
-    the Go File got OldMode. ECS has no field for it.
+    lock. The wire file modify event carries old_mode in a new variable
+    length field, EBPF_VL_FIELD_OLD_MODE, so its fixed part is unchanged
+    for QQ_BYPASS consumers, which must skip variable length fields of
+    unknown types. With QQ_FE_CHMOD the notify_change() probes run on
+    every setattr, a state lookup when no chmod runs.
+    quark_queue_open(3) documents old_mode, quark_event_dump(3) prints
+    it, and the Go File got OldMode. ECS has no field for old_mode.
   o The EBPF backend now reports mknod(2) and mknodat(2) of a regular
     file, also one made with no file type, as QUARK_FILE_OP_CREATE.
     These files are never opened, so they gave no event. A FIFO, a

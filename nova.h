@@ -38,6 +38,7 @@
 #define QUARK_RF_EVENT_SCOPE	(1ULL << 10)
 #define QUARK_RF_POD_NAME	(1ULL << 11)
 #define QUARK_RF_CONTAINER_IMAGE (1ULL << 12)
+#define QUARK_RF_POD_NAMESPACE	(1ULL << 13)
 
 /*
  * event.scope, every event has exactly one of the valid values.
