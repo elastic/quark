@@ -10,8 +10,8 @@
  */
 
 /*
- * What a field takes, and the member of struct quark_rule_field that holds
- * it, so that the code shared by the fields never has to guess
+ * The kind of value a field takes and the member of struct quark_rule_field                                       
+ * that holds it, so the code shared by all fields knows which member to use. 
  */
 enum rule_field_kind {
 	RFK_NONE,	/* no value, the field is the whole condition */
