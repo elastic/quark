@@ -4187,9 +4187,13 @@ sproc_pid(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode,
 		return (-1);
 
 	/*
-	 * The readers below open one file at a time, as status does, so out of
-	 * descriptors status fails first and the others need no check.
+	 * The readers below open one file at a time, as status does. In a single
+	 * thread, status fails first when out of descriptors, so the others need
+	 * no check. The sockets reader returns its failure, so out of descriptors
+	 * it fails the open too. A parse error of status or stat leaves errno as
+	 * it was, hence the reset.
 	 */
+	errno = 0;
 	if (sproc_status(qp, dfd) == 0 && sproc_stat(qp, dfd) == 0)
 		qp->flags |= QUARK_F_PROC;
 	else if (SPROC_STARVED(errno))
