@@ -598,3 +598,24 @@ Changes from 0.12 to 0.13
     are directories, so the scrape skipped every process and the parents
     and entry leaders of later processes were 0. The /proc scrape no
     longer uses fts, so musl builds no longer need libfts.
+  o BREAKING: The nova backend now fails with ENOTSUP when the queue
+    opens on a rule field that it can't evaluate, and with QUARK_VERBOSE
+    set the warning names the field. Nova evaluates process.pid,
+    process.ppid, process.uid, process.gid, process.sid and process.exe.
+    Nova used to accept file.path, the poison field and QUARK_RF_COMM,
+    and a rule on file.path, poison or QUARK_RF_COMM never matched. A
+    ruleset with file.path, poison or QUARK_RF_COMM now fails to open. A
+    process.sid rule, as in "drop on process.sid 1234", now matches on
+    nova, where the rule loaded and never matched. Nova also rejects
+    poison rules, as in "poison 7 on process.exe /usr/bin/sudo", with
+    ENOTSUP: nova decides in the kernel at the first matching rule
+    whether the event is passed on or dropped, so a poison rule tagged
+    nothing there and dropped every event that it matched.
+  o The rule DSL learned the pod.namespace field. It matches the
+    Kubernetes namespace of the pod of the process container, as in
+    "drop on pod.namespace kube-system". Like pod.name, pod.namespace
+    takes a value list and one * wildcard: "pod.namespace kube-*"
+    matches kube-system and kube-public. A process without a container,
+    a container without a pod and a pod without a namespace don't match.
+    Only the ebpf backend supports pod.namespace, the kprobe and nova
+    backends reject pod.namespace with ENOTSUP.

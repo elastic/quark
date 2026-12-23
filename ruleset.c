@@ -27,6 +27,7 @@ rule_field_free(struct quark_rule_field *rf)
 	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
 	case QUARK_RF_EXE:		/* FALLTHROUGH */
 	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
+	case QUARK_RF_POD_NAMESPACE:	/* FALLTHROUGH */
 	case QUARK_RF_CONTAINER_IMAGE:
 		free(rf->wild.pre);
 		rf->wild.pre = NULL;
@@ -192,6 +193,12 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		    qp->container->pod != NULL &&
 		    qp->container->pod->name != NULL)
 			return (path_match(field, qp->container->pod->name));
+		break;
+	case QUARK_RF_POD_NAMESPACE:
+		if (qp != NULL && qp->container != NULL &&
+		    qp->container->pod != NULL &&
+		    qp->container->pod->ns != NULL)
+			return (path_match(field, qp->container->pod->ns));
 		break;
 	case QUARK_RF_CONTAINER_IMAGE:
 		if (qp != NULL && qp->container != NULL &&
@@ -511,6 +518,7 @@ rule_field_validate(struct quark_rule_field *rf)
 	case QUARK_RF_EXE:		/* FALLTHROUGH */
 	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
 	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
+	case QUARK_RF_POD_NAMESPACE:	/* FALLTHROUGH */
 	case QUARK_RF_CONTAINER_IMAGE:
 		if (wild_init(&rf->wild) == -1)
 			return (-1);

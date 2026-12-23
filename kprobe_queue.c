@@ -1573,6 +1573,10 @@ kprobe_check_ruleset(struct quark_queue *qq)
 				errno = ENOTSUP;
 				qwarn("pod.name is not supported in kprobe backend");
 				return (-1);
+			case QUARK_RF_POD_NAMESPACE:
+				errno = ENOTSUP;
+				qwarn("pod.namespace is not supported in kprobe backend");
+				return (-1);
 			case QUARK_RF_CONTAINER_IMAGE:
 				errno = ENOTSUP;
 				qwarn("container.image is not supported in kprobe backend");
