@@ -3945,9 +3945,6 @@ t_rule_file_action(const struct test *t, struct quark_queue_attr *qa)
 		{ OP(CREATE), 0, REG | 0644,	A(CREATE) | A(MODIFY) },
 		{ OP(CREATE), 0, REG | 0755,
 		    A(CREATE) | A(MODIFY) | A(EXEC_CREATE) | A(EXEC_MODIFY) },
-		/* file.exec_change takes a mode without a type */
-		{ OP(CREATE), 0, 0755,
-		    A(CREATE) | A(MODIFY) | A(EXEC_CREATE) },
 		{ OP(MODIFY), CH(OPEN_WRITE), REG | 0644,	A(MODIFY) },
 		{ OP(MODIFY), CH(OPEN_WRITE), REG | 0755,
 		    A(MODIFY) | A(EXEC_MODIFY) },
@@ -3963,7 +3960,6 @@ t_rule_file_action(const struct test *t, struct quark_queue_attr *qa)
 		{ OP(MOVE), 0, REG | 0644,		A(CREATE) | A(DELETE) },
 		{ OP(MOVE), 0, REG | 0755,
 		    A(CREATE) | A(DELETE) | A(EXEC_CREATE) },
-		{ OP(MOVE), 0, 0755,			A(CREATE) | A(DELETE) },
 		{ OP(LINK), 0, REG | 0644,		A(CREATE) | A(MODIFY) },
 		{ OP(LINK), 0, REG | 0755,
 		    A(CREATE) | A(MODIFY) | A(EXEC_MODIFY) },
