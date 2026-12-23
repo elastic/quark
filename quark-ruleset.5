@@ -150,6 +150,7 @@ The path of the file of a file event.
 .It Cm file.exec_change
 A file event that creates a file or changes its permissions, where the
 file has an execute bit, for the user, the group or others, afterwards.
+A file event without a mode does not match.
 The field takes no value, it is the whole condition, as in
 .Dq on file.exec_change .
 .It Cm file.operation Ar create | modify | delete | rename | link
