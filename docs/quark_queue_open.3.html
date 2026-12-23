@@ -246,10 +246,10 @@
           fallback missed part of the change, <i class="Em">mode</i> is then
           read after it, and a later change of the file can show in it. An
           aggregated event has the <i class="Em">mode</i> of its last event and
-          the <i class="Em">old_mode</i> of its first chmod. A chmod whose
-          <i class="Em">old_mode</i> differs in executable state from the one of
-          the first chmod, or is unknown when the other is known, does not
-          aggregate, so a change of an executable file is not hidden by a later
+          the <i class="Em">old_mode</i> of its first chmod. A chmod that
+          changes whether the file is executable, or whose
+          <i class="Em">old_mode</i> is unknown, does not aggregate with another
+          chmod, so a change of an executable file is not hidden by a later
           chmod. ECS has no field for the mode before a change: the ECS output
           has <i class="Em">mode</i> only.</dd>
       <dt id="QQ_FE_CHOWN"><a class="permalink" href="#QQ_FE_CHOWN"><code class="Dv">QQ_FE_CHOWN</code></a></dt>
@@ -407,7 +407,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 17, 2026</td>
+    <td class="foot-date">December 23, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
