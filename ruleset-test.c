@@ -2014,7 +2014,7 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 	assert(rule->number == 0);
 	assert(rule->action == QUARK_RA_PASS);
 	assert(qp.container_id_parsed);
-	assert(!strcmp(qp.container_id, "docker://abc123"));
+	assert(!strcmp(qp.container_id, "abc123"));
 	cached = qp.container_id;
 
 	/* A second match must use the cached container ID. */
@@ -2109,7 +2109,7 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 	rule = quark_ruleset_match(&ruleset, &qev);
 	assert(rule != NULL && rule->number == 2);
 	assert(qp.container_id != NULL);
-	assert(!strcmp(qp.container_id, "containerd://abc123"));
+	assert(!strcmp(qp.container_id, "abc123"));
 	assert(qp.host_scope == QUARK_RULE_SCOPE_INVALID);
 
 	/*
@@ -2246,7 +2246,10 @@ rule_kube_process(struct quark_queue *qq, u32 pid, const char *cid,
 	struct quark_process	*qp;
 	char			*cgroup, *container_id;
 
-	/* The cgroup docker-<cid>.scope parses into docker://<cid> */
+/*
+ * Created as kubelet reports it, docker://<cid>. It is stored as the
+ * bare <cid> that the cgroup docker-<cid>.scope parses into.
+ */
 	assert(asprintf(&container_id, "docker://%s", cid) != -1);
 	if (pod_uid != NULL) {
 		pod = quark_pod_get(qq, pod_uid);
