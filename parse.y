@@ -21,9 +21,9 @@
 
 /*
  * The value of a token or of a rule. The lexer sets def only for FIELD and
- * FLAG, any other token keeps the def of the last of those, NULL before the
- * first, so def means something only in FIELD, FLAG and the rules of a
- * field: valuefield, field, match and matchlist.
+ * FLAG. Any other token keeps the def of the last FIELD or FLAG, or NULL
+ * before the first one. def is valid only in FIELD, FLAG and the rules that
+ * hold a field: valuefield, field, match and matchlist.
  */
 typedef struct {
 	union {
@@ -66,8 +66,8 @@ static int	is_text_field(const struct rule_field_def *);
 
 %token PASS DROP POISON ON ANY STRING TAG EXCEPT
 /*
- * The name of a field in rule_field_defs[]: FLAG if it takes no value,
- * FIELD else, def is the field. poison is also an action, so it is POISON.
+ * A field name from rule_field_defs[] is FLAG if the field takes no value,
+ * else FIELD, and def is its entry. poison is an action too, so it is POISON.
  */
 %token FIELD FLAG
 
@@ -224,7 +224,7 @@ match:		FLAG {
 
 /* The field whose values follow, for the errors in a list */
 field:		valuefield {
-			ctx->field_code = $1.def->code;
+			ctx->field_text = is_text_field($1.def);
 			$$ = $1;
 		} ;
 
@@ -260,8 +260,7 @@ valuelist:	listvalue
  */
 listvalue:	value
 		| fieldname {
-			if (is_text_field(rule_field_def_by_code(
-			    ctx->field_code)))
+			if (ctx->field_text)
 				ABORT("%s is a field name, end the list with "
 				    "} before it if it belongs to this rule, "
 				    "else before the next rule, or quote it to "
@@ -270,8 +269,7 @@ listvalue:	value
 			    "it if it belongs to this rule, else before the "
 			    "next rule", $1.str);
 		} | ANY {
-			if (is_text_field(rule_field_def_by_code(
-			    ctx->field_code)))
+			if (ctx->field_text)
 				ABORT("any is not a value in a list, quote "
 				    "it to match the word any, or if the list "
 				    "lacks its }, end it before the next rule");
@@ -383,16 +381,9 @@ value_from_string(struct quark_parser_ctx *ctx,
     struct quark_rule_field *rf)
 {
 	const struct rule_field_word	*w;
-	char				 what[64], *p;
 
 	bzero(rf, sizeof(*rf));
 	rf->code = def->code;
-	/* The field with a space for each dot, as in event scope */
-	strlcpy(what, def->name, sizeof(what));
-	for (p = what; *p != 0; p++) {
-		if (*p == '.')
-			*p = ' ';
-	}
 
 	switch (def->kind) {
 	case RFK_PID:
@@ -406,12 +397,12 @@ value_from_string(struct quark_parser_ctx *ctx,
 				return (0);
 			}
 		}
-		yyerror(ctx, "bad %s: %s", what, str);
+		yyerror(ctx, "bad %s: %s", def->name, str);
 		return (-1);
 	case RFK_WILD:
 		if (!rule_field_text_fits(def, str)) {
 			yyerror(ctx, "bad %s: %s: a task name has at most "
-			    "%zu bytes", what, str, RULE_COMM_MAX);
+			    "%zu bytes", def->name, str, RULE_COMM_MAX);
 			return (-1);
 		}
 		/* Copied by quark_rule_match_field_list() */
