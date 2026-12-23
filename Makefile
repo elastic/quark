@@ -469,7 +469,12 @@ test-kernel: initramfs.gz
 # loading these BTF modules, making valgrind spit thousands of false
 # positives.
 #
+# Valgrind writes warnings with the test's pid. When output is redirected
+# to a file, let cat do the writes so the file tests don't see them as
+# their own. Keep valgrind failures visible through the pipe.
+#
 test-valgrind: quark-test quark-test.ext4
+	set -o pipefail;						\
 	$(SUDO) VALGRIND=1 QUARK_BTF_PATH=/sys/kernel/btf/vmlinux	\
 		QUARK_TEST_FS_REQUIRED=1				\
 		QUARK_TEST_OVERLAY_REQUIRED=1				\
@@ -479,8 +484,7 @@ test-valgrind: quark-test quark-test.ext4
 		--leak-check=full					\
 		--error-exitcode=1					\
 		./quark-test -1						\
-		2>&1
-# | grep -v "^--.*WARNING: unhandled eBPF command"
+		2>&1 | cat
 
 initramfs:
 	mkdir -p initramfs/bin

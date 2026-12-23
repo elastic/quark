@@ -92,7 +92,7 @@ struct test {
 	int	  excluded;
 };
 
-#define msleep(_x)	usleep((uint64_t)_x * 1000ULL)
+#define msleep(_x)	usleep((uint64_t)(_x) * 1000ULL)
 
 enum {
 	SANE,
@@ -686,8 +686,10 @@ fork_exec_nop1(int relative, uid_t id)
 			if (setsid() == -1)
 				err(1, "setsid");
 		}
-		if (!relative)
-			return (execv(true_path, argv));
+		if (!relative) {
+			execv(true_path, argv);
+			err(1, "execv %s", true_path);
+		}
 
 		/*
 		 * Chdir to the parent of true, /bin, or /usr/bin and so on...
@@ -696,7 +698,8 @@ fork_exec_nop1(int relative, uid_t id)
 			errx(1, "bad true_dir");
 		if (chdir(true_dir) == -1)
 			err(1, "chdir true_dir");
-		return (execv("./true", argv));
+		execv("./true", argv);
+		err(1, "execv ./true");
 	}
 
 	/* parent */
@@ -8940,6 +8943,21 @@ t_ecs_action(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * Valgrind writes its warnings with our pid. With stderr redirected to a
+ * regular file those writes reach our rules too. Use QQ_FE_TRUNCATE in
+ * both path tests so only our ftruncate calls generate modify events.
+ */
+static void
+truncate_and_unlink(int fd, const char *path)
+{
+	if (ftruncate(fd, 1) == -1)
+		err(1, "ftruncate");
+	close(fd);
+	if (unlink(path) == -1)
+		err(1, "unlink");
+}
+
 static int
 t_rule_path(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -8957,12 +8975,7 @@ t_rule_path(const struct test *t, struct quark_queue_attr *qa)
 	if ((fd2 = mkstemp(path2)) == -1)
 		err(1, "mkstemp");
 
-	/*
-	 * Make a rule that will drop file events to path1 from ourselves.
-	 * We then write to both path1 and path2, we should see only the path2
-	 * write.
-	 */
-
+	/* Drop our events for path1. Only the change to path2 should pass. */
 	if (asprintf(&text_ruleset,
 	    "drop on process.pid %d file.path /tmp/quark-test-path1*",
 	    getpid()) == -1)
@@ -8977,23 +8990,17 @@ t_rule_path(const struct test *t, struct quark_queue_attr *qa)
 
 	qa->ruleset = &ruleset;
 	qa->flags |= QQ_FILE;
+	qa->file_events = QQ_FE_TRUNCATE;
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
 
-	/* Write to a path1 */
-	assert(write(fd1, "1", 1) == 1);
-	close(fd1);
-	if (unlink(path1) == -1)
-		err(1, "unlink");
-	/* Write to a path2 */
-	assert(write(fd2, "1", 1) == 1);
-	close(fd2);
-	if (unlink(path2) == -1)
-		err(1, "unlink");
+	truncate_and_unlink(fd1, path1);
+	truncate_and_unlink(fd2, path2);
 	/* Fetch the path2 event */
 	qev = drain_for_pid(&qq, getpid());
 	assert(qev->events & QUARK_EV_FILE);
+	assert(qev->file->op_mask & QUARK_FILE_OP_MODIFY);
 	assert(!strcmp(qev->file->path, path2));
 	/* Make sure it hits the rule once */
 	assert(rule->hits == 1);
@@ -9148,7 +9155,7 @@ t_rule_path2(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_rule		*suff_rule, *inf_rule, *drop_rule;
 	char				 suff[] = "/tmp/quark-test-suff.XXXXXX";
 	char				 other[] = "/tmp/quark-test-other.XXXXXX";
-	char				 inf[512];
+	char				 inf[] = "/tmp/quark-test-iXXXXXX-infix";
 	int				 suff_fd, other_fd, inf_fd;
 	char				*text_ruleset;
 
@@ -9156,9 +9163,8 @@ t_rule_path2(const struct test *t, struct quark_queue_attr *qa)
 		err(1, "mkstemp");
 	if ((other_fd = mkstemp(other)) == -1)
 		err(1, "mkstemp");
-	snprintf(inf, sizeof(inf), "/tmp/quark-test-%d-infix", getpid());
-	if ((inf_fd = open(inf, O_RDWR | O_CREAT, 0644)) == -1)
-		err(1, "open");
+	if ((inf_fd = mkstemps(inf, strlen("-infix"))) == -1)
+		err(1, "mkstemps");
 
 	if (asprintf(&text_ruleset,
 	    "pass on process.pid %d file.path /tmp/quark-test-suff*\n"
@@ -9189,32 +9195,23 @@ t_rule_path2(const struct test *t, struct quark_queue_attr *qa)
 	/* Start the ball */
 	qa->ruleset = &ruleset;
 	qa->flags |= QQ_FILE;
+	qa->file_events = QQ_FE_TRUNCATE;
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
 
-	/* Write to a other, this must be dropped */
-	assert(write(other_fd, "1", 1) == 1);
-	close(other_fd);
-	if (unlink(other) == -1)
-		err(1, "unlink");
-	/* Write to a suff file, this must pass */
-	assert(write(suff_fd, "1", 1) == 1);
-	close(suff_fd);
-	if (unlink(suff) == -1)
-		err(1, "unlink");
-	/* Write to a inf file, this must pass */
-	assert(write(inf_fd, "1", 1) == 1);
-	close(inf_fd);
-	if (unlink(inf) == -1)
-		err(1, "unlink");
+	truncate_and_unlink(other_fd, other);
+	truncate_and_unlink(suff_fd, suff);
+	truncate_and_unlink(inf_fd, inf);
 	/* Fetch suff event, other should have been dropped */
 	qev = drain_for_pid(&qq, getpid());
 	assert(qev->events & QUARK_EV_FILE);
+	assert(qev->file->op_mask & QUARK_FILE_OP_MODIFY);
 	assert(!strcmp(qev->file->path, suff));
 	/* Fetch inf event, other should have been dropped */
 	qev = drain_for_pid(&qq, getpid());
 	assert(qev->events & QUARK_EV_FILE);
+	assert(qev->file->op_mask & QUARK_FILE_OP_MODIFY);
 	assert(!strcmp(qev->file->path, inf));
 	/* Make sure it hits the rule once */
 	assert(suff_rule->hits == 1);
