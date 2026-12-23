@@ -21,9 +21,9 @@
 
 /*
  * The value of a token or of a rule. The lexer sets def only for FIELD and
- * FLAG, any other token keeps the def of the last of those, NULL before the
- * first, so def means something only in FIELD, FLAG and the rules of a
- * field: valuefield, field, match and matchlist.
+ * FLAG. Any other token keeps the def of the last FIELD or FLAG, or NULL
+ * before the first one. def is valid only in FIELD, FLAG and the rules that
+ * hold a field: valuefield, field, match and matchlist.
  */
 typedef struct {
 	union {
