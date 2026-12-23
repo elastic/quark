@@ -388,21 +388,36 @@ matches an event that matches one of the conditions of the value:
 .El
 .Pp
 A change of the owner alone matches no value.
+.Cm exec_create
+and
+.Cm exec_modify
+look at the mode of any type of file.
+A rename of a directory or of a symbolic link matches
+.Cm exec_create .
+Add
+.Cm file.type file
+to match regular files only.
+.Pp
 .Cm file.action
 does not look at the path.
 .Dq file.action delete file.target /etc/*
 matches a delete or a rename where the old path or the new path is under
 .Pa /etc .
-.Dq file.action delete file.target /etc/*
-also matches
-.Ql mv /tmp/b /etc/a ,
-a file moved into
-.Pa /etc .
-The except line of the tag block below skips
-.Ql mv /etc/a /tmp/b ,
-.Ql ln /etc/a /tmp/b
-and
-.Ql mv /tmp/b /etc/a :
+So it matches a file moved into
+.Pa /etc
+too.
+The except line of the tag block below skips a rename of
+.Pa /etc/a
+to
+.Pa /tmp/b ,
+a hard link of
+.Pa /etc/a
+at
+.Pa /tmp/b ,
+and a rename of
+.Pa /tmp/b
+to
+.Pa /etc/a :
 .Bd -literal -offset indent
 tag alert {
 	except on file.target /tmp/*
@@ -410,6 +425,8 @@ tag alert {
 }
 .Ed
 .Pp
+.Ql mv
+across file systems is a create and a delete, not a rename.
 A rule that must tell the two paths apart uses
 .Cm file.path
 and

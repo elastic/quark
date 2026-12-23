@@ -421,25 +421,30 @@ pass on any</pre>
   </tr>
 </table>
 <p class="Pp">A change of the owner alone matches no value.
-    <code class="Cm">file.action</code> does not look at the path.
+    <code class="Cm">exec_create</code> and <code class="Cm">exec_modify</code>
+    look at the mode of any type of file. A rename of a directory or of a
+    symbolic link matches <code class="Cm">exec_create</code>. Add
+    <code class="Cm">file.type file</code> to match regular files only.</p>
+<p class="Pp"><code class="Cm">file.action</code> does not look at the path.
     &#x201C;file.action delete file.target /etc/*&#x201D; matches a delete or a
     rename where the old path or the new path is under
-    <span class="Pa">/etc</span>. &#x201C;file.action delete file.target
-    /etc/*&#x201D; also matches &#x2018;<code class="Li">mv /tmp/b
-    /etc/a</code>&#x2019;, a file moved into <span class="Pa">/etc</span>. The
-    except line of the tag block below skips &#x2018;<code class="Li">mv /etc/a
-    /tmp/b</code>&#x2019;, &#x2018;<code class="Li">ln /etc/a
-    /tmp/b</code>&#x2019; and &#x2018;<code class="Li">mv /tmp/b
-    /etc/a</code>&#x2019;:</p>
+    <span class="Pa">/etc</span>. So it matches a file moved into
+    <span class="Pa">/etc</span> too. The except line of the tag block below
+    skips a rename of <span class="Pa">/etc/a</span> to
+    <span class="Pa">/tmp/b</span>, a hard link of
+    <span class="Pa">/etc/a</span> at <span class="Pa">/tmp/b</span>, and a
+    rename of <span class="Pa">/tmp/b</span> to
+  <span class="Pa">/etc/a</span>:</p>
 <div class="Bd Pp Bd-indent Li">
 <pre>tag alert {
 	except on file.target /tmp/*
 	on file.action { create delete } file.target /etc/*
 }</pre>
 </div>
-<p class="Pp">A rule that must tell the two paths apart uses
-    <code class="Cm">file.path</code> and
-  <code class="Cm">file.old_path</code>.</p>
+<p class="Pp">&#x2018;<code class="Li">mv</code>&#x2019; across file systems is
+    a create and a delete, not a rename. A rule that must tell the two paths
+    apart uses <code class="Cm">file.path</code> and
+    <code class="Cm">file.old_path</code>.</p>
 </section>
 <section class="Ss">
 <h2 class="Ss" id="File_event_classes"><a class="permalink" href="#File_event_classes">File
