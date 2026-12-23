@@ -71,6 +71,51 @@ static const struct rule_field_word file_change_words[] = {
 	{ NULL,		0,			0 }
 };
 
+/*
+ * The values of file.action, each a QUARK_FILE_ACTION_* value, see
+ * file_action_conds[]. Each value has a condition on a create, delete or
+ * move event, which are always collected, so no value needs a class.
+ */
+static const struct rule_field_word file_action_words[] = {
+	{ "create",	 QUARK_FILE_ACTION_CREATE,	0 },
+	{ "delete",	 QUARK_FILE_ACTION_DELETE,	0 },
+	{ "modify",	 QUARK_FILE_ACTION_MODIFY,	0 },
+	{ "exec_create", QUARK_FILE_ACTION_EXEC_CREATE,	0 },
+	{ "exec_modify", QUARK_FILE_ACTION_EXEC_MODIFY,	0 },
+	{ NULL,		 0,				0 }
+};
+
+/*
+ * The conditions of the values of file.action, a value matches when one of
+ * its conditions matches. A condition is one file field, and with exec also
+ * "file.executable true". The id of file.operation and file.change is a mask
+ * here: it matches one of its bits, as the value list of the field does.
+ */
+#define FA(_a)	QUARK_FILE_ACTION_ ## _a
+#define RF(_f)	QUARK_RF_FILE_ ## _f
+#define OP(_o)	QUARK_FILE_OP_ ## _o
+#define CH(_c)	QUARK_FILE_CH_ ## _c
+static const struct {
+	u32	action;		/* QUARK_FILE_ACTION_* */
+	u64	code;		/* QUARK_RF_* */
+	u32	id;
+	int	exec;		/* and file.executable true */
+} file_action_conds[] = {
+	{ FA(CREATE),	   RF(OPERATION), OP(CREATE) | OP(MOVE) | OP(LINK), 0 },
+	{ FA(DELETE),	   RF(OPERATION), OP(REMOVE) | OP(MOVE),	    0 },
+	{ FA(MODIFY),	   RF(CHANGE),
+	    CH(OPEN_WRITE) | CH(CONTENT) | CH(PERMS),			    0 },
+	{ FA(MODIFY),	   RF(OPERATION), OP(CREATE) | OP(LINK),	    0 },
+	{ FA(EXEC_CREATE), RF(EXEC_CHANGE), 0,				    0 },
+	{ FA(EXEC_CREATE), RF(OPERATION), OP(MOVE),			    1 },
+	{ FA(EXEC_MODIFY), RF(CHANGE),	  CH(OPEN_WRITE) | CH(CONTENT),	    1 },
+	{ FA(EXEC_MODIFY), RF(OPERATION), OP(CREATE) | OP(LINK),	    1 },
+};
+#undef FA
+#undef RF
+#undef OP
+#undef CH
+
 /* The values of file.type, the type bits of a mode, named as in ECS */
 static const struct rule_field_word file_type_words[] = {
 	{ "file",	S_IFREG,	0 },
@@ -159,6 +204,8 @@ const struct rule_field_def rule_field_defs[] = {
 	    0, NULL },
 	{ QUARK_RF_FILE_TARGET,		"file.target",		RFK_WILD,
 	    RFF_FILE, NULL },
+	{ QUARK_RF_FILE_ACTION,		"file.action",		RFK_WORD,
+	    RFF_FILE, file_action_words },
 	{ 0 }
 };
 
@@ -434,6 +481,9 @@ event_scope(struct quark_event *qev)
 	return (qp->host_scope);
 }
 
+static int	file_action_match(struct quark_rule *, u32,
+		    struct quark_event *);
+
 /* 1 for match, 0 for non match */
 static int
 quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
@@ -522,6 +572,8 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 			    (qev->file->old_path != NULL &&
 			    path_match(field, qev->file->old_path)));
 		break;
+	case QUARK_RF_FILE_ACTION:
+		return (file_action_match(rule, field->id, qev));
 	case QUARK_RF_POD_NAME:
 		if (qp != NULL && qp->container != NULL &&
 		    qp->container->pod != NULL &&
@@ -569,6 +621,34 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 	}
 
 #undef MATCH_PROC_FIELD
+
+	return (0);
+}
+
+/*
+ * 1 when a condition of the file.action value matches, see
+ * file_action_conds[]. Each field of a condition is matched as the field.
+ */
+static int
+file_action_match(struct quark_rule *rule, u32 action, struct quark_event *qev)
+{
+	struct quark_rule_field	rf, exec;
+	size_t			i;
+
+	bzero(&exec, sizeof(exec));
+	exec.code = QUARK_RF_FILE_EXECUTABLE;
+	exec.id = 1;
+	for (i = 0; i < nitems(file_action_conds); i++) {
+		if (file_action_conds[i].action != action)
+			continue;
+		bzero(&rf, sizeof(rf));
+		rf.code = file_action_conds[i].code;
+		rf.id = file_action_conds[i].id;
+		if (quark_rule_field_match(rule, &rf, qev) &&
+		    (!file_action_conds[i].exec ||
+		    quark_rule_field_match(rule, &exec, qev)))
+			return (1);
+	}
 
 	return (0);
 }
