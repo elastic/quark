@@ -224,7 +224,7 @@ match:		FLAG {
 
 /* The field whose values follow, for the errors in a list */
 field:		valuefield {
-			ctx->field_code = $1.def->code;
+			ctx->field_text = is_text_field($1.def);
 			$$ = $1;
 		} ;
 
@@ -260,8 +260,7 @@ valuelist:	listvalue
  */
 listvalue:	value
 		| fieldname {
-			if (is_text_field(rule_field_def_by_code(
-			    ctx->field_code)))
+			if (ctx->field_text)
 				ABORT("%s is a field name, end the list with "
 				    "} before it if it belongs to this rule, "
 				    "else before the next rule, or quote it to "
@@ -270,8 +269,7 @@ listvalue:	value
 			    "it if it belongs to this rule, else before the "
 			    "next rule", $1.str);
 		} | ANY {
-			if (is_text_field(rule_field_def_by_code(
-			    ctx->field_code)))
+			if (ctx->field_text)
 				ABORT("any is not a value in a list, quote "
 				    "it to match the word any, or if the list "
 				    "lacks its }, end it before the next rule");
