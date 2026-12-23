@@ -619,3 +619,6 @@ Changes from 0.12 to 0.13
     a container without a pod and a pod without a namespace don't match.
     Only the ebpf backend supports pod.namespace, the kprobe and nova
     backends reject pod.namespace with ENOTSUP.
+  o With QQ_ENTRY_LEADER, Quark now recognizes the shell or command
+    spawned by sshd-session on OpenSSH 9.8 and later as the SSH entry
+    leader. This also changes process.entry_leader in ECS output.
