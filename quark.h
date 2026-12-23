@@ -647,6 +647,15 @@ RB_HEAD(process_by_pid, quark_process);
  */
 RB_HEAD(socket_by_src_dst, quark_socket);
 
+/*
+ * The values for quark_container.privileged
+ */
+enum {
+	QUARK_PRIV_UNKNOWN,
+	QUARK_PRIV_NO,
+	QUARK_PRIV_YES,
+};
+
 enum {
 	QUARK_TTY_UNKNOWN,
 	QUARK_TTY_PTS,
@@ -827,6 +836,7 @@ struct quark_container {
 	char				*image_name;
 	char				*image_tag;
 	char				*image_hash;
+	int				 privileged;	/* QUARK_PRIV_* */
 };
 
 /*

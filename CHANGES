@@ -589,6 +589,10 @@ Changes from 0.11 to 0.12
 
 Changes from 0.12 to 0.13
 ~~~~~~~~~~~~~~~~~~~~~~~~~
+  o quark_container{} got a "privileged" member, one of QUARK_PRIV_*, learned from
+    the pod spec. It is QUARK_PRIV_UNKNOWN when not known. ContainerInfo in go
+    got a Privileged *bool. ECS events with container data carry
+    container.security_context.privileged when known.
   o With glibc 2.44, quark again knows the processes that were running
     when the queue opened. Its fts no longer says which /proc entries
     are directories, so the scrape skipped every process and the parents

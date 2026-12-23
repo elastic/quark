@@ -1332,8 +1332,31 @@ demux_image(struct quark_container *container)
 	return (0);
 }
 
+/*
+ * Look up spec.containers[name].securityContext.privileged. Returns QUARK_PRIV_UNKNOWN if the
+ * container isn't in the spec, an absent field is the kubernetes default: false.
+ */
 static int
-kube_handle_container(struct quark_queue *qq, struct quark_pod *pod, cJSON *container_json)
+spec_privileged(cJSON *containers, const char *name)
+{
+#define GET cJSON_GetObjectItemCaseSensitive
+	cJSON	*c, *n;
+
+	cJSON_ArrayForEach(c, containers) {
+		n = GET(c, "name");
+		if (!cJSON_IsString(n) || strcmp(n->valuestring, name))
+			continue;
+		return (cJSON_IsTrue(GET(GET(c, "securityContext"),
+		    "privileged")) ? QUARK_PRIV_YES : QUARK_PRIV_NO);
+	}
+
+	return (QUARK_PRIV_UNKNOWN);
+#undef GET
+}
+
+static int
+kube_handle_container(struct quark_queue *qq, struct quark_pod *pod,
+    cJSON *containers, cJSON *container_json)
 {
 #define GET cJSON_GetObjectItemCaseSensitive
 	cJSON			*name, *image, *imageID, *state;
@@ -1403,6 +1426,9 @@ kube_handle_container(struct quark_queue *qq, struct quark_pod *pod, cJSON *cont
 	if (container->image == NULL &&
 	    (container->image = strdup(image->valuestring)) == NULL)
 		return (-1);
+	if (container->privileged == QUARK_PRIV_UNKNOWN)
+		container->privileged = spec_privileged(containers,
+		    name->valuestring);
 	if (container->image_id == NULL) {
 		container->image_id = strdup(imageID->valuestring);
 		if (container->image_id == NULL)
@@ -1635,7 +1661,7 @@ kube_handle_pod(struct quark_queue *qq, cJSON *json)
 	 * Build containers
 	 */
 	cJSON_ArrayForEach(container_json, containerStatuses) {
-		if (kube_handle_container(qq, pod, container_json) == -1)
+		if (kube_handle_container(qq, pod, containers, container_json) == -1)
 			qwarnx("kube_handle_containers failed");
 	}
 
@@ -2568,6 +2594,21 @@ fail:
 }
 
 static const char *
+privileged_str(int privileged)
+{
+	switch (privileged) {
+	case QUARK_PRIV_UNKNOWN:
+		return "unknown";
+	case QUARK_PRIV_NO:
+		return "false";
+	case QUARK_PRIV_YES:
+		return "true";
+	default:
+		return "?";
+	}
+}
+
+static const char *
 entry_leader_type_str(u32 entry_leader_type)
 {
 	switch (entry_leader_type) {
@@ -3068,6 +3109,8 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 			    container->name != NULL ? container->name : "<unknown>",
 			    container->image != NULL ? container->image : "<unknown>");
 			PF(fl, "container_id=%s\n", container->container_id);
+			PF(fl, "privileged=%s\n",
+			    privileged_str(container->privileged));
 			PF(fl, "runtime=%s\n", container->runtime);
 		}
 	}

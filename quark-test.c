@@ -8128,7 +8128,8 @@ t_kube_container_attach(const struct test *t, struct quark_queue_attr *qa)
 	    "{\"kind\":\"Pod\","
 	    "\"metadata\":{\"name\":\"web\",\"namespace\":\"default\","
 	    "\"uid\":\"pod-1\",\"labels\":{\"app\":\"web\"}},"
-	    "\"spec\":{\"containers\":[{\"name\":\"nginx\"}]},"
+	    "\"spec\":{\"containers\":[{\"name\":\"nginx\","
+	    "\"securityContext\":{\"privileged\":true}}]},"
 	    "\"status\":{\"phase\":\"Running\","
 	    "\"podIPs\":[{\"ip\":\"10.0.0.7\"}],"
 	    "\"containerStatuses\":[{\"name\":\"nginx\","
@@ -8155,6 +8156,7 @@ t_kube_container_attach(const struct test *t, struct quark_queue_attr *qa)
 	    NULL);
 	assert(container != NULL);
 	assert(container->pod == NULL);
+	assert(container->privileged == QUARK_PRIV_UNKNOWN);
 	/* The runtime prefix is stripped from the id and kept as runtime */
 	assert(!strcmp(container->container_id, "abc"));
 	assert(!strcmp(container->runtime, "docker"));
@@ -8180,6 +8182,7 @@ t_kube_container_attach(const struct test *t, struct quark_queue_attr *qa)
 	assert(!strcmp(container->image_name, "nginx"));
 	assert(!strcmp(container->image_tag, "1.25"));
 	assert(!strcmp(container->image_hash, "sha256:abc"));
+	assert(container->privileged == QUARK_PRIV_YES);
 	assert(qp->container == container);
 	assert(TAILQ_FIRST(&container->processes) == qp);
 

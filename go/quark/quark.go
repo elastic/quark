@@ -134,6 +134,7 @@ type ContainerInfo struct {
 	ImageName   string
 	ImageTag    string
 	ImageHash   string
+	Privileged  *bool    // nil if unknown
 	Pod         *PodInfo // nil if the container has no pod link
 }
 
@@ -890,6 +891,10 @@ func containerInfoFromC(cc *C.struct_quark_container) ContainerInfo {
 		ImageName:   C.GoString(cc.image_name),
 		ImageTag:    C.GoString(cc.image_tag),
 		ImageHash:   C.GoString(cc.image_hash),
+	}
+	if cc.privileged != C.QUARK_PRIV_UNKNOWN {
+		p := cc.privileged == C.QUARK_PRIV_YES
+		ci.Privileged = &p
 	}
 	if cc.pod != nil {
 		pi := podInfoFromC(cc.pod)

@@ -520,6 +520,17 @@ ecs_container(struct hanson *h, struct quark_container *container, int *first)
 		hanson_add_key_value(h, "name", container->name, first);
 	hanson_add_key_value(h, "runtime", container->runtime, first);
 
+	if (container->privileged != QUARK_PRIV_UNKNOWN) {
+		hanson_add_object(h, "security_context", first);
+		{
+			int	sc_first = 1;
+
+			hanson_add_key_value_bool(h, "privileged",
+			    container->privileged == QUARK_PRIV_YES, &sc_first);
+		}
+		hanson_close_object(h);
+	}
+
 	/* container.label.* */
 	if (pod != NULL) {
 		hanson_add_object(h, "labels", first);
