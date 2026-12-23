@@ -26,6 +26,7 @@
     <ul class="Bl-compact">
       <li><a href="#Fields">Fields</a></li>
       <li><a href="#Image_parts">Image parts</a></li>
+      <li><a href="#File_actions">File actions</a></li>
       <li><a href="#File_event_classes">File event classes</a></li>
       <li><a href="#Quoting">Quoting</a></li>
       <li><a href="#Line_continuation">Line continuation</a></li>
@@ -201,6 +202,21 @@ pass on any</pre>
       as in &#x201C;file.operation rename file.old_path /tmp/*&#x201D;.
       <code class="Cm">file.path</code> is the new path of the rename or the
       link. An event without an old path does not match.</dd>
+  <dt id="file.target"><a class="permalink" href="#file.target"><code class="Cm">file.target</code></a>
+    <var class="Ar">path</var></dt>
+  <dd>The path or the old path of a file event. An event with one path matches
+      when the path matches. A rename or a link matches when the new path or the
+      old path matches: &#x201C;file.target /etc/*&#x201D; matches
+      &#x2018;<code class="Li">mv /etc/a /tmp/b</code>&#x2019; and
+      &#x2018;<code class="Li">mv /tmp/b /etc/a</code>&#x2019;.
+      <code class="Cm">file.path</code> and
+      <code class="Cm">file.old_path</code> tell the two paths apart.</dd>
+  <dt id="file.action"><a class="permalink" href="#file.action"><code class="Cm">file.action</code></a>
+    <var class="Ar">create</var> | <var class="Ar">delete</var> |
+    <var class="Ar">modify</var> | <var class="Ar">exec_create</var> |
+    <var class="Ar">exec_modify</var></dt>
+  <dd>A short form of conditions on the other file fields, see
+      <a class="Sx" href="#File_actions">File actions</a>.</dd>
   <dt id="event.scope"><a class="permalink" href="#event.scope"><code class="Cm">event.scope</code></a>
     <var class="Ar">container</var> | <var class="Ar">host</var> |
     <var class="Ar">unknown</var></dt>
@@ -252,7 +268,8 @@ pass on any</pre>
 <p class="Pp"><code class="Cm">process.exe</code>,
     <code class="Cm">process.comm</code>, <code class="Cm">process.name</code>,
     <code class="Cm">file.path</code>, <code class="Cm">file.old_path</code>,
-    <code class="Cm">pod.name</code>, <code class="Cm">pod.namespace</code>,
+    <code class="Cm">file.target</code>, <code class="Cm">pod.name</code>,
+    <code class="Cm">pod.namespace</code>,
     <code class="Cm">container.image</code>,
     <code class="Cm">container.image.name</code>,
     <code class="Cm">container.image.full_name</code> and
@@ -343,6 +360,88 @@ pass on any</pre>
     the part, not even &#x201C;container.image.tag *&#x201D;.</p>
 </section>
 <section class="Ss">
+<h2 class="Ss" id="File_actions"><a class="permalink" href="#File_actions">File
+  actions</a></h2>
+<p class="Pp">A value of <code class="Cm">file.action</code> matches an event
+    that matches one of the conditions of the value:</p>
+<table class="Bl-column">
+  <tr id="Value">
+    <td><a class="permalink" href="#Value"><b class="Sy">Value</b></a></td>
+    <td><a class="permalink" href="#Conditions"><b class="Sy" id="Conditions">Conditions</b></a></td>
+  </tr>
+  <tr id="create">
+    <td><a class="permalink" href="#create"><code class="Cm">create</code></a></td>
+    <td><a class="permalink" href="#file.operation~2"><code class="Cm" id="file.operation~2">file.operation
+      { create rename link }</code></a></td>
+  </tr>
+  <tr id="delete">
+    <td><a class="permalink" href="#delete"><code class="Cm">delete</code></a></td>
+    <td><a class="permalink" href="#file.operation~3"><code class="Cm" id="file.operation~3">file.operation
+      { delete rename }</code></a></td>
+  </tr>
+  <tr id="modify">
+    <td><a class="permalink" href="#modify"><code class="Cm">modify</code></a></td>
+    <td><a class="permalink" href="#file.change~2"><code class="Cm" id="file.change~2">file.change
+      { open_write content perms }</code></a></td>
+  </tr>
+  <tr id="file.operation~4">
+    <td></td>
+    <td><a class="permalink" href="#file.operation~4"><code class="Cm">file.operation
+      create</code></a></td>
+  </tr>
+  <tr id="file.operation~5">
+    <td></td>
+    <td><a class="permalink" href="#file.operation~5"><code class="Cm">file.operation
+      link</code></a></td>
+  </tr>
+  <tr id="exec_create">
+    <td><a class="permalink" href="#exec_create"><code class="Cm">exec_create</code></a></td>
+    <td><a class="permalink" href="#file.exec_change~2"><code class="Cm" id="file.exec_change~2">file.exec_change</code></a></td>
+  </tr>
+  <tr id="file.operation~6">
+    <td></td>
+    <td><a class="permalink" href="#file.operation~6"><code class="Cm">file.operation
+      rename file.executable true</code></a></td>
+  </tr>
+  <tr id="exec_modify">
+    <td><a class="permalink" href="#exec_modify"><code class="Cm">exec_modify</code></a></td>
+    <td><a class="permalink" href="#file.change~3"><code class="Cm" id="file.change~3">file.change
+      { open_write content }</code></a> <code class="Cm">file.executable
+      true</code></td>
+  </tr>
+  <tr id="file.operation~7">
+    <td></td>
+    <td><a class="permalink" href="#file.operation~7"><code class="Cm">file.operation
+      create file.executable true</code></a></td>
+  </tr>
+  <tr id="file.operation~8">
+    <td></td>
+    <td><a class="permalink" href="#file.operation~8"><code class="Cm">file.operation
+      link file.executable true</code></a></td>
+  </tr>
+</table>
+<p class="Pp">A change of the owner alone matches no value.
+    <code class="Cm">file.action</code> does not look at the path.
+    &#x201C;file.action delete file.target /etc/*&#x201D; matches a delete or a
+    rename where the old path or the new path is under
+    <span class="Pa">/etc</span>. &#x201C;file.action delete file.target
+    /etc/*&#x201D; also matches &#x2018;<code class="Li">mv /tmp/b
+    /etc/a</code>&#x2019;, a file moved into <span class="Pa">/etc</span>. The
+    except line of the tag block below skips &#x2018;<code class="Li">mv /etc/a
+    /tmp/b</code>&#x2019;, &#x2018;<code class="Li">ln /etc/a
+    /tmp/b</code>&#x2019; and &#x2018;<code class="Li">mv /tmp/b
+    /etc/a</code>&#x2019;:</p>
+<div class="Bd Pp Bd-indent Li">
+<pre>tag alert {
+	except on file.target /tmp/*
+	on file.action { create delete } file.target /etc/*
+}</pre>
+</div>
+<p class="Pp">A rule that must tell the two paths apart uses
+    <code class="Cm">file.path</code> and
+  <code class="Cm">file.old_path</code>.</p>
+</section>
+<section class="Ss">
 <h2 class="Ss" id="File_event_classes"><a class="permalink" href="#File_event_classes">File
   event classes</a></h2>
 <p class="Pp">The fields that start with <code class="Cm">file.</code> match
@@ -361,38 +460,38 @@ pass on any</pre>
     member of the queue attributes selects the classes of modify and link
     events. Some values match only the events of a class:</p>
 <table class="Bl-column">
-  <tr id="Value">
-    <td><a class="permalink" href="#Value"><b class="Sy">Value</b></a></td>
+  <tr id="Value~2">
+    <td><a class="permalink" href="#Value~2"><b class="Sy">Value</b></a></td>
     <td><a class="permalink" href="#Class"><b class="Sy" id="Class">Class</b></a></td>
   </tr>
-  <tr id="file.operation~2">
-    <td><a class="permalink" href="#file.operation~2"><code class="Cm">file.operation
+  <tr id="file.operation~9">
+    <td><a class="permalink" href="#file.operation~9"><code class="Cm">file.operation
       modify</code></a></td>
     <td>any class but <code class="Dv">QQ_FE_LINK</code></td>
   </tr>
-  <tr id="file.operation~3">
-    <td><a class="permalink" href="#file.operation~3"><code class="Cm">file.operation
+  <tr id="file.operation~10">
+    <td><a class="permalink" href="#file.operation~10"><code class="Cm">file.operation
       link</code></a></td>
     <td><a class="permalink" href="#QQ_FE_LINK"><code class="Dv" id="QQ_FE_LINK">QQ_FE_LINK</code></a></td>
   </tr>
-  <tr id="file.change~2">
-    <td><a class="permalink" href="#file.change~2"><code class="Cm">file.change
+  <tr id="file.change~4">
+    <td><a class="permalink" href="#file.change~4"><code class="Cm">file.change
       open_write</code></a></td>
     <td><a class="permalink" href="#QQ_FE_OPEN_WRITE"><code class="Dv" id="QQ_FE_OPEN_WRITE">QQ_FE_OPEN_WRITE</code></a></td>
   </tr>
-  <tr id="file.change~3">
-    <td><a class="permalink" href="#file.change~3"><code class="Cm">file.change
+  <tr id="file.change~5">
+    <td><a class="permalink" href="#file.change~5"><code class="Cm">file.change
       content</code></a></td>
     <td><a class="permalink" href="#QQ_FE_WRITE"><code class="Dv" id="QQ_FE_WRITE">QQ_FE_WRITE</code></a>
       <span class="No">or</span> <code class="Dv">QQ_FE_TRUNCATE</code></td>
   </tr>
-  <tr id="file.change~4">
-    <td><a class="permalink" href="#file.change~4"><code class="Cm">file.change
+  <tr id="file.change~6">
+    <td><a class="permalink" href="#file.change~6"><code class="Cm">file.change
       perms</code></a></td>
     <td><a class="permalink" href="#QQ_FE_CHMOD"><code class="Dv" id="QQ_FE_CHMOD">QQ_FE_CHMOD</code></a></td>
   </tr>
-  <tr id="file.change~5">
-    <td><a class="permalink" href="#file.change~5"><code class="Cm">file.change
+  <tr id="file.change~7">
+    <td><a class="permalink" href="#file.change~7"><code class="Cm">file.change
       owner</code></a></td>
     <td><a class="permalink" href="#QQ_FE_CHOWN"><code class="Dv" id="QQ_FE_CHOWN">QQ_FE_CHOWN</code></a></td>
   </tr>
@@ -414,6 +513,49 @@ pass on any</pre>
     &#x201C;file.operation link&#x201D; matches nothing, see
     <code class="Dv">QQ_FE_LINK</code> in
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.</p>
+<p class="Pp"><code class="Cm">file.action</code> needs no class. Each value has
+    a condition on create, delete or rename events, which are always collected.
+    A value sees fewer events when the queue leaves out a class. For example,
+    <code class="Cm">file.action modify</code> sees no chmod without
+    <code class="Dv">QQ_FE_CHMOD</code>. The classes that a value needs to see
+    all of its events:</p>
+<table class="Bl-column">
+  <tr id="Value~3">
+    <td><a class="permalink" href="#Value~3"><b class="Sy">Value</b></a></td>
+    <td><a class="permalink" href="#Classes"><b class="Sy" id="Classes">Classes</b></a></td>
+  </tr>
+  <tr id="create~2">
+    <td><a class="permalink" href="#create~2"><code class="Cm">create</code></a></td>
+    <td><a class="permalink" href="#QQ_FE_LINK~2"><code class="Dv" id="QQ_FE_LINK~2">QQ_FE_LINK</code></a></td>
+  </tr>
+  <tr id="delete~2">
+    <td><a class="permalink" href="#delete~2"><code class="Cm">delete</code></a></td>
+    <td>none</td>
+  </tr>
+  <tr id="modify~2">
+    <td><a class="permalink" href="#modify~2"><code class="Cm">modify</code></a></td>
+    <td><a class="permalink" href="#QQ_FE_OPEN_WRITE~2"><code class="Dv" id="QQ_FE_OPEN_WRITE~2">QQ_FE_OPEN_WRITE</code></a>,
+      <code class="Dv">QQ_FE_WRITE</code>,
+      <code class="Dv">QQ_FE_TRUNCATE</code>,
+      <code class="Dv">QQ_FE_CHMOD</code>,
+      <code class="Dv">QQ_FE_LINK</code></td>
+  </tr>
+  <tr id="exec_create~2">
+    <td><a class="permalink" href="#exec_create~2"><code class="Cm">exec_create</code></a></td>
+    <td><a class="permalink" href="#QQ_FE_CHMOD~2"><code class="Dv" id="QQ_FE_CHMOD~2">QQ_FE_CHMOD</code></a></td>
+  </tr>
+  <tr id="exec_modify~2">
+    <td><a class="permalink" href="#exec_modify~2"><code class="Cm">exec_modify</code></a></td>
+    <td><a class="permalink" href="#QQ_FE_OPEN_WRITE~3"><code class="Dv" id="QQ_FE_OPEN_WRITE~3">QQ_FE_OPEN_WRITE</code></a>,
+      <code class="Dv">QQ_FE_WRITE</code>,
+      <code class="Dv">QQ_FE_TRUNCATE</code>,
+      <code class="Dv">QQ_FE_LINK</code></td>
+  </tr>
+</table>
+<p class="Pp">Without <code class="Dv">QQ_FE_CHMOD</code>,
+    <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a> fails
+    on <code class="Cm">file.exec_change</code>, and opens with
+    <code class="Cm">file.action exec_create</code>.</p>
 </section>
 <section class="Ss">
 <h2 class="Ss" id="Quoting"><a class="permalink" href="#Quoting">Quoting</a></h2>
@@ -766,8 +908,9 @@ drop on any</pre>
     <code class="Cm">file.exec_change</code> loads and never matches there. The
     kprobe backend rejects <code class="Cm">file.operation</code>,
     <code class="Cm">file.change</code>,
-    <code class="Cm">file.executable</code>, <code class="Cm">file.type</code>
-    and <code class="Cm">file.old_path</code>.</p>
+    <code class="Cm">file.executable</code>, <code class="Cm">file.type</code>,
+    <code class="Cm">file.old_path</code>, <code class="Cm">file.target</code>
+    and <code class="Cm">file.action</code>.</p>
 <p class="Pp">The NOVA backend evaluates the rules in the kernel, on each fork,
     exec and exit before aggregation. There the first rule that matches ends the
     evaluation: a <code class="Cm">pass</code> rule passes the event on to user
