@@ -61,9 +61,6 @@ alloc_path(struct nova_queue *nqq, int rule_i, struct quark_rule_field *field)
 	case QUARK_RF_EXE:
 		key.meta = META_MAKE(rule_i, META_RF_EXE);
 		break;
-	case QUARK_RF_FILEPATH:
-		key.meta = META_MAKE(rule_i, META_RF_FILEPATH);
-		break;
 	default:
 		qwarnx("unhandled code %llu", field->code);
 		return (-1);
@@ -117,6 +114,16 @@ alloc_path(struct nova_queue *nqq, int rule_i, struct quark_rule_field *field)
 	return (0);
 }
 
+/*
+ * Accept only the rules that the BPF program evaluates. The first rule that
+ * matches ends its loop, and the event is dropped unless that rule is a pass,
+ * see eval_run() and its callers. So only pass and drop rules work there: a
+ * poison rule would drop the event and set no tag. The program only ever
+ * marks pid, ppid, uid, gid, sid and exe as present in an event, see
+ * eval_init_task(), bprm_check1() and task_alloc1(), and a rule matches only
+ * when the event has every field of the rule, see eval_loop(). A rule with
+ * another field would never match.
+ */
 static int
 validate_ruleset(const struct quark_ruleset *ruleset)
 {
@@ -138,6 +145,12 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 			qwarnx("tag blocks are not supported in nova backend");
 			return (errno = ENOTSUP, -1);
 		}
+		/* Poison tags the process and goes on, the BPF loop can't. */
+		if (rule->action == QUARK_RA_POISON) {
+			qwarnx("poison rules are not supported "
+			    "in nova backend");
+			return (errno = ENOTSUP, -1);
+		}
 		for (j = 0; j < rule->n_conds; j++) {
 			cond = &rule->conds[j];
 			if (cond->n_values != 1) {
@@ -146,6 +159,24 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 				return (errno = ENOTSUP, -1);
 			}
 			switch (cond->values->code) {
+			/* nova_rule_from_quark() converts these, keep alike */
+			case QUARK_RF_PID:		/* FALLTHROUGH */
+			case QUARK_RF_PPID:		/* FALLTHROUGH */
+			case QUARK_RF_UID:		/* FALLTHROUGH */
+			case QUARK_RF_GID:		/* FALLTHROUGH */
+			case QUARK_RF_SID:		/* FALLTHROUGH */
+			case QUARK_RF_EXE:
+				continue;
+			case QUARK_RF_COMM:
+				/* No word in the rule language, only the API */
+				name = "QUARK_RF_COMM";
+				break;
+			case QUARK_RF_FILEPATH:
+				name = "file.path";
+				break;
+			case QUARK_RF_POISON:
+				name = "poison";
+				break;
 			case QUARK_RF_FILE_EXEC_CHANGE:
 				name = "file.exec_change";
 				break;
@@ -155,11 +186,16 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 			case QUARK_RF_POD_NAME:
 				name = "pod.name";
 				break;
+			case QUARK_RF_POD_NAMESPACE:
+				name = "pod.namespace";
+				break;
 			case QUARK_RF_CONTAINER_IMAGE:
 				name = "container.image";
 				break;
 			default:
-				continue;
+				qwarnx("field code %llu is not supported in "
+				    "nova backend", cond->values->code);
+				return (errno = ENOTSUP, -1);
 			}
 			qwarnx("%s is not supported in nova backend", name);
 			return (errno = ENOTSUP, -1);
@@ -169,7 +205,10 @@ validate_ruleset(const struct quark_ruleset *ruleset)
 	return (0);
 }
 
-/* The ruleset must pass validate_ruleset() before conversion. */
+/*
+ * The ruleset must pass validate_ruleset() before conversion, and the cases
+ * here are the fields that it lets through, keep both alike.
+ */
 static int
 nova_rule_from_quark(struct nova_queue *nqq,
     struct nova_rule *nr, struct quark_rule *qr)
@@ -198,29 +237,16 @@ nova_rule_from_quark(struct nova_queue *nqq,
 		case QUARK_RF_SID:
 			nr->sid = field->id;
 			break;
-		case QUARK_RF_COMM:
-			strlcpy(nr->comm, field->comm, sizeof(nr->comm));
-			break;
 		case QUARK_RF_EXE:
 			if ((alloc_path(nqq, qr->number, field)) == -1) {
 				qwarn("exe alloc_path");
 				return (-1);
 			}
 			break;
-		case QUARK_RF_FILEPATH:
-			if ((alloc_path(nqq, qr->number, field)) == -1) {
-				qwarn("file_path alloc_path");
-				return (-1);
-			}
-			break;
-		case QUARK_RF_POISON:
-			nr->poison_tag = field->poison_tag;
-			break;
 		default:
-			errno = EINVAL;
-			qwarn("bad field->code %llu", field->code);
-			return (-1);
-			break;
+			qwarnx("field code %llu passed validate_ruleset() but "
+			    "has no conversion", field->code);
+			return (errno = EINVAL, -1);
 		}
 
 		nr->fields |= field->code;
