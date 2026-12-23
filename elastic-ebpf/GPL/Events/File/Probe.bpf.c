@@ -1554,8 +1554,17 @@ int BPF_KRETPROBE(kretprobe__notify_change, int ret)
 
     preempt_disable();
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_CHMOD);
-    if (state && state->chmod.nc_depth > 0 && --state->chmod.nc_depth == 0)
+    if (!state)
+        goto out;
+    // A return with no call counted: the entry probe of a call inside the
+    // chmod's one was missed, so the return of the inner call ended the count
+    // and read the mode too early. On overlayfs the overlay inode still had
+    // the old mode. The modes are unknown.
+    if (state->chmod.nc_depth == 0)
+        state->chmod.locked = 0;
+    else if (--state->chmod.nc_depth == 0)
         notify_change__set_new_mode(state, ret);
+out:
     preempt_enable();
 
     return 0;

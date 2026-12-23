@@ -5758,29 +5758,21 @@ quark_can_aggregate_fork_exec(struct quark_queue *qq,
 }
 
 /*
- * The first chmod of the group that p heads, NULL if it has none yet.
- * raw_event_file() reports its old_mode.
+ * A chmod with a known old_mode that keeps the executable state of the file.
  */
-static struct quark_file *
-agg_first_chmod(struct raw_event *p)
+static int
+chmod_keeps_exec(const struct quark_file *qf)
 {
-	struct raw_event	*agg;
-
-	if (p->file.quark_file->change_mask & QUARK_FILE_CH_PERMS)
-		return (p->file.quark_file);
-	TAILQ_FOREACH(agg, &p->agg_queue, agg_entry) {
-		if (agg->file.quark_file->change_mask & QUARK_FILE_CH_PERMS)
-			return (agg->file.quark_file);
-	}
-
-	return (NULL);
+	return (qf->old_mode != 0 &&
+	    !!(qf->old_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) ==
+	    !!(qf->mode & (S_IXUSR | S_IXGRP | S_IXOTH)));
 }
 
 int
 quark_can_aggregate_file(struct quark_queue *qq,
     struct raw_event *p, struct raw_event *c)
 {
-	struct quark_file	*pf, *cf, *ff;
+	struct quark_file	*pf, *cf;
 
 	pf = p->file.quark_file;
 	cf = c->file.quark_file;
@@ -5804,22 +5796,19 @@ quark_can_aggregate_file(struct quark_queue *qq,
 	    !!(cf->mode & (S_IXUSR | S_IXGRP | S_IXOTH)))
 		return (0);
 	/*
-	 * raw_event_file() keeps the old_mode of the first chmod of the
-	 * group, a later chmod with an old_mode of the other executable state
-	 * would be lost: 0644->0755 then 0755->0750 would only read as the file
-	 * becoming executable, not as an executable being changed. Compare
-	 * with the first chmod, which is not always the head: an open for
-	 * write can head the group, and another task can chmod the file
-	 * between two chmods of this one. An old_mode of zero is unknown: it
-	 * only merges with another unknown one, or a known transition after it
-	 * would be lost.
+	 * raw_event_file() keeps the old_mode of the first chmod of the group
+	 * and the mode of the last event. A chmod that changes the executable
+	 * state, or has an unknown old_mode (zero), never merges with another
+	 * chmod, or the pair would hide it: 0644->0755 then 0755->0750 would
+	 * only read as the file becoming executable, not as an executable
+	 * being changed. Such a chmod can only head a group, so the head and
+	 * the candidate say it all, with no walk of the group per candidate.
 	 */
-	if ((cf->change_mask & QUARK_FILE_CH_PERMS) &&
-	    (ff = agg_first_chmod(p)) != NULL) {
-		if ((ff->old_mode == 0) != (cf->old_mode == 0))
+	if (cf->change_mask & QUARK_FILE_CH_PERMS) {
+		if (!chmod_keeps_exec(cf))
 			return (0);
-		if (!!(ff->old_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) !=
-		    !!(cf->old_mode & (S_IXUSR | S_IXGRP | S_IXOTH)))
+		if ((pf->change_mask & QUARK_FILE_CH_PERMS) &&
+		    !chmod_keeps_exec(pf))
 			return (0);
 	}
 	/*
