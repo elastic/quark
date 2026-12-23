@@ -1534,6 +1534,7 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 	struct bpf_probes		*p;
 	struct bpf_program		*prog;
 	int				 cgroup_fd, i, ncpu, off, ringbuf_fd;
+	int				 saved_errno;
 	u32				 ringbuf_size;
 	char				*cgroup_umount;
 	struct bpf_prog_skeleton	*ps;
@@ -2103,6 +2104,8 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 
 	return (0);
 fail:
+	/* The cleanup makes system calls, keep the errno of the cause */
+	saved_errno = errno;
 	if (cgroup_fd != -1) {
 		close(cgroup_fd);
 		cgroup_fd = -1;
@@ -2112,6 +2115,7 @@ fail:
 		btf__free(btf);
 
 	bpf_queue_close(qq);
+	errno = saved_errno;
 
 	return (-1);
 }

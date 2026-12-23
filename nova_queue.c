@@ -378,6 +378,7 @@ nova_queue_open(struct quark_queue *qq)
 {
 	struct nova_queue	*nqq;
 	struct bpf_program	*prog;
+	int			 saved_errno;
 
 	if ((qq->flags & QQ_NOVA) == 0)
 		return (errno = ENOTSUP, -1);
@@ -413,7 +414,10 @@ nova_queue_open(struct quark_queue *qq)
 
 	return (0);
 fail:
+	saved_errno = errno;
 	nova_queue_close(qq);
+	errno = saved_errno;
+
 	return (-1);
 }
 
