@@ -4443,8 +4443,10 @@ sproc_scrape_processes(struct quark_queue *qq, struct sproc_socket_by_inode *by_
 			r = 0;
 		}
 	}
-	if (r == 0 && errno != 0)
+	if (r == 0 && errno != 0) {
 		qwarn("readdir /proc");
+		r = -1;
+	}
 
 	saved_errno = errno;
 	closedir(dir);

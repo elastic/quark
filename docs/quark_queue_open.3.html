@@ -64,7 +64,9 @@
       <a class="Xr" href="quark_process_iter.3.html">quark_process_iter(3)</a>.
       If the scrape runs out of file descriptors,
       <code class="Nm">quark_queue_open</code> fails with
-      <code class="Er">EMFILE</code> or <code class="Er">ENFILE</code>.</li>
+      <code class="Er">EMFILE</code> or <code class="Er">ENFILE</code>.
+      <code class="Nm">quark_queue_open</code> also fails if the scrape can't
+      list <span class="Pa">/proc</span> to its end.</li>
 </ul>
 <p class="Pp">Default queue behaviour can be tweaked with
     <var class="Fa">attr</var>. A default configuration for tweaking can be
