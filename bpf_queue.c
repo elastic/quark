@@ -1378,6 +1378,75 @@ link_hook_autoload(struct bpf_probes *p, enum link_hook hook, int use_fentry)
 	}
 }
 
+/* The prefix of the syscall wrappers, also in File/Probe.bpf.c */
+#if defined(__x86_64__)
+#define SYS_WRAPPER	"__x64_sys_"
+#elif defined(__aarch64__)
+#define SYS_WRAPPER	"__arm64_sys_"
+#endif
+
+/*
+ * mknod(2) sets and ends its state on the syscall wrappers. They are the only
+ * way into do_mknodat(), filename_mknodat() since 7.0, which is static from
+ * 5.9 to 6.19 and can be inlined, whole or in part. The wrapper of mknodat(2)
+ * is always there. The others are loaded if BTF has them: on arm64 mknod(2)
+ * only exists for AArch32, and 32-bit tasks on x86_64 enter through the
+ * __ia32_sys_ wrappers. vfs_create is exported.
+ */
+static void
+mknod_autoload(struct bpf_probes *p, struct btf *btf, int use_fentry)
+{
+	struct {
+		const char		*sym;	/* NULL if always there */
+		struct bpf_program	*fentry;
+		struct bpf_program	*fexit;
+		struct bpf_program	*kprobe;
+		struct bpf_program	*kretprobe;
+	} wrappers[] = {
+		{ NULL,
+		    p->progs.fentry__sys_mknodat,
+		    p->progs.fexit__sys_mknodat,
+		    p->progs.ksyscall__mknodat,
+		    p->progs.kretsyscall__mknodat },
+		{ SYS_WRAPPER "mknod",
+		    p->progs.fentry__sys_mknod,
+		    p->progs.fexit__sys_mknod,
+		    p->progs.ksyscall__mknod,
+		    p->progs.kretsyscall__mknod },
+		{ "__ia32_sys_mknodat",
+		    p->progs.fentry__ia32_sys_mknodat,
+		    p->progs.fexit__ia32_sys_mknodat,
+		    p->progs.kprobe__ia32_sys_mknodat,
+		    p->progs.kretprobe__ia32_sys_mknodat },
+		{ "__ia32_sys_mknod",
+		    p->progs.fentry__ia32_sys_mknod,
+		    p->progs.fexit__ia32_sys_mknod,
+		    p->progs.kprobe__ia32_sys_mknod,
+		    p->progs.kretprobe__ia32_sys_mknod }
+	};
+	size_t	i;
+
+	for (i = 0; i < nitems(wrappers); i++) {
+		if (wrappers[i].sym != NULL &&
+		    btf_number_of_params(btf, wrappers[i].sym) == -1)
+			continue;
+		if (use_fentry) {
+			bpf_program__set_autoload(wrappers[i].fentry, 1);
+			bpf_program__set_autoload(wrappers[i].fexit, 1);
+		} else {
+			bpf_program__set_autoload(wrappers[i].kprobe, 1);
+			bpf_program__set_autoload(wrappers[i].kretprobe, 1);
+		}
+	}
+	if (use_fentry) {
+		bpf_program__set_autoload(p->progs.fentry__vfs_create, 1);
+		bpf_program__set_autoload(p->progs.fexit__vfs_create, 1);
+	} else {
+		bpf_program__set_autoload(p->progs.kprobe__vfs_create, 1);
+		bpf_program__set_autoload(p->progs.kretprobe__vfs_create, 1);
+	}
+}
+
 static int
 relo_ret(struct btf *btf, int *loc, const char *func)
 {
@@ -1855,6 +1924,14 @@ bpf_queue_open1(struct quark_queue *qq, int use_fentry,
 			    "vfs_link", "new_dentry") == -1)
 				goto fail;
 		}
+		/* vfs_create(), dir, mnt_userns or idmap came before the dentry */
+		mknod_autoload(p, btf, use_fentry);
+		if (relo_ret(btf, &p->rodata->ret__vfs_create__,
+		    "vfs_create") == -1)
+			goto fail;
+		if (relo_param(btf, &p->rodata->arg__vfs_create__dentry__,
+		    "vfs_create", "dentry") == -1)
+			goto fail;
 	}
 
 	if (qq->flags & QQ_DNS) {
