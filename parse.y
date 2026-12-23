@@ -637,6 +637,8 @@ repeat:
 			}
 			goto eow;
 		case EOF:
+			if (ferror(ctx->in))
+				goto eof;
 			if (escape)
 				ABORT("unterminated escape in column %lu",
 				    ctx->colno);
@@ -703,8 +705,10 @@ eow:
 	return STRING;
 
 eof:
-	if (ferror(ctx->in))
-		ABORT("input error reading config");
+	if (ferror(ctx->in)) {
+		yyerror(ctx, "input error reading config");
+		return (0);
+	}
 
 	if (!ctx->sentnl) {
 		ctx->sentnl = 1;

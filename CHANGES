@@ -361,6 +361,11 @@ Changes from 0.11 to 0.12
     name, including poison, or like the word any must still be quoted.
     A word with a \-escaped character is a value, so \any is the same
     as "any". See quark-ruleset(5).
+  o quark_ruleset_parse() now reports an input error and returns -1
+    instead of looping forever if a read fails.
+  o The C rule API now rejects a QUARK_RF_COMM value with EINVAL if
+    its 16 bytes contain no NUL. Previously it could read past the
+    end of the array.
   o quark_event_dump() prints a TAGS line with the tag names of an event,
     and go/quark has them in Event.Tags. Change in behavior:
     Queue.GetEvent() returns a tagged event that has no process, with a

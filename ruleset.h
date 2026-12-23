@@ -36,7 +36,7 @@ struct quark_rule_field {
 		u64			 poison_tag;
 		struct quark_wild	 wild;
 		u32			 id;
-		char			 comm[16];
+		char			 comm[16];	/* nonempty, NUL-terminated */
 	};
 };
 
