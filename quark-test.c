@@ -9026,20 +9026,21 @@ t_ecs_container_image(const struct test *t, struct quark_queue_attr *qa)
 {
 	const struct {
 		struct quark_container_image	 image;
-		const char			*name;	/* NULL for no key */
+		const char			*want;
 	} cases[] = {
 		{ { "nginx:1.25", "nginx", "docker.io/library/nginx", "1.25" },
-		    "docker.io/library/nginx" },
-		{ { "nginx:1.25", "nginx", NULL, "1.25" }, "nginx" },
-		{ { "nginx:1.25", NULL, NULL, NULL }, NULL },
+		    "\"image\":{\"full_id\":\"nginx:1.25\","
+		    "\"name\":\"docker.io/library/nginx\",\"tag\":\"1.25\"}" },
+		{ { "nginx:1.25", "nginx", NULL, "1.25" },
+		    "\"image\":{\"full_id\":\"nginx:1.25\","
+		    "\"name\":\"nginx\",\"tag\":\"1.25\"}" },
+		{ { "nginx:1.25", NULL, NULL, NULL },
+		    "\"image\":{\"full_id\":\"nginx:1.25\"}" },
 	};
-	const char		*keys[] = { "full_id", "name", "tag" };
-	const char		*want[nitems(keys)];
 	struct quark_queue	 qq;
 	struct quark_event	 event;
-	cJSON			*json, *image, *got;
 	char			*ecs;
-	size_t			 ecs_len, i, j;
+	size_t			 ecs_len, i;
 
 	for (i = 0; i < nitems(cases); i++) {
 		quark_queue_init_bare(&qq);
@@ -9051,24 +9052,8 @@ t_ecs_container_image(const struct test *t, struct quark_queue_attr *qa)
 		ecs = NULL;
 		ecs_len = 0;
 		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
-		json = cJSON_Parse(ecs);
-		assert(json != NULL);
-		image = cJSON_GetObjectItemCaseSensitive(
-		    cJSON_GetObjectItemCaseSensitive(json, "container"),
-		    "image");
-		want[0] = cases[i].image.raw;
-		want[1] = cases[i].name;
-		want[2] = cases[i].image.tag;
-		for (j = 0; j < nitems(keys); j++) {
-			got = cJSON_GetObjectItemCaseSensitive(image, keys[j]);
-			if (want[j] == NULL ? got != NULL :
-			    !cJSON_IsString(got) ||
-			    strcmp(got->valuestring, want[j]))
-				errx(1, "case %zu: container.image.%s is not %s "
-				    "in:\n%s", i, keys[j],
-				    want[j] ? want[j] : "absent", ecs);
-		}
-		cJSON_Delete(json);
+		if (strstr(ecs, cases[i].want) == NULL)
+			errx(1, "no %s in:\n%s", cases[i].want, ecs);
 		free(ecs);
 		quark_queue_close(&qq);
 	}
