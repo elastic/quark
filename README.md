@@ -326,6 +326,10 @@ open a queue to receive events, initial library call.
 
 get default attributes of [quark\_queue\_open(3)](https://elastic.github.io/quark/quark_queue_open.3.html).
 
+[`quark_last_error`](#quark_last_error)()
+
+get the reason of a failed [quark\_queue\_open(3)](https://elastic.github.io/quark/quark_queue_open.3.html).
+
 [quark\_queue\_get\_event(3)](https://elastic.github.io/quark/quark_queue_get_event.3.html)
 
 get event, main library call.
