@@ -27,7 +27,7 @@ func TestOCISnapshots(t *testing.T) {
 	container, err := queue.CreateContainer("container", "pod", "test-container", "test-image")
 	require.NoError(t, err)
 	wantContainer := ContainerInfo{
-		ContainerID: "container", Name: "test-container", Image: "test-image", Pod: &wantPod,
+		ContainerID: "container", Runtime: "unknown", Name: "test-container", Image: "test-image", Pod: &wantPod,
 	}
 	require.Equal(t, wantContainer, container)
 
@@ -83,10 +83,13 @@ func TestOCIRemoveByID(t *testing.T) {
 
 	container, err := queue.CreateContainer("container", "", "", "")
 	require.NoError(t, err)
-	require.Equal(t, ContainerInfo{ContainerID: "container"}, container)
+	require.Equal(t, ContainerInfo{ContainerID: "container", Runtime: "unknown"}, container)
 	duplicate, err := queue.CreateContainer("container", "", "new", "image")
 	require.ErrorIs(t, err, syscall.EEXIST)
 	require.Equal(t, ContainerInfo{}, duplicate)
+	prefixed, err := queue.CreateContainer("containerd://x", "", "", "")
+	require.NoError(t, err)
+	require.Equal(t, ContainerInfo{ContainerID: "x", Runtime: "containerd"}, prefixed)
 	missing, err := queue.CreateContainer("missing", "absent-pod", "", "")
 	require.ErrorIs(t, err, syscall.ESRCH)
 	require.Equal(t, ContainerInfo{}, missing)
@@ -104,7 +107,7 @@ func TestOCIRemoveByID(t *testing.T) {
 	require.False(t, ok)
 	require.ErrorIs(t, queue.RemoveContainer("container"), syscall.ESRCH)
 	queue.GetEvent()
-	require.Equal(t, ContainerInfo{ContainerID: "container"}, container)
+	require.Equal(t, ContainerInfo{ContainerID: "container", Runtime: "unknown"}, container)
 
 	// Removal by ID targets the current object, even if the ID was reused.
 	replacement, err := queue.CreateContainer("container", "", "replacement", "image")
