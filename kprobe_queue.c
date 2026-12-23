@@ -1603,10 +1603,9 @@ kprobe_queue_open(struct quark_queue *qq)
 	if (kprobe_check_ruleset(qq) == -1)
 		return (-1);
 	qid = __atomic_fetch_add(&qids, 1, __ATOMIC_RELAXED);
-	if (kprobe_install_all(qid) == -1)
-		goto fail;
+	/* Before the kprobes, so that a failure from here on removes them */
 	if ((kqq = calloc(1, sizeof(*kqq))) == NULL)
-		goto fail;
+		return (-1);
 
 	TAILQ_INIT(&kqq->perf_group_leaders);
 	kqq->num_perf_group_leaders = 0;
@@ -1614,6 +1613,9 @@ kprobe_queue_open(struct quark_queue *qq)
 	TAILQ_INIT(&kqq->kprobe_states);
 	kqq->qid = qid;
 	qq->queue_be = kqq;
+
+	if (kprobe_install_all(qid) == -1)
+		goto fail;
 
 	/*
 	 * Scratch space for perf_mmap_read() to linearize a record that wraps
