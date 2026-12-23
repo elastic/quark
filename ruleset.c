@@ -32,7 +32,7 @@ static const struct rule_field_word scope_words[] = {
  *   takes text: each text field of the language takes one * wildcard;
  * - its case in quark_rule_field_match(), which reads the member of its
  *   kind, else the field loads and never matches;
- * - in quark-test.c, its keyword case and a bad value in t_rule_parser(),
+ * - in ruleset-test.c, its keyword case and a bad value in t_rule_parser(),
  *   a match test of its own with good values, and the verdict of each
  *   backend written out, as in t_nova_ruleset_validation() and
  *   t_rule_container_kprobe();
