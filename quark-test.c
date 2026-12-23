@@ -8514,16 +8514,21 @@ t_last_error_kprobe(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue	 qq;
 	struct rlimit		 old_limit, limit;
-	int			 r;
+	int			 fd, r;
 
 	/*
-	 * Room for the epoll fd, a perf ring per cpu and fewer kprobe fds than
-	 * the 3 per cpu, so the open fails before it adds the rings to epoll
+	 * From the lowest free descriptor on, room for the epoll fd, a perf
+	 * ring per cpu and fewer kprobe fds than the 3 per cpu, so the open
+	 * fails before it adds the rings to epoll. A descriptor above the
+	 * lowest free one, such as valgrind's, can only take room away.
 	 */
 	if (getrlimit(RLIMIT_NOFILE, &old_limit) == -1)
 		err(1, "getrlimit");
+	if ((fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1)
+		err(1, "open /");
+	close(fd);
 	limit = old_limit;
-	limit.rlim_cur = num_open_fd() + 2 + 2 * sysconf(_SC_NPROCESSORS_ONLN);
+	limit.rlim_cur = fd + 2 + 2 * sysconf(_SC_NPROCESSORS_ONLN);
 	if (limit.rlim_cur >= old_limit.rlim_cur)
 		return (0);
 	if (setrlimit(RLIMIT_NOFILE, &limit) == -1)
@@ -8531,7 +8536,7 @@ t_last_error_kprobe(const struct test *t, struct quark_queue_attr *qa)
 	r = quark_queue_open(&qq, qa);
 	if (setrlimit(RLIMIT_NOFILE, &old_limit) == -1)
 		err(1, "restore rlimit");
-	/* Descriptors above the limit, such as valgrind's, leave more room */
+	/* With fewer kprobes the open could fit, nothing to check then */
 	if (r == 0) {
 		quark_queue_close(&qq);
 		return (0);
