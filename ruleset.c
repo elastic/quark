@@ -157,6 +157,8 @@ const struct rule_field_def rule_field_defs[] = {
 	    RFK_WILD, 0, NULL },
 	{ QUARK_RF_CONTAINER_IMAGE_TAG,	"container.image.tag",	RFK_WILD,
 	    0, NULL },
+	{ QUARK_RF_FILE_TARGET,		"file.target",		RFK_WILD,
+	    RFF_FILE, NULL },
 	{ 0 }
 };
 
@@ -512,6 +514,13 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 	case QUARK_RF_FILE_OLD_PATH:
 		if (qev->file != NULL && qev->file->old_path != NULL)
 			return (path_match(field, qev->file->old_path));
+		break;
+	case QUARK_RF_FILE_TARGET:
+		/* file.path or file.old_path */
+		if (qev->file != NULL)
+			return (path_match(field, qev->file->path) ||
+			    (qev->file->old_path != NULL &&
+			    path_match(field, qev->file->old_path)));
 		break;
 	case QUARK_RF_POD_NAME:
 		if (qp != NULL && qp->container != NULL &&

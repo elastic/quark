@@ -140,6 +140,7 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		"drop on container.image.name nginx\n",
 		"drop on container.image.full_name docker.io/library/nginx\n",
 		"drop on container.image.tag 1.25\n",
+		"drop on file.target /tmp/*\n",
 		/* After a supported field, and in a later rule */
 		"drop on process.sid 1 file.path /tmp/x\n",
 		"drop on process.exe /bin/sh\ndrop on file.path /tmp/x\n",
@@ -1106,6 +1107,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on container.image a:1 container.image.name a\n",
 		"pass on container.image.full_name docker.io/library/*\n",
 		"drop on container.image.tag { 1.* latest }\n",
+		"drop on file.target { /etc/* *.conf } file.path /x\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1209,6 +1211,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on container.image.name a*b*\n",
 		"drop on container.image.full_name\n",
 		"drop on container.image.tag { 1 a** }\n",
+		"drop on file.target a**\n",
 		NULL
 	};
 	struct {
@@ -1438,6 +1441,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "container.image.name", 'f' },
 		{ "container.image.full_name", 'f' },
 		{ "container.image.tag", 'f' },
+		{ "file.target", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -2369,9 +2373,10 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 /*
  * kprobe doesn't know the cgroup of new processes, so it must reject
  * every container field, the parts of an image too. kprobe has no file
- * events: it rejects file.operation, file.change, file.executable, file.type
- * and file.old_path, and takes file.path and file.exec_change, which never
- * match there. It takes every other field, QUARK_RF_COMM of the C API too.
+ * events: it rejects file.operation, file.change, file.executable, file.type,
+ * file.old_path and file.target, and takes file.path and file.exec_change,
+ * which never match there. It takes every other field, QUARK_RF_COMM of
+ * the C API too.
  */
 int
 t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
@@ -2392,6 +2397,7 @@ t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
 		"drop on container.image.name nginx\n",
 		"drop on container.image.full_name docker.io/library/nginx\n",
 		"drop on container.image.tag 1.25\n",
+		"drop on file.target /tmp/*\n",
 		NULL
 	};
 
@@ -3754,6 +3760,7 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		{ "file.executable", "{ true false }" },
 		{ "file.type", "{ file dir symlink }" },
 		{ "file.old_path", "*" },
+		{ "file.target", "*" },
 	};
 #define OP(_o)	QUARK_FILE_OP_ ## _o
 #define CH(_c)	QUARK_FILE_CH_ ## _c
@@ -3833,6 +3840,54 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
+ * file.target on a file event made up here matches the path or the old
+ * path, so a rename or a link matches on either path alone.
+ */
+int
+t_rule_file_target(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_event	 qev;
+	struct quark_file	 file;
+	char			 what[32];
+	size_t			 i;
+#define OP(_o)	QUARK_FILE_OP_ ## _o
+	const struct {
+		u32		 op_mask;
+		const char	*path;
+		const char	*old_path;
+		const char	*fields;
+		int		 want;
+	} cases[] = {
+		{ OP(CREATE), "/etc/a", NULL,	"file.target /etc/*", 1 },
+		{ OP(CREATE), "/tmp/a", NULL,	"file.target /etc/*", 0 },
+		{ OP(MOVE), "/etc/a", "/tmp/b",	"file.target /etc/a", 1 },
+		{ OP(MOVE), "/tmp/b", "/etc/a",	"file.target /etc/a", 1 },
+		{ OP(LINK), "/etc/a", "/tmp/b",	"file.target /etc/*", 1 },
+		{ OP(LINK), "/tmp/b", "/etc/a",	"file.target /etc/*", 1 },
+		{ OP(MOVE), "/tmp/b", "/tmp/c",	"file.target { /etc/* /a }", 0 },
+		/* An except line on file.target under /tmp skips each */
+		{ OP(MOVE), "/tmp/b", "/etc/a",	"file.target /tmp/*", 1 },
+		{ OP(LINK), "/tmp/b", "/etc/a",	"file.target /tmp/*", 1 },
+		{ OP(MOVE), "/etc/a", "/tmp/b",	"file.target /tmp/*", 1 },
+	};
+#undef OP
+
+	bzero(&qev, sizeof(qev));
+	qev.events = QUARK_EV_FILE;
+	qev.file = &file;
+	for (i = 0; i < nitems(cases); i++) {
+		bzero(&file, sizeof(file));
+		file.op_mask = cases[i].op_mask;
+		file.path = cases[i].path;
+		file.old_path = cases[i].old_path;
+		snprintf(what, sizeof(what), "case %zu", i);
+		expect_rule(what, &qev, cases[i].want, "%s", cases[i].fields);
+	}
+
+	return (0);
+}
+
+/*
  * A file field opens when the queue collects a class of one of its values,
  * in any condition of any rule. Each value is tried with each class alone.
  * Without QQ_FILE, fe is 0, and a file field fails, but file.path and
@@ -3864,6 +3919,7 @@ t_rule_file_events(const struct test *t, struct quark_queue_attr *unused)
 		{ "file.executable { true false }",	EVERY },
 		{ "file.type { file dir symlink }",	EVERY },
 		{ "file.old_path /a",			EVERY },
+		{ "file.target /a",			EVERY },
 		{ "file.change { open_write content }",
 		    QQ_FE_OPEN_WRITE | QQ_FE_WRITE | QQ_FE_TRUNCATE },
 		{ "file.operation { link modify }",	EVERY },
