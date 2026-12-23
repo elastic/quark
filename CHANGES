@@ -628,10 +628,10 @@ Changes from 0.12 to 0.13
     old_mode, and the mode the chmod set, in new probes on
     notify_change(), under the inode lock of the chmod; if a probe
     missed part of it, old_mode is zero and the mode is read after the
-    lock. The wire file modify event carries old_mode
-    in a new variable length field, EBPF_VL_FIELD_OLD_MODE, so its fixed
-    part is unchanged for QQ_BYPASS consumers, which must skip variable
-    length fields of unknown types. With QQ_FE_CHMOD the notify_change()
-    probes run on every setattr, a state lookup when no chmod runs.
-    quark_queue_open(3) documents it, quark_event_dump(3) prints it, and
-    the Go File got OldMode. ECS has no field for it.
+    lock. The wire file modify event carries old_mode in a new variable
+    length field, EBPF_VL_FIELD_OLD_MODE, so its fixed part is unchanged
+    for QQ_BYPASS consumers, which must skip variable length fields of
+    unknown types. With QQ_FE_CHMOD the notify_change() probes run on
+    every setattr, a state lookup when no chmod runs.
+    quark_queue_open(3) documents old_mode, quark_event_dump(3) prints
+    it, and the Go File got OldMode. ECS has no field for old_mode.
