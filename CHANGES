@@ -598,3 +598,11 @@ Changes from 0.12 to 0.13
     are directories, so the scrape skipped every process and the parents
     and entry leaders of later processes were 0. The /proc scrape no
     longer uses fts, so musl builds no longer need libfts.
+  o quark_queue_open(3) fails with EMFILE or ENFILE when it runs out of
+    file descriptors while it scrapes /proc. Before, the open succeeded
+    with processes missing from the cache or without their parent.
+  o A failed quark_queue_open(3) with the EBPF or NOVA backend sets
+    errno to the cause of the failure. Before, the cleanup of the
+    backend could change errno.
+  o A failed quark_queue_open(3) with the KPROBE backend no longer
+    leaves kprobes in tracefs when a memory allocation fails.

@@ -62,6 +62,12 @@ is smart enough to open the rings before the scraping, as to be make sure no
 process is lost.
 These initial processes are available through
 .Xr quark_process_iter 3 .
+If the scrape runs out of file descriptors,
+.Nm
+fails with
+.Er EMFILE
+or
+.Er ENFILE .
 .El
 .Pp
 Default queue behaviour can be tweaked with
