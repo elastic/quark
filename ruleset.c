@@ -16,25 +16,67 @@
 
 /* The values of event.scope, see event_scope() */
 static const struct rule_field_word scope_words[] = {
-	{ "container",	QUARK_RULE_SCOPE_CONTAINER },
-	{ "host",	QUARK_RULE_SCOPE_HOST },
-	{ "unknown",	QUARK_RULE_SCOPE_UNKNOWN },
-	{ NULL,		0 }
+	{ "container",	QUARK_RULE_SCOPE_CONTAINER,	0 },
+	{ "host",	QUARK_RULE_SCOPE_HOST,		0 },
+	{ "unknown",	QUARK_RULE_SCOPE_UNKNOWN,	0 },
+	{ NULL,		0,				0 }
 };
 
 /* The values of process.operation, each an event bit */
 static const struct rule_field_word operation_words[] = {
-	{ "fork",	QUARK_EV_FORK },
-	{ "exec",	QUARK_EV_EXEC },
-	{ "exit",	QUARK_EV_EXIT },
-	{ NULL,		0 }
+	{ "fork",	QUARK_EV_FORK,	0 },
+	{ "exec",	QUARK_EV_EXEC,	0 },
+	{ "exit",	QUARK_EV_EXIT,	0 },
+	{ NULL,		0,		0 }
 };
 
-/* The values of process.interactive, see quark_process_interactive() */
-static const struct rule_field_word interactive_words[] = {
-	{ "true",	1 },
-	{ "false",	0 },
-	{ NULL,		0 }
+/*
+ * The values of process.interactive, see quark_process_interactive(), and
+ * of file.executable
+ */
+static const struct rule_field_word boolean_words[] = {
+	{ "true",	1,	0 },
+	{ "false",	0,	0 },
+	{ NULL,		0,	0 }
+};
+
+/*
+ * Every class but QQ_FE_LINK gives modify events. A class added later
+ * counts as one, so that a rule on modify opens the queue.
+ */
+#define FE_MODIFY	(QQ_FE_ALL & ~QQ_FE_LINK)
+
+/*
+ * The values of file.operation, each a QUARK_FILE_OP_* bit. Create, remove
+ * and move events are always collected.
+ */
+static const struct rule_field_word file_operation_words[] = {
+	{ "create",	QUARK_FILE_OP_CREATE,	0 },
+	{ "modify",	QUARK_FILE_OP_MODIFY,	FE_MODIFY },
+	{ "delete",	QUARK_FILE_OP_REMOVE,	0 },
+	{ "rename",	QUARK_FILE_OP_MOVE,	0 },
+	{ "link",	QUARK_FILE_OP_LINK,	QQ_FE_LINK },
+	{ NULL,		0,			0 }
+};
+
+/*
+ * The values of file.change, each a QUARK_FILE_CH_* bit, xattrs has none.
+ * A write and a truncate change the content.
+ */
+static const struct rule_field_word file_change_words[] = {
+	{ "open_write",	QUARK_FILE_CH_OPEN_WRITE, QQ_FE_OPEN_WRITE },
+	{ "content",	QUARK_FILE_CH_CONTENT,	QQ_FE_WRITE | QQ_FE_TRUNCATE },
+	{ "perms",	QUARK_FILE_CH_PERMS,	QQ_FE_CHMOD },
+	{ "owner",	QUARK_FILE_CH_OWNER,	QQ_FE_CHOWN },
+	{ NULL,		0,			0 }
+};
+
+/* The values of file.type, the type bits of a mode, named as in ECS */
+static const struct rule_field_word file_type_words[] = {
+	{ "file",	S_IFREG,	0 },
+	{ "dir",	S_IFDIR,	0 },
+	{ "symlink",	S_IFLNK,	0 },
+	{ NULL,		0,		0 }
 };
 
 /*
@@ -47,6 +89,10 @@ static const struct rule_field_word interactive_words[] = {
  *   takes text: each text field of the language takes one * wildcard;
  * - its case in quark_rule_field_match(), which reads the member of its
  *   kind, else the field loads and never matches;
+ * - with words, the file event class of a word that matches only the
+ *   events of that class, see rule_check_file_events();
+ * - for a file field, RFF_FILE, so that the EBPF backend rejects it without
+ *   QQ_FILE, see rule_check_file_events();
  * - in ruleset-test.c, its keyword case and a bad value in t_rule_parser(),
  *   a match test of its own with good values, and the verdict of each
  *   backend written out, as in t_nova_ruleset_validation() and
@@ -94,7 +140,17 @@ const struct rule_field_def rule_field_defs[] = {
 	{ QUARK_RF_PROCESS_NAME,	"process.name",		RFK_WILD,
 	    RFF_KPROBE, NULL },
 	{ QUARK_RF_PROCESS_INTERACTIVE,	"process.interactive",	RFK_WORD,
-	    RFF_KPROBE, interactive_words },
+	    RFF_KPROBE, boolean_words },
+	{ QUARK_RF_FILE_OPERATION,	"file.operation",	RFK_WORD,
+	    RFF_FILE, file_operation_words },
+	{ QUARK_RF_FILE_CHANGE,		"file.change",		RFK_WORD,
+	    RFF_FILE, file_change_words },
+	{ QUARK_RF_FILE_EXECUTABLE,	"file.executable",	RFK_WORD,
+	    RFF_FILE, boolean_words },
+	{ QUARK_RF_FILE_TYPE,		"file.type",		RFK_WORD,
+	    RFF_FILE, file_type_words },
+	{ QUARK_RF_FILE_OLD_PATH,	"file.old_path",	RFK_WILD,
+	    RFF_FILE, NULL },
 	{ 0 }
 };
 
@@ -112,6 +168,20 @@ rule_field_def_by_code(u64 code)
 	return (NULL);
 }
 
+/* The word of a value of an RFK_WORD field, or NULL */
+static const struct rule_field_word *
+rule_field_word_by_value(const struct rule_field_def *def, u32 value)
+{
+	const struct rule_field_word	*w;
+
+	for (w = def->words; w->word != NULL; w++) {
+		if (w->value == value)
+			return (w);
+	}
+
+	return (NULL);
+}
+
 /* The field of a name in the rule language, or NULL */
 const struct rule_field_def *
 rule_field_def_by_name(const char *name)
@@ -124,6 +194,81 @@ rule_field_def_by_name(const char *name)
 	}
 
 	return (NULL);
+}
+
+/* The names of the file event classes, for the warnings */
+static const struct {
+	int		 fe;
+	const char	*name;
+} fe_names[] = {
+	{ QQ_FE_WRITE,		"QQ_FE_WRITE" },
+	{ QQ_FE_TRUNCATE,	"QQ_FE_TRUNCATE" },
+	{ QQ_FE_CHMOD,		"QQ_FE_CHMOD" },
+	{ QQ_FE_CHOWN,		"QQ_FE_CHOWN" },
+	{ QQ_FE_OPEN_WRITE,	"QQ_FE_OPEN_WRITE" },
+	{ QQ_FE_LINK,		"QQ_FE_LINK" },
+};
+
+/*
+ * Fail if a condition of the ruleset matches no event that the file event
+ * classes fe, QQ_FE_*, collect: each value is a word that needs a class
+ * that fe leaves out. A value list with one value that can match passes.
+ * An fe of 0 is a queue without QQ_FILE: an RFF_FILE field fails.
+ * Returns -1 with errno set to EINVAL, and a warning that names the field
+ * and the classes that it needs.
+ */
+int
+rule_check_file_events(const struct quark_ruleset *ruleset, int fe)
+{
+	const struct rule_field_def	*def;
+	const struct rule_field_word	*w;
+	const struct quark_rule_cond	*cond;
+	char				 classes[128];
+	size_t				 i, j, k;
+	int				 need;
+
+	if (ruleset == NULL)
+		return (0);
+	for (i = 0; i < ruleset->n_rules; i++) {
+		for (j = 0; j < ruleset->rules[i].n_conds; j++) {
+			cond = &ruleset->rules[i].conds[j];
+			def = rule_field_def_by_code(cond->code);
+			if (def == NULL)
+				continue;
+			if (fe == 0 && (def->flags & RFF_FILE)) {
+				qwarnx("%s matches no event: the queue needs "
+				    "QQ_FILE", def->name);
+				return (errno = EINVAL, -1);
+			}
+			if (def->kind != RFK_WORD)
+				continue;
+			need = 0;
+			for (k = 0; k < cond->n_values; k++) {
+				w = rule_field_word_by_value(def,
+				    cond->values[k].id);
+				if (w == NULL || w->fe == 0 || (w->fe & fe))
+					break;
+				need |= w->fe;
+			}
+			if (k < cond->n_values)
+				continue;
+			classes[0] = 0;
+			for (k = 0; k < nitems(fe_names); k++) {
+				if (!(need & fe_names[k].fe))
+					continue;
+				if (classes[0] != 0)
+					strlcat(classes, ", ", sizeof(classes));
+				strlcat(classes, fe_names[k].name,
+				    sizeof(classes));
+			}
+			qwarnx("%s matches no event: file_events needs %s%s",
+			    def->name, (need & (need - 1)) ? "one of " : "",
+			    classes);
+			return (errno = EINVAL, -1);
+		}
+	}
+
+	return (0);
 }
 
 /*
@@ -281,6 +426,19 @@ event_scope(struct quark_event *qev)
 	return (qp->host_scope);
 }
 
+/*
+ * 1 if the file has an execute bit, for the user, the group or others, 0 if
+ * not, -1 if its mode has no type: a mode without a type is unknown.
+ */
+static int
+file_executable(const struct quark_file *file)
+{
+	if ((file->mode & S_IFMT) == 0)
+		return (-1);
+
+	return ((file->mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0);
+}
+
 /* 1 for match, 0 for non match */
 static int
 quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
@@ -337,7 +495,29 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		if (qev->file != NULL)
 			return (((qev->file->op_mask & QUARK_FILE_OP_CREATE) ||
 			    (qev->file->change_mask & QUARK_FILE_CH_PERMS)) &&
-			    (qev->file->mode & (S_IXUSR | S_IXGRP | S_IXOTH)));
+			    file_executable(qev->file) == 1);
+		break;
+	case QUARK_RF_FILE_OPERATION:
+		/* An aggregated event has several, each one matches */
+		if (qev->file != NULL)
+			return ((qev->file->op_mask & field->id) != 0);
+		break;
+	case QUARK_RF_FILE_CHANGE:
+		if (qev->file != NULL)
+			return ((qev->file->change_mask & field->id) != 0);
+		break;
+	case QUARK_RF_FILE_EXECUTABLE:
+		/* A mode without a type is unknown, no value matches */
+		if (qev->file != NULL)
+			return (file_executable(qev->file) == (int)field->id);
+		break;
+	case QUARK_RF_FILE_TYPE:
+		if (qev->file != NULL)
+			return ((qev->file->mode & S_IFMT) == field->id);
+		break;
+	case QUARK_RF_FILE_OLD_PATH:
+		if (qev->file != NULL && qev->file->old_path != NULL)
+			return (path_match(field, qev->file->old_path));
 		break;
 	case QUARK_RF_POD_NAME:
 		if (qp != NULL && qp->container != NULL &&
@@ -656,7 +836,6 @@ static int
 rule_field_validate(struct quark_rule_field *rf)
 {
 	const struct rule_field_def	*def;
-	const struct rule_field_word	*w;
 
 	if ((def = rule_field_def_by_code(rf->code)) == NULL)
 		return (errno = EINVAL, -1);
@@ -669,11 +848,7 @@ rule_field_validate(struct quark_rule_field *rf)
 			return (errno = EINVAL, -1);
 		break;
 	case RFK_WORD:
-		for (w = def->words; w->word != NULL; w++) {
-			if (w->value == rf->id)
-				break;
-		}
-		if (w->word == NULL)
+		if (rule_field_word_by_value(def, rf->id) == NULL)
 			return (errno = EINVAL, -1);
 		break;
 	case RFK_WILD:

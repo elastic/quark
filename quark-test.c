@@ -3489,7 +3489,8 @@ file_events_mask_run(struct quark_queue_attr *qa)
 
 /*
  * Each file event class alone collects only its own modify events, and
- * file_events is rejected when it can't be honoured.
+ * file_events is rejected when it can't be honoured. The queue checks its
+ * rules with its classes.
  */
 static int
 t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
@@ -3521,6 +3522,13 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 		{ QQ_FE_ALL,		FE_SAW_WRITE | FE_SAW_TRUNCATE |
 					FE_SAW_CHMOD | FE_SAW_CHOWN |
 					FE_SAW_OPEN_WRITE | FE_SAW_LINK },
+	};
+	struct {
+		int	 fe;
+		char	*rules;
+	} rule_cases[] = {
+		{ 0,		"pass on file.change perms\n" },
+		{ QQ_FE_LINK,	"pass on file.operation link\n" },
 	};
 
 	qa->flags |= QQ_FILE;
@@ -3568,6 +3576,47 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	if (quark_queue_open(&qq, &bad) != 0)
 		err(1, "file.exec_change rule with QQ_FE_CHMOD");
 	quark_queue_close(&qq);
+	quark_ruleset_clear(&ruleset);
+	/*
+	 * The queue checks the rules with its classes, zero is QQ_FE_DEFAULT,
+	 * see t_rule_file_events(). Without QQ_FILE a file field fails.
+	 */
+	for (i = 0; i < (int)nitems(rule_cases); i++) {
+		bad = *qa;
+		bad.file_events = rule_cases[i].fe;
+		ruleset_from_string(&ruleset, rule_cases[i].rules);
+		bad.ruleset = &ruleset;
+		if (quark_queue_open(&qq, &bad) != 0)
+			err(1, "file_events 0x%x with %s", rule_cases[i].fe,
+			    rule_cases[i].rules);
+		quark_queue_close(&qq);
+		quark_ruleset_clear(&ruleset);
+	}
+	bad = *qa;
+	bad.flags &= ~QQ_FILE;
+	bad.file_events = 0;
+	ruleset_from_string(&ruleset, rule_cases[0].rules);
+	bad.ruleset = &ruleset;
+	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
+		errx(1, "no QQ_FILE with %s not rejected", rule_cases[0].rules);
+	quark_ruleset_clear(&ruleset);
+	/* The default classes have no QQ_FE_LINK */
+	bad = *qa;
+	bad.file_events = 0;
+	ruleset_from_string(&ruleset, rule_cases[1].rules);
+	bad.ruleset = &ruleset;
+	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
+		errx(1, "file_events 0 with %s not rejected",
+		    rule_cases[1].rules);
+	quark_ruleset_clear(&ruleset);
+	/* The classes asked for have no QQ_FE_CHMOD */
+	bad = *qa;
+	bad.file_events = QQ_FE_LINK;
+	ruleset_from_string(&ruleset, rule_cases[0].rules);
+	bad.ruleset = &ruleset;
+	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
+		errx(1, "file_events 0x%x with %s not rejected",
+		    bad.file_events, rule_cases[0].rules);
 	quark_ruleset_clear(&ruleset);
 
 	/*
@@ -8634,8 +8683,8 @@ assert_ecs_string(const cJSON *obj, const char *key, const char *want,
 
 /*
  * The old path of a rename or a link is file.Ext.original.path, with its
- * extension, and the target of a symlink is file.target_path. A file event
- * without them has neither.
+ * file name and extension, and the target of a symlink is
+ * file.target_path. A file event without them has neither.
  */
 static int
 t_ecs_file_paths(const struct test *t, struct quark_queue_attr *qa)
@@ -8644,14 +8693,19 @@ t_ecs_file_paths(const struct test *t, struct quark_queue_attr *qa)
 		u32		 op_mask;
 		const char	*path;
 		const char	*old_path;
+		const char	*old_name;
 		const char	*old_ext;
 		const char	*sym_target;
 	} cases[] = {
-		{ QUARK_FILE_OP_MOVE, "/tmp/run.sh", "/tmp/x.tmp", "tmp", NULL },
-		{ QUARK_FILE_OP_LINK, "/tmp/link", "/tmp/file", NULL, NULL },
-		{ QUARK_FILE_OP_LINK, "/tmp/s2", "/tmp/s", NULL, "/etc/hosts" },
-		{ QUARK_FILE_OP_REMOVE, "/tmp/s", NULL, NULL, "/etc/hosts" },
-		{ QUARK_FILE_OP_MODIFY, "/tmp/file", NULL, NULL, NULL },
+		{ QUARK_FILE_OP_MOVE, "/tmp/run.sh", "/tmp/x.tmp", "x.tmp",
+		    "tmp", NULL },
+		{ QUARK_FILE_OP_LINK, "/tmp/link", "/tmp/file", "file", NULL,
+		    NULL },
+		{ QUARK_FILE_OP_LINK, "/tmp/s2", "/tmp/s", "s", NULL,
+		    "/etc/hosts" },
+		{ QUARK_FILE_OP_REMOVE, "/tmp/s", NULL, NULL, NULL,
+		    "/etc/hosts" },
+		{ QUARK_FILE_OP_MODIFY, "/tmp/file", NULL, NULL, NULL, NULL },
 	};
 	size_t		 i;
 
@@ -8691,6 +8745,8 @@ t_ecs_file_paths(const struct test *t, struct quark_queue_attr *qa)
 				errx(1, "case %zu: no Ext.original in:\n%s",
 				    i, ecs);
 			assert_ecs_string(original, "path", cases[i].old_path,
+			    i, ecs);
+			assert_ecs_string(original, "name", cases[i].old_name,
 			    i, ecs);
 			assert_ecs_string(original, "extension",
 			    cases[i].old_ext, i, ecs);
@@ -10536,6 +10592,9 @@ struct test all_tests[] = {
 	T(t_rule_process_interactive),
 	T_EBPF(t_rule_process_tty),
 	T_KPROBE(t_rule_process_tty),
+	T(t_rule_file),
+	T(t_rule_file_events),
+	T_EBPF(t_rule_file_ops),
 	T_EBPF(t_trusted_pid),
 	T_EBPF(t_trusted_map_rdonly),
 	T_EBPF(t_map_freeze),

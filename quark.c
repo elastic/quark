@@ -51,6 +51,7 @@
 
 #include "quark.h"
 #include "file_access.h"
+#include "rule_fields.h"
 
 #define AGE(_ts, _now) 		((_ts) > (_now) ? 0 : (_now) - (_ts))
 
@@ -5407,7 +5408,7 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	struct quark_process	*qp;
 	struct timespec		 unused;
 	char			*ver;
-	int			 backends, saved_errno;
+	int			 backends, fe, saved_errno;
 
 	if ((ver = getenv("QUARK_VERBOSE")) != NULL) {
 		const char *errstr;
@@ -5480,6 +5481,21 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 			qwarnx("file.exec_change rules need QQ_FE_CHMOD");
 			return (errno = EINVAL, -1);
 		}
+	}
+	/*
+	 * A value of a file field can need a class, as file.operation link
+	 * needs QQ_FE_LINK. This checks the classes asked for: the kernel can
+	 * still leave one out, see QQ_FE_LINK. Without QQ_FILE, fe is 0 and a
+	 * file field fails, but file.path and file.exec_change load and never
+	 * match.
+	 */
+	if (qa->flags & QQ_EBPF) {
+		fe = 0;
+		if (qa->flags & QQ_FILE)
+			fe = qa->file_events != 0 ?
+			    qa->file_events : QQ_FE_DEFAULT;
+		if (rule_check_file_events(qa->ruleset, fe) == -1)
+			return (-1);
 	}
 
 	if (quark_init() == -1)

@@ -150,8 +150,71 @@ The path of the file of a file event.
 .It Cm file.exec_change
 A file event that creates a file or changes its permissions, where the
 file has an execute bit, for the user, the group or others, afterwards.
+A file event without a mode does not match.
 The field takes no value, it is the whole condition, as in
 .Dq on file.exec_change .
+.It Cm file.operation Ar create | modify | delete | rename | link
+The operation of a file event:
+.Cm create
+makes a file,
+.Cm modify
+changes a file,
+.Cm delete
+removes a file,
+.Cm rename
+moves a file to a new path, and
+.Cm link
+makes a hard link.
+An aggregated file event matches each of its operations: the event of a
+file that a process created and wrote matches
+.Dq file.operation create
+and
+.Dq file.operation modify .
+.It Cm file.change Ar open_write | content | perms | owner
+The change of a modify event:
+.Cm open_write
+is an open for write,
+.Cm content
+is a write or a truncate,
+.Cm perms
+is a change of the permissions, and
+.Cm owner
+is a change of the owner or the group.
+An aggregated modify event matches each of its changes.
+A create, delete, rename or link event alone has no change and matches no
+value.
+.It Cm file.executable Ar true | false
+Whether the file has an execute bit, for the user, the group or others,
+after the operation.
+The field looks at the mode of any type of file:
+.Dq file.executable true
+matches a directory with an execute bit too, and
+.Dq file.executable true file.type file
+matches only a regular file.
+A file event without a mode matches neither value.
+The field needs a value:
+.Dq on file.executable
+fails to load.
+.It Cm file.type Ar file | dir | symlink
+The type of the file: a regular file, a directory or a symbolic link, as
+in ECS
+.Em file.type .
+A device, a FIFO and a socket match no value.
+The modify events report regular files only.
+A directory shows only in a rename.
+A symbolic link shows in a rename, a delete and a link.
+.Lk https://man7.org/linux/man-pages/man2/mkdir.2.html mkdir(2) ,
+.Lk https://man7.org/linux/man-pages/man2/rmdir.2.html rmdir(2)
+and
+.Lk https://man7.org/linux/man-pages/man2/symlink.2.html symlink(2)
+give no event.
+.It Cm file.old_path Ar path
+The old path of a rename, or the path of the linked file of a hard link,
+as in
+.Dq file.operation rename file.old_path /tmp/* .
+.Cm file.path
+is the new path of the rename or the link.
+An event without an old path does not match.
 .It Cm event.scope Ar container | host | unknown
 See
 .Sx CONTAINER SCOPE .
@@ -178,6 +241,7 @@ The process has the poison tag
 .Cm process.comm ,
 .Cm process.name ,
 .Cm file.path ,
+.Cm file.old_path ,
 .Cm pod.name ,
 .Cm pod.namespace
 and
@@ -203,6 +267,75 @@ and
 and
 .Dq container.image */nginx:1.25
 matches that image from any registry.
+.Ss File event classes
+The fields that start with
+.Cm file.\&
+match only file events.
+Only the EBPF backend reports file events, with
+.Dv QQ_FILE ,
+see
+.Xr quark_queue_open 3 .
+With the EBPF backend and without
+.Dv QQ_FILE ,
+.Xr quark_queue_open 3
+fails with
+.Er EINVAL
+on a rule with a file field, except
+.Cm file.path
+and
+.Cm file.exec_change .
+A rule with
+.Cm file.path
+or
+.Cm file.exec_change
+loads and matches nothing.
+.Pp
+The
+.Em file_events
+member of the queue attributes selects the classes of modify and link
+events.
+Some values match only the events of a class:
+.Bl -column "file.change open_write" "QQ_FE_WRITE or QQ_FE_TRUNCATE"
+.It Sy Value Ta Sy Class
+.It Cm file.operation modify Ta any class but Dv QQ_FE_LINK
+.It Cm file.operation link Ta Dv QQ_FE_LINK
+.It Cm file.change open_write Ta Dv QQ_FE_OPEN_WRITE
+.It Cm file.change content Ta Dv QQ_FE_WRITE No or Dv QQ_FE_TRUNCATE
+.It Cm file.change perms Ta Dv QQ_FE_CHMOD
+.It Cm file.change owner Ta Dv QQ_FE_CHOWN
+.El
+.Pp
+A rule with
+.Cm file.exec_change
+needs
+.Dv QQ_FE_CHMOD
+too.
+The default classes,
+.Dv QQ_FE_DEFAULT ,
+have no
+.Dv QQ_FE_OPEN_WRITE
+and no
+.Dv QQ_FE_LINK .
+When the queue leaves out the class of every value of a field,
+.Xr quark_queue_open 3
+fails with
+.Er EINVAL .
+A value list needs the class of one of its values:
+.Dq file.change { open_write content }
+opens with
+.Dv QQ_FE_TRUNCATE
+alone, and fails with
+.Dv QQ_FE_CHMOD
+alone.
+.Xr quark_queue_open 3
+compares the values with the classes that the queue asks for.
+On a kernel without a link hook, the queue opens without link events,
+and
+.Dq file.operation link
+matches nothing, see
+.Dv QQ_FE_LINK
+in
+.Xr quark_queue_open 3 .
 .Ss Quoting
 A value with a blank, a
 .Sq # ,
@@ -535,9 +668,8 @@ on an event that has only the process, so that
 .Cm poison
 rules mark those processes too.
 Nothing is delivered or dropped, and tags are discarded.
-The event has no file and no operation, so
-.Cm file.path ,
-.Cm file.exec_change
+The event has no file and no operation, so the fields that start with
+.Cm file.\&
 and
 .Cm process.operation
 do not match.
@@ -656,6 +788,8 @@ fails with
 .Er ENOTSUP .
 .Pp
 The EBPF backend supports every rule.
+Some values of the file fields need a file event class, see
+.Sx File event classes .
 .Pp
 The kprobe backend does not report the cgroup of new processes, so it
 rejects
@@ -664,11 +798,23 @@ rejects
 .Cm pod.namespace
 and
 .Cm container.image .
-It has no file events, so it accepts
+The kprobe backend has no file events.
+The kprobe backend accepts
 .Cm file.path
 and
-.Cm file.exec_change ,
-but they never match.
+.Cm file.exec_change .
+A rule with
+.Cm file.path
+or
+.Cm file.exec_change
+loads and never matches there.
+The kprobe backend rejects
+.Cm file.operation ,
+.Cm file.change ,
+.Cm file.executable ,
+.Cm file.type
+and
+.Cm file.old_path .
 .Pp
 The NOVA backend evaluates the rules in the kernel, on each fork, exec and
 exit before aggregation.

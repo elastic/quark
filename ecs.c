@@ -909,9 +909,9 @@ ecs_file_extension(const char *path)
 }
 
 /*
- * The old path of a rename or a link goes in file.Ext.original, as Elastic
- * Defend has it for a rename, and the target of a symlink in
- * file.target_path.
+ * The old path of a rename or a link goes in file.Ext.original, with its
+ * file name and extension, as Elastic Defend has it for a rename, and the
+ * target of a symlink in file.target_path.
  */
 static int
 ecs_file(struct quark_queue *qq, struct hanson *h,
@@ -919,7 +919,7 @@ ecs_file(struct quark_queue *qq, struct hanson *h,
 {
 	struct quark_file	*file = qev->file;
 	char			 buf[32];
-	const char		*ext;
+	const char		*ext, *name;
 	struct quark_passwd	*pw;
 	struct quark_group	*gr;
 
@@ -944,6 +944,10 @@ ecs_file(struct quark_queue *qq, struct hanson *h,
 
 				hanson_add_key_value(h, "path", file->old_path,
 				    &original_first);
+				if ((name = safe_basename(file->old_path)) !=
+				    NULL)
+					hanson_add_key_value(h, "name", name,
+					    &original_first);
 				if (ext != NULL)
 					hanson_add_key_value(h, "extension",
 					    ext, &original_first);
