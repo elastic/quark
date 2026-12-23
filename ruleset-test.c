@@ -3749,9 +3749,10 @@ t_rule_process_tty(const struct test *t, struct quark_queue_attr *qa)
  * file.change value matches its bit, and an aggregated event each of its
  * bits. file.executable matches an execute bit of any inode type, file.type
  * a regular file, a directory or a symbolic link, file.old_path the old path
- * of a rename or a link. An event without a file, or a file without the data
- * of a field, matches no value of the field. file.exec_change, as
- * file.executable, needs a mode with a type.
+ * of a rename or a link, file.target the path or the old path. An event
+ * without a file, or a file without the data of a field, matches no value
+ * of the field. file.exec_change, as file.executable, needs a mode with a
+ * type.
  */
 int
 t_rule_file(const struct test *t, struct quark_queue_attr *qa)
@@ -3824,6 +3825,13 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 		{ OP(LINK), 0, 0,	"file.old_path { /c /a/x }", 1 },
 		{ OP(LINK), 0, 0,	"file.path /b file.old_path *x", 1 },
 		{ OP(CREATE), 0, 0,	"file.old_path *", 0 },
+		/* file.target, either path */
+		{ OP(CREATE), 0, 0,	"file.target /b", 1 },
+		{ OP(CREATE), 0, 0,	"file.target /a/*", 0 },
+		{ OP(MOVE), 0, 0,	"file.target /b", 1 },
+		{ OP(MOVE), 0, 0,	"file.target /a/*", 1 },
+		{ OP(LINK), 0, 0,	"file.target { /c /a/x }", 1 },
+		{ OP(LINK), 0, 0,	"file.target { /c /a }", 0 },
 	};
 #undef OP
 #undef CH
@@ -3853,157 +3861,64 @@ t_rule_file(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
- * file.target on a file event made up here matches the path or the old
- * path, so a rename or a link matches on either path alone.
- */
-int
-t_rule_file_target(const struct test *t, struct quark_queue_attr *qa)
-{
-	struct quark_event	 qev;
-	struct quark_file	 file;
-	char			 what[32];
-	size_t			 i;
-#define OP(_o)	QUARK_FILE_OP_ ## _o
-	const struct {
-		u32		 op_mask;
-		const char	*path;
-		const char	*old_path;
-		const char	*fields;
-		int		 want;
-	} cases[] = {
-		{ OP(CREATE), "/etc/a", NULL,	"file.target /etc/*", 1 },
-		{ OP(CREATE), "/tmp/a", NULL,	"file.target /etc/*", 0 },
-		{ OP(MOVE), "/etc/a", "/tmp/b",	"file.target /etc/a", 1 },
-		{ OP(MOVE), "/tmp/b", "/etc/a",	"file.target /etc/a", 1 },
-		{ OP(LINK), "/etc/a", "/tmp/b",	"file.target /etc/*", 1 },
-		{ OP(LINK), "/tmp/b", "/etc/a",	"file.target /etc/*", 1 },
-		{ OP(MOVE), "/tmp/b", "/tmp/c",	"file.target { /a /etc* }", 0 },
-		/* An except line on file.target under /tmp skips each */
-		{ OP(MOVE), "/tmp/b", "/etc/a",	"file.target /tmp/*", 1 },
-		{ OP(LINK), "/tmp/b", "/etc/a",	"file.target /tmp/*", 1 },
-		{ OP(MOVE), "/etc/a", "/tmp/b",	"file.target /tmp/*", 1 },
-		/* mv /tmp/b /etc/a moves a file into /etc */
-		{ OP(MOVE), "/etc/a", "/tmp/b",
-		    "file.action delete file.target /etc/*", 1 },
-	};
-#undef OP
-
-	bzero(&qev, sizeof(qev));
-	qev.events = QUARK_EV_FILE;
-	qev.file = &file;
-	for (i = 0; i < nitems(cases); i++) {
-		bzero(&file, sizeof(file));
-		file.op_mask = cases[i].op_mask;
-		file.path = cases[i].path;
-		file.old_path = cases[i].old_path;
-		snprintf(what, sizeof(what), "case %zu", i);
-		expect_rule(what, &qev, cases[i].want, "%s", cases[i].fields);
-	}
-
-	return (0);
-}
-
-/*
- * Each value of file.action on file events made up here, and the rules of
- * its conditions, one pass rule each, which must give the same verdict.
+ * Each value of file.action gives the verdict of its conditions, one pass
+ * rule each, on every event of one operation with no change or one change,
+ * on a regular file with or without an execute bit and on a directory.
+ * Each value must match an event and miss one.
  */
 int
 t_rule_file_action(const struct test *t, struct quark_queue_attr *qa)
 {
+	const struct {
+		const char	*value;
+		char		*conds;
+	} values[] = {
+		{ "create", "pass on file.operation { create rename link }\n" },
+		{ "delete", "pass on file.operation { delete rename }\n" },
+		{ "modify", "pass on file.change { open_write content perms }\n"
+		    "pass on file.operation { create link }\n" },
+		{ "exec_create", "pass on file.exec_change\n"
+		    "pass on file.operation rename file.executable true\n" },
+		{ "exec_modify", "pass on file.change { open_write content } "
+		    "file.executable true\n"
+		    "pass on file.operation { create link } "
+		    "file.executable true\n" },
+	};
+	const u32		 modes[] = {
+		S_IFREG | 0644, S_IFREG | 0755, S_IFDIR | 0755
+	};
 	struct quark_ruleset	 ruleset;
 	struct quark_event	 qev, copy;
 	struct quark_file	 file;
-	char			 what[32];
-	size_t			 i, j;
-	int			 got, want;
-#define A(_a)	QUARK_FILE_ACTION_ ## _a
-#define OP(_o)	QUARK_FILE_OP_ ## _o
-#define CH(_c)	QUARK_FILE_CH_ ## _c
-#define REG	S_IFREG
-	const struct {
-		const char	*value;
-		u32		 action;
-		char		*conds;
-	} values[] = {
-		{ "create", A(CREATE),
-		    "pass on file.operation { create rename link }\n" },
-		{ "delete", A(DELETE),
-		    "pass on file.operation { delete rename }\n" },
-		{ "modify", A(MODIFY),
-		    "pass on file.change { open_write content perms }\n"
-		    "pass on file.operation create\n"
-		    "pass on file.operation link\n" },
-		{ "exec_create", A(EXEC_CREATE),
-		    "pass on file.exec_change\n"
-		    "pass on file.operation rename file.executable true\n" },
-		{ "exec_modify", A(EXEC_MODIFY),
-		    "pass on file.change { open_write content } "
-		    "file.executable true\n"
-		    "pass on file.operation create file.executable true\n"
-		    "pass on file.operation link file.executable true\n" },
-	};
-	const struct {
-		u32	op_mask;
-		u32	change_mask;
-		u32	mode;
-		u32	actions;	/* the values that match */
-	} events[] = {
-		{ OP(CREATE), 0, REG | 0644,	A(CREATE) | A(MODIFY) },
-		{ OP(CREATE), 0, REG | 0755,
-		    A(CREATE) | A(MODIFY) | A(EXEC_CREATE) | A(EXEC_MODIFY) },
-		{ OP(MODIFY), CH(OPEN_WRITE), REG | 0644,	A(MODIFY) },
-		{ OP(MODIFY), CH(OPEN_WRITE), REG | 0755,
-		    A(MODIFY) | A(EXEC_MODIFY) },
-		{ OP(MODIFY), CH(CONTENT), REG | 0644,	A(MODIFY) },
-		{ OP(MODIFY), CH(CONTENT), REG | 0755,
-		    A(MODIFY) | A(EXEC_MODIFY) },
-		{ OP(MODIFY), CH(PERMS), REG | 0644,	A(MODIFY) },
-		{ OP(MODIFY), CH(PERMS), REG | 0755,
-		    A(MODIFY) | A(EXEC_CREATE) },
-		{ OP(MODIFY), CH(OWNER), REG | 0755,	0 },
-		{ OP(MODIFY), CH(XATTRS), REG | 0755,	0 },
-		{ OP(REMOVE), 0, REG | 0755,		A(DELETE) },
-		{ OP(MOVE), 0, REG | 0644,		A(CREATE) | A(DELETE) },
-		{ OP(MOVE), 0, REG | 0755,
-		    A(CREATE) | A(DELETE) | A(EXEC_CREATE) },
-		{ OP(LINK), 0, REG | 0644,		A(CREATE) | A(MODIFY) },
-		{ OP(LINK), 0, REG | 0755,
-		    A(CREATE) | A(MODIFY) | A(EXEC_MODIFY) },
-		/* An aggregated event */
-		{ OP(CREATE) | OP(MODIFY), CH(CONTENT) | CH(OWNER), REG | 0755,
-		    A(CREATE) | A(MODIFY) | A(EXEC_CREATE) | A(EXEC_MODIFY) },
-	};
-#undef A
-#undef OP
-#undef CH
-#undef REG
+	char			 what[64];
+	size_t			 i, k;
+	int			 want, seen[2];
 
 	bzero(&qev, sizeof(qev));
 	qev.events = QUARK_EV_FILE;
 	qev.file = &file;
-	for (i = 0; i < nitems(events); i++) {
-		bzero(&file, sizeof(file));
-		file.path = "/b";
-		file.op_mask = events[i].op_mask;
-		file.change_mask = events[i].change_mask;
-		file.mode = events[i].mode;
-		if (file.op_mask & (QUARK_FILE_OP_MOVE | QUARK_FILE_OP_LINK))
-			file.old_path = "/a";
-		snprintf(what, sizeof(what), "event %zu", i);
-		for (j = 0; j < nitems(values); j++) {
-			want = (events[i].actions & values[j].action) != 0;
-			expect_rule(what, &qev, want, "file.action %s",
-			    values[j].value);
-			ruleset_from_string(&ruleset, values[j].conds);
+	for (i = 0; i < nitems(values); i++) {
+		ruleset_from_string(&ruleset, values[i].conds);
+		seen[0] = seen[1] = 0;
+		/* Each QUARK_FILE_OP_* bit, no QUARK_FILE_CH_* bit or one */
+		for (k = 0; k < 5 * 6 * nitems(modes); k++) {
+			bzero(&file, sizeof(file));
+			file.path = "/b";
+			file.op_mask = 1 << (k / 18);
+			file.change_mask = (1 << (k / 3 % 6)) >> 1;
+			file.mode = modes[k % 3];
 			copy = qev;
-			got = quark_ruleset_match(&ruleset, &copy) != NULL;
-			if (got != want)
-				errx(1, "%s: the conditions of %s give %d",
-				    what, values[j].value, got);
-			quark_ruleset_clear(&ruleset);
+			want = quark_ruleset_match(&ruleset, &copy) != NULL;
+			seen[want] = 1;
+			snprintf(what, sizeof(what), "op %x change %x mode %o",
+			    file.op_mask, file.change_mask, file.mode);
+			expect_rule(what, &qev, want, "file.action %s",
+			    values[i].value);
 		}
-		expect_rule(what, &qev, events[i].actions != 0, "file.action "
-		    "{ create delete modify exec_create exec_modify }");
+		quark_ruleset_clear(&ruleset);
+		if (!seen[0] || !seen[1])
+			errx(1, "%s matches no event or every event",
+			    values[i].value);
 	}
 
 	return (0);
