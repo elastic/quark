@@ -236,6 +236,13 @@ The short name of the image of the process container, the last component of
 .Cm container.image.full_name ,
 as in
 .Dq container.image.name nginx .
+The ECS output writes the full name in
+.Cm container.image.name ,
+so a value copied from the
+.Cm container.image.name
+of an event goes into a
+.Cm container.image.full_name
+rule.
 .It Cm container.image.full_name Ar name
 The registry and the repository path of the image of the process container,
 as in
@@ -245,6 +252,15 @@ The ECS output writes this value as
 .It Cm container.image.tag Ar tag
 The tag of the image of the process container, as in
 .Dq container.image.tag 1.25 .
+The Go binding gives the tag
+.Ql latest
+to an image without a tag.
+An image with a digest and no tag gets
+.Ql latest
+too:
+.Ql nginx@sha256:0123...
+has the tag
+.Ql latest .
 .It Cm poison Ar N
 The process has the poison tag
 .Ar N .
@@ -300,23 +316,35 @@ For the image
 .It Cm container.image.tag Ta Ql 1.25
 .El
 .Pp
-quark does not parse an image.
-An image part has a value only when a program gives the part to
+A program gives the parts to
 .Fn quark_container_create_with_image
 or
 .Fn quark_container_set_image .
 The Go binding parses each image as the container runtimes do and gives
 the parts.
-The Go binding gives the tag
-.Ql latest
-to an image without a tag.
-quark-kube-talker gives no full name.
-quark-kube-talker splits the last component of an image like
-.Ql registry.k8s.io/pause:3.9
-into the short name
-.Ql pause
-and the tag
-.Ql 3.9 .
+.Pp
+With quark-kube-talker, quark splits the image itself, when the container
+has no part yet.
+The split takes the last component of the image, after the last
+.Sq / ,
+and cuts the component at the first
+.Sq \&: .
+The split never gives a full name.
+The split does not cut off a digest.
+An image without a
+.Sq /
+gets no parts.
+An image without a tag in the last component gets no parts.
+Some images and the parts from the split:
+.Bl -column "docker.io/library/nginx:1.25@sha256:0123" "nginx@sha256" "Tag"
+.It Sy Image Ta Sy Name Ta Sy Tag
+.It Ql registry.k8s.io/pause:3.9 Ta Ql pause Ta Ql 3.9
+.It Ql docker.io/library/nginx@sha256:0123 Ta Ql nginx@sha256 Ta Ql 0123
+.It Ql docker.io/library/nginx:1.25@sha256:0123 Ta Ql nginx Ta Ql 1.25@sha256:0123
+.It Ql nginx:1.25 Ta none Ta none
+.It Ql registry.example:5000/app Ta none Ta none
+.El
+.Pp
 A container without a value for a part does not match a rule on the part,
 not even
 .Dq container.image.tag * .

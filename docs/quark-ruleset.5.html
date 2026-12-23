@@ -225,7 +225,10 @@ pass on any</pre>
     <var class="Ar">name</var></dt>
   <dd>The short name of the image of the process container, the last component
       of <code class="Cm">container.image.full_name</code>, as in
-      &#x201C;container.image.name nginx&#x201D;.</dd>
+      &#x201C;container.image.name nginx&#x201D;. The ECS output writes the full
+      name in <code class="Cm">container.image.name</code>, so a value copied
+      from the <code class="Cm">container.image.name</code> of an event goes
+      into a <code class="Cm">container.image.full_name</code> rule.</dd>
   <dt id="container.image.full_name"><a class="permalink" href="#container.image.full_name"><code class="Cm">container.image.full_name</code></a>
     <var class="Ar">name</var></dt>
   <dd>The registry and the repository path of the image of the process
@@ -235,7 +238,12 @@ pass on any</pre>
   <dt id="container.image.tag"><a class="permalink" href="#container.image.tag"><code class="Cm">container.image.tag</code></a>
     <var class="Ar">tag</var></dt>
   <dd>The tag of the image of the process container, as in
-      &#x201C;container.image.tag 1.25&#x201D;.</dd>
+      &#x201C;container.image.tag 1.25&#x201D;. The Go binding gives the tag
+      &#x2018;<code class="Li">latest</code>&#x2019; to an image without a tag.
+      An image with a digest and no tag gets
+      &#x2018;<code class="Li">latest</code>&#x2019; too:
+      &#x2018;<code class="Li">nginx@sha256:0123...</code>&#x2019; has the tag
+      &#x2018;<code class="Li">latest</code>&#x2019;.</dd>
   <dt id="poison"><a class="permalink" href="#poison"><code class="Cm">poison</code></a>
     <var class="Ar">N</var></dt>
   <dd>The process has the poison tag <var class="Ar">N</var>.</dd>
@@ -284,21 +292,54 @@ pass on any</pre>
     <td>&#x2018;<code class="Li">1.25</code>&#x2019;</td>
   </tr>
 </table>
-<p class="Pp" id="quark_container_create_with_image">quark does not parse an
-    image. An image part has a value only when a program gives the part to
+<p class="Pp" id="quark_container_create_with_image">A program gives the parts
+    to
     <a class="permalink" href="#quark_container_create_with_image"><code class="Fn">quark_container_create_with_image</code></a>()
     or
     <a class="permalink" href="#quark_container_set_image"><code class="Fn" id="quark_container_set_image">quark_container_set_image</code></a>().
     The Go binding parses each image as the container runtimes do and gives the
-    parts. The Go binding gives the tag
-    &#x2018;<code class="Li">latest</code>&#x2019; to an image without a tag.
-    quark-kube-talker gives no full name. quark-kube-talker splits the last
-    component of an image like
-    &#x2018;<code class="Li">registry.k8s.io/pause:3.9</code>&#x2019; into the
-    short name &#x2018;<code class="Li">pause</code>&#x2019; and the tag
-    &#x2018;<code class="Li">3.9</code>&#x2019;. A container without a value for
-    a part does not match a rule on the part, not even
-    &#x201C;container.image.tag *&#x201D;.</p>
+    parts.</p>
+<p class="Pp">With quark-kube-talker, quark splits the image itself, when the
+    container has no part yet. The split takes the last component of the image,
+    after the last &#x2018;/&#x2019;, and cuts the component at the first
+    &#x2018;:&#x2019;. The split never gives a full name. The split does not cut
+    off a digest. An image without a &#x2018;/&#x2019; gets no parts. An image
+    without a tag in the last component gets no parts. Some images and the parts
+    from the split:</p>
+<table class="Bl-column">
+  <tr id="Image">
+    <td><a class="permalink" href="#Image"><b class="Sy">Image</b></a></td>
+    <td><a class="permalink" href="#Name"><b class="Sy" id="Name">Name</b></a></td>
+    <td><a class="permalink" href="#Tag"><b class="Sy" id="Tag">Tag</b></a></td>
+  </tr>
+  <tr>
+    <td>&#x2018;<code class="Li">registry.k8s.io/pause:3.9</code>&#x2019;</td>
+    <td>&#x2018;<code class="Li">pause</code>&#x2019;</td>
+    <td>&#x2018;<code class="Li">3.9</code>&#x2019;</td>
+  </tr>
+  <tr>
+    <td>&#x2018;<code class="Li">docker.io/library/nginx@sha256:0123</code>&#x2019;</td>
+    <td>&#x2018;<code class="Li">nginx@sha256</code>&#x2019;</td>
+    <td>&#x2018;<code class="Li">0123</code>&#x2019;</td>
+  </tr>
+  <tr>
+    <td>&#x2018;<code class="Li">docker.io/library/nginx:1.25@sha256:0123</code>&#x2019;</td>
+    <td>&#x2018;<code class="Li">nginx</code>&#x2019;</td>
+    <td>&#x2018;<code class="Li">1.25@sha256:0123</code>&#x2019;</td>
+  </tr>
+  <tr>
+    <td>&#x2018;<code class="Li">nginx:1.25</code>&#x2019;</td>
+    <td>none</td>
+    <td>none</td>
+  </tr>
+  <tr>
+    <td>&#x2018;<code class="Li">registry.example:5000/app</code>&#x2019;</td>
+    <td>none</td>
+    <td>none</td>
+  </tr>
+</table>
+<p class="Pp">A container without a value for a part does not match a rule on
+    the part, not even &#x201C;container.image.tag *&#x201D;.</p>
 </section>
 <section class="Ss">
 <h2 class="Ss" id="File_event_classes"><a class="permalink" href="#File_event_classes">File

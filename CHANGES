@@ -741,9 +741,16 @@ Changes from 0.12 to 0.13
     container.image.full_name is docker.io/library/nginx and
     container.image.tag is 1.25. Each field takes a value list and one *
     as a wildcard, as in "container.image.tag 1.*". container.image
-    still matches the image as given. quark does not parse an image. A
-    program gives the parts of the image. The Go binding gives the parts
-    of every image that parses. quark-kube-talker gives no full name. A
+    still matches the image as given. A program gives the parts of the
+    image to quark_container_create_with_image() or
+    quark_container_set_image(). The Go binding gives the parts of every
+    image that parses. With quark-kube-talker, quark splits the last
+    component of the image at the first ":", as before:
+    registry.k8s.io/pause:3.9 gives the name pause and the tag 3.9. The
+    split never gives a full name. The split needs a "/" in the image
+    and a tag in the last component, so nginx:1.25 gets no parts. The
+    split does not cut off a digest:
+    docker.io/library/nginx@sha256:0123 gives the name nginx@sha256. A
     container without a value for a field does not match the field, not
     even with *. Only the ebpf backend supports container.image.name,
     container.image.full_name and container.image.tag. The kprobe and
