@@ -59,7 +59,7 @@ static int	is_text_field(u64);
 %token PASS DROP POISON ON ANY STRING TAG EXCEPT
 %token PROCESS_PID PROCESS_PPID PROCESS_UID PROCESS_GID PROCESS_SID
 %token PROCESS_EXE FILE_PATH FILE_EXEC_CHANGE EVENT_SCOPE
-%token POD_NAME CONTAINER_IMAGE
+%token POD_NAME POD_NAMESPACE CONTAINER_IMAGE
 
 %%
 grammar:	/* empty  */
@@ -236,6 +236,8 @@ valuefield:	PROCESS_PID {
 			$$.rf.code = QUARK_RF_EVENT_SCOPE;
 		} | POD_NAME {
 			$$.rf.code = QUARK_RF_POD_NAME;
+		} | POD_NAMESPACE {
+			$$.rf.code = QUARK_RF_POD_NAMESPACE;
 		} | CONTAINER_IMAGE {
 			$$.rf.code = QUARK_RF_CONTAINER_IMAGE;
 		} | POISON {
@@ -323,6 +325,7 @@ fieldname:	POISON
 		| FILE_EXEC_CHANGE
 		| EVENT_SCOPE
 		| POD_NAME
+		| POD_NAMESPACE
 		| CONTAINER_IMAGE
 		;
 
@@ -401,6 +404,7 @@ value_from_string(struct quark_parser_ctx *ctx, u64 code, const char *str,
 	case QUARK_RF_EXE:		/* FALLTHROUGH */
 	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
 	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
+	case QUARK_RF_POD_NAMESPACE:	/* FALLTHROUGH */
 	case QUARK_RF_CONTAINER_IMAGE:
 		/* Copied by quark_rule_match_field_list() */
 		rf->wild.pre = (char *)str;
@@ -471,6 +475,7 @@ is_text_field(u64 code)
 	case QUARK_RF_EXE:		/* FALLTHROUGH */
 	case QUARK_RF_FILEPATH:		/* FALLTHROUGH */
 	case QUARK_RF_POD_NAME:		/* FALLTHROUGH */
+	case QUARK_RF_POD_NAMESPACE:	/* FALLTHROUGH */
 	case QUARK_RF_CONTAINER_IMAGE:
 		return (1);
 	default:
@@ -524,6 +529,7 @@ static struct keyword {
 	{ "file.exec_change",	FILE_EXEC_CHANGE },
 	{ "event.scope",	EVENT_SCOPE },
 	{ "pod.name",		POD_NAME },
+	{ "pod.namespace",	POD_NAMESPACE },
 	{ "container.image",	CONTAINER_IMAGE },
 };
 
