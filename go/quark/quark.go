@@ -106,6 +106,12 @@ type Proc struct {
 	NetInonum       uint32
 	EntityID        string
 	Valid           bool
+	// Interactive is ECS process.interactive: the controlling terminal
+	// is a pseudo terminal, a virtual console or a serial line, see
+	// quark_process_interactive() in quark_queue_get_event(3). Without
+	// the process data it is false, like the other members, so check
+	// Valid before reading false as no terminal.
+	Interactive bool
 }
 
 // Exit carries data on the exit behavior of the process. Only valid if `Valid` is set.
@@ -913,6 +919,7 @@ func processFromC(cProcess *C.struct_quark_process) Process {
 
 	process.Pid = uint32(cProcess.pid)
 	if cProcess.flags&C.QUARK_F_PROC != 0 {
+		interactive := C.quark_process_interactive(cProcess) == 1
 		process.Proc = Proc{
 			CapInheritable:  uint64(cProcess.proc_cap_inheritable),
 			CapPermitted:    uint64(cProcess.proc_cap_permitted),
@@ -939,6 +946,7 @@ func processFromC(cProcess *C.struct_quark_process) Process {
 			NetInonum:       uint32(cProcess.proc_net_inonum),
 			EntityID:        C.GoString(&cProcess.proc_entity_id[0]),
 			Valid:           true,
+			Interactive:     interactive,
 		}
 	}
 	if cProcess.flags&C.QUARK_F_EXIT != 0 {

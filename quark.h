@@ -72,6 +72,8 @@ void			 quark_process_iter_init(struct quark_process_iter *,
 			     struct quark_queue *);
 const struct quark_process *quark_process_iter_next(struct quark_process_iter *);
 const struct quark_process *quark_process_lookup(struct quark_queue *, int);
+int			 quark_process_interactive(
+			     const struct quark_process *);
 void			 quark_cmdline_iter_init(struct quark_cmdline_iter *,
 			     const char *, size_t);
 const char		*quark_cmdline_iter_next(struct quark_cmdline_iter *);
@@ -110,12 +112,13 @@ int			 quark_can_aggregate_file(struct quark_queue *,
 int			 quark_can_aggregate_tty(struct quark_queue *,
 			     struct raw_event *, struct raw_event *);
 
-/* quark.c: These are exported for testing only */
+/* quark.c: Not in the API, used by the tests and other files */
 struct cJSON;
 void		 quark_queue_init_bare(struct quark_queue *);
 int		 parse_container_cgroup(const char *, char *, size_t);
 int		 cgroup_is_host(const char *);
 const char	*process_container_id(struct quark_process *);
+const char	*process_name(const struct quark_process *, char *, size_t);
 void		 process_set_cgroup(struct quark_process *, char **);
 void		 link_container_data(struct quark_queue *,
 		     struct quark_process *);

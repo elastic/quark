@@ -22,6 +22,21 @@ static const struct rule_field_word scope_words[] = {
 	{ NULL,		0 }
 };
 
+/* The values of process.operation, each an event bit */
+static const struct rule_field_word operation_words[] = {
+	{ "fork",	QUARK_EV_FORK },
+	{ "exec",	QUARK_EV_EXEC },
+	{ "exit",	QUARK_EV_EXIT },
+	{ NULL,		0 }
+};
+
+/* The values of process.interactive, see quark_process_interactive() */
+static const struct rule_field_word interactive_words[] = {
+	{ "true",	1 },
+	{ "false",	0 },
+	{ NULL,		0 }
+};
+
 /*
  * The fields of a rule, one entry per QUARK_RF_* code. The parser, the
  * checks of a value and the checks of the backends at queue open read the
@@ -72,6 +87,14 @@ const struct rule_field_def rule_field_defs[] = {
 	    0, NULL },
 	{ QUARK_RF_POD_NAMESPACE,	"pod.namespace",	RFK_WILD,
 	    0, NULL },
+	{ QUARK_RF_PROCESS_OPERATION,	"process.operation",	RFK_WORD,
+	    RFF_KPROBE, operation_words },
+	{ QUARK_RF_PROCESS_COMM,	"process.comm",		RFK_WILD,
+	    RFF_KPROBE | RFF_COMM, NULL },
+	{ QUARK_RF_PROCESS_NAME,	"process.name",		RFK_WILD,
+	    RFF_KPROBE, NULL },
+	{ QUARK_RF_PROCESS_INTERACTIVE,	"process.interactive",	RFK_WORD,
+	    RFF_KPROBE, interactive_words },
 	{ 0 }
 };
 
@@ -101,6 +124,25 @@ rule_field_def_by_name(const char *name)
 	}
 
 	return (NULL);
+}
+
+/*
+ * If a text value of the field is short enough to ever match. An RFF_COMM
+ * value has at most RULE_COMM_MAX bytes besides a *, the length of a task
+ * name. A NULL text fits, the check of the value rejects it.
+ */
+int
+rule_field_text_fits(const struct rule_field_def *def, const char *text)
+{
+	size_t	len;
+
+	if (!(def->flags & RFF_COMM) || text == NULL)
+		return (1);
+	len = strlen(text);
+	if (strchr(text, '*') != NULL)
+		len--;
+
+	return (len <= RULE_COMM_MAX);
 }
 
 void
@@ -245,6 +287,8 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
     struct quark_event *qev)
 {
 	const struct quark_process	*qp;
+	const char			*name;
+	char				 name_buf[NAME_MAX + 1];
 
 	qp = qev->process;
 
@@ -273,6 +317,18 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		if (qp != NULL)
 			return (!strcmp(field->comm, qp->comm));
 		break;
+	case QUARK_RF_PROCESS_COMM:
+		if (qp != NULL && qp->comm[0] != 0)
+			return (path_match(field, qp->comm));
+		break;
+	case QUARK_RF_PROCESS_NAME:
+		if (qp != NULL && (name = process_name(qp, name_buf,
+		    sizeof(name_buf))) != NULL)
+			return (path_match(field, name));
+		break;
+	case QUARK_RF_PROCESS_INTERACTIVE:
+		/* -1 without QUARK_F_PROC matches neither value */
+		return (quark_process_interactive(qp) == (int)field->id);
 	case QUARK_RF_FILEPATH:
 		if (qev->file != NULL)
 			return (path_match(field, qev->file->path));
@@ -302,6 +358,9 @@ quark_rule_field_match(struct quark_rule *rule, struct quark_rule_field *field,
 		break;
 	case QUARK_RF_EVENT_SCOPE:
 		return ((int)field->id == event_scope(qev));
+	case QUARK_RF_PROCESS_OPERATION:
+		/* An aggregated event has several, each one matches */
+		return ((qev->events & field->id) != 0);
 	case QUARK_RF_POISON:
 		if (qp != NULL)
 			return (qp->poison_tag == field->poison_tag);
@@ -618,6 +677,8 @@ rule_field_validate(struct quark_rule_field *rf)
 			return (errno = EINVAL, -1);
 		break;
 	case RFK_WILD:
+		if (!rule_field_text_fits(def, rf->wild.pre))
+			return (errno = EINVAL, -1);
 		if (wild_init(&rf->wild) == -1)
 			return (-1);
 		break;

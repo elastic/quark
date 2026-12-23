@@ -2126,6 +2126,43 @@ process_container_id(struct quark_process *qp)
 	return (qp->container_id);
 }
 
+#define EXE_DELETED	" (deleted)"
+
+/*
+ * The file name of the executable, its last component, or NULL without an
+ * executable, as for a kernel thread. Unlike comm it is never cut short.
+ * The kernel ends the path in /proc/<pid>/exe with " (deleted)" when the
+ * file was removed, the name drops one such suffix if text is left before
+ * it: "/usr/sbin/sshd (deleted)" gives sshd. The name points into qp->exe,
+ * or into buf without the suffix. A name that doesn't fit in size bytes
+ * keeps the suffix, with NAME_MAX + 1 bytes every file name fits.
+ */
+const char *
+process_name(const struct quark_process *qp, char *buf, size_t size)
+{
+	const char	*name;
+	size_t		 len, keep;
+
+	if (qp->exe == NULL)
+		return (NULL);
+	if ((name = strrchr(qp->exe, '/')) != NULL)
+		name++;
+	else
+		name = qp->exe;
+	if (*name == 0)
+		return (NULL);
+	len = strlen(name);
+	if (len <= strlen(EXE_DELETED))
+		return (name);
+	keep = len - strlen(EXE_DELETED);
+	if (strcmp(name + keep, EXE_DELETED) || keep >= size)
+		return (name);
+	memcpy(buf, name, keep);
+	buf[keep] = 0;
+
+	return (buf);
+}
+
 /*
  * Reset the data derived from qp->cgroup. link_container_data() relinks
  * the container lazily.
@@ -3121,6 +3158,25 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 }
 #undef PF
 #undef P
+
+/*
+ * 1 if the controlling terminal of the process is a pseudo terminal, major
+ * 136 to 143, or a virtual console, major 4 minor 0 to 63, or a serial
+ * line, major 4 minor 64 to 255. 0 if not or without a terminal, -1 without
+ * QUARK_F_PROC. ECS process.interactive and the rule field use it.
+ */
+int
+quark_process_interactive(const struct quark_process *qp)
+{
+	if (qp == NULL || !(qp->flags & QUARK_F_PROC))
+		return (-1);
+	if (qp->proc_tty_major >= 136 && qp->proc_tty_major <= 143)
+		return (1);
+	if (qp->proc_tty_major == 4 && qp->proc_tty_minor <= 255)
+		return (1);
+
+	return (0);
+}
 
 /* User facing version of process_cache_lookup() */
 const struct quark_process *

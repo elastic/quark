@@ -400,6 +400,11 @@ value_from_string(struct quark_parser_ctx *ctx,
 		yyerror(ctx, "bad %s: %s", def->name, str);
 		return (-1);
 	case RFK_WILD:
+		if (!rule_field_text_fits(def, str)) {
+			yyerror(ctx, "bad %s: %s: a task name has at most "
+			    "%zu bytes", def->name, str, RULE_COMM_MAX);
+			return (-1);
+		}
 		/* Copied by quark_rule_match_field_list() */
 		rf->wild.pre = (char *)str;
 		return (0);

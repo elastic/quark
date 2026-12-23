@@ -2,12 +2,18 @@
 .Dt QUARK_QUEUE_GET_EVENT 3
 .Os
 .Sh NAME
-.Nm quark_queue_get_event
+.Nm quark_queue_get_event ,
+.Nm quark_process_interactive ,
+.Nm quark_tag_name
 .Nd main quark driver
 .Sh SYNOPSIS
 .In quark.h
 .Ft const struct quark_event *
 .Fn quark_queue_get_event "struct quark_queue *qq"
+.Ft int
+.Fn quark_process_interactive "const struct quark_process *qp"
+.Ft const char *
+.Fn quark_tag_name "u64 tag"
 .Sh DESCRIPTION
 .Nm
 returns a pointer to the next
@@ -319,6 +325,23 @@ must run in the initial time namespace, elsewhere the start times in
 differ from those of events.
 If the boot id can't be read a warning is printed, the id is then only unique
 within one host and boot.
+.Pp
+.Fn quark_process_interactive "qp"
+returns 1 if the controlling terminal of
+.Fa qp ,
+in
+.Em proc_tty_major
+and
+.Em proc_tty_minor ,
+is a pseudo terminal, major 136 to 143, or a virtual console or serial
+line, major 4 and minor 0 to 255, the ECS
+.Em process.interactive .
+It returns 0 for another terminal or none, and \-1 if
+.Fa qp
+is
+.Dv NULL
+or has no
+.Dv QUARK_F_PROC .
 .It Dv QUARK_F_EXIT
 .Em exit_code
 and
@@ -336,6 +359,18 @@ is valid.
 .It Dv QUARK_F_FILENAME
 .Em filename
 is valid.
+For a process read from
+.Pa /proc ,
+or a fork of one before an exec, it can end in
+.Dq " (deleted)"
+when the file was removed after the process started.
+ECS
+.Em process.name
+and the
+.Cm process.name
+field of
+.Xr quark-ruleset 5
+never have it.
 .It Dv QUARK_F_CMDLINE
 .Em cmdline
 and

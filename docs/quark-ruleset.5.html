@@ -86,6 +86,63 @@ pass on any</pre>
       /usr/bin/dash&#x201D; where <span class="Pa">/bin/sh</span> links to dash.
       The kprobe backend reports the path given to
       <a class="Xr" href="https://linux.die.net/man/2/execve">execve(2)</a>.</dd>
+  <dt id="process.operation"><a class="permalink" href="#process.operation"><code class="Cm">process.operation</code></a>
+    <var class="Ar">fork</var> | <var class="Ar">exec</var> |
+    <var class="Ar">exit</var></dt>
+  <dd>The event reports a fork, an exec or an exit of the process. An aggregated
+      event matches each of its operations, so the event of a process that
+      forked, executed a program and exited matches all three. An event with
+      none of them, like a file event or a change of the process ids alone, does
+      not match. The processes found in <span class="Pa">/proc</span> when the
+      queue opens have no operation, see
+      <a class="Sx" href="#The_existing_processes">The existing processes</a>:
+      there &#x201C;drop on process.operation { fork exec exit }&#x201D; matches
+      nothing, and the rules after it are evaluated.</dd>
+  <dt id="process.comm"><a class="permalink" href="#process.comm"><code class="Cm">process.comm</code></a>
+    <var class="Ar">name</var></dt>
+  <dd>The task name of the process, at most 15 bytes, which
+      <a class="Xr" href="https://linux.die.net/man/2/execve">execve(2)</a> sets from the file name
+      of the program and the process can change, as in &#x201C;process.comm
+      sshd&#x201D;. A program run through a symbolic link has the name of the
+      link: <span class="Pa">/bin/sh</span> linked to busybox runs as sh, so
+      &#x201C;process.comm sh&#x201D; matches it. A kernel thread has a task
+      name too, as in &#x201C;process.comm kworker/*&#x201D;. A value with more
+      than 15 bytes besides a &#x2018;*&#x2019; would never match and fails to
+      load.</dd>
+  <dt id="process.name"><a class="permalink" href="#process.name"><code class="Cm">process.name</code></a>
+    <var class="Ar">name</var></dt>
+  <dd>The file name of the executable of the process, the last component of
+      <code class="Cm">process.exe</code>, as in &#x201C;process.name
+      sshd&#x201D;. The value is compared with the file name only, which has no
+      &#x2018;/&#x2019;, so a value with a &#x2018;/&#x2019; loads but never
+      matches: &#x201C;process.name busybox&#x201D; matches
+      <span class="Pa">/bin/busybox</span>, and &#x201C;process.name
+      /bin/busybox&#x201D; matches nothing. Unlike the task name, the name is
+      never cut at 15 bytes, and it is the name of the program, not of the link
+      that started it: <span class="Pa">/bin/sh</span> linked to busybox has the
+      name busybox and the task name sh. For a script it is the interpreter, and
+      with the kprobe backend it comes from the path given to
+      <a class="Xr" href="https://linux.die.net/man/2/execve">execve(2)</a>, as for
+      <code class="Cm">process.exe</code>. When the file was removed after the
+      process started, as by an upgrade, <code class="Cm">process.exe</code> of
+      a process read from <span class="Pa">/proc</span>, see
+      <a class="Sx" href="#The_existing_processes">The existing processes</a>,
+      or of a fork of one before an exec, can end in &#x201C; (deleted)&#x201D;,
+      and the name never has it: &#x201C;process.name sshd&#x201D; matches
+      <span class="Pa">/usr/sbin/sshd (deleted)</span>. A file whose name really
+      ends in &#x201C; (deleted)&#x201D; loses it in the name too. A process
+      without an executable, like a kernel thread, has no name.</dd>
+  <dt id="process.interactive"><a class="permalink" href="#process.interactive"><code class="Cm">process.interactive</code></a>
+    <var class="Ar">true</var> | <var class="Ar">false</var></dt>
+  <dd>Whether the controlling terminal of the process is a pseudo terminal, a
+      virtual console or a serial line, as in ECS
+      <i class="Em">process.interactive</i>, see
+      <a class="permalink" href="#quark_process_interactive"><code class="Fn" id="quark_process_interactive">quark_process_interactive</code></a>()
+      in
+      <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>.
+      A process without a terminal is <code class="Cm">false</code>, as in
+      &#x201C;drop on process.interactive false&#x201D;. Without the process
+      data, <code class="Dv">QUARK_F_PROC</code>, neither value matches.</dd>
   <dt id="file.path"><a class="permalink" href="#file.path"><code class="Cm">file.path</code></a>
     <var class="Ar">path</var></dt>
   <dd>The path of the file of a file event.</dd>
@@ -119,6 +176,7 @@ pass on any</pre>
   <dd>The process has the poison tag <var class="Ar">N</var>.</dd>
 </dl>
 <p class="Pp"><code class="Cm">process.exe</code>,
+    <code class="Cm">process.comm</code>, <code class="Cm">process.name</code>,
     <code class="Cm">file.path</code>, <code class="Cm">pod.name</code>,
     <code class="Cm">pod.namespace</code> and
     <code class="Cm">container.image</code> accept one &#x2018;*&#x2019;
@@ -226,13 +284,42 @@ pass on any</pre>
 <h1 class="Sh" id="EVALUATION"><a class="permalink" href="#EVALUATION">EVALUATION</a></h1>
 <p class="Pp">Quark evaluates the ruleset once for each event, in
     <a class="Xr" href="quark_queue_get_event.3.html">quark_queue_get_event(3)</a>.
-    A rule sees the aggregated event, where the fork, exec and exit of one
-    process can be one event, see
-    <a class="Xr" href="quark.7.html">quark(7)</a>. A queue opened with
-    <code class="Dv">QQ_BYPASS</code> does not evaluate the ruleset, see
+    A queue opened with <code class="Dv">QQ_BYPASS</code> does not evaluate the
+    ruleset, see
     <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>. The
     NOVA backend evaluates the rules in the kernel instead, see
     <a class="Sx" href="#BACKENDS">BACKENDS</a>.</p>
+<p class="Pp">A rule sees the aggregated event, where the fork, exec and exit of
+    one process can be one event, see
+    <a class="Xr" href="quark.7.html">quark(7)</a>. Such an event has the
+    executable that the process has after all of its operations. A fork and the
+    exec that follows it can be one event, with the new program. They are two
+    events, and the fork has the program of the parent, when:</p>
+<ul class="Bl-bullet">
+  <li>The queue has <code class="Dv">QQ_MIN_AGG</code>, see
+      <a class="Xr" href="quark_queue_open.3.html">quark_queue_open(3)</a>.</li>
+  <li id="hold_time">The exec comes after the fork was held for the
+      <a class="permalink" href="#hold_time"><i class="Em">hold_time</i></a> of
+      the queue, which is shorter on a busy queue.</li>
+  <li>With the EBPF backend, the process changes its ids or its session between
+      them, as sudo, su, sshd, service managers and terminal emulators do, or it
+      executes a set-user-ID or set-group-ID program, and then the fork can
+      already have the task name of that program.</li>
+  <li>The process has another event between them, like a file event.</li>
+</ul>
+<p class="Pp">So &#x201C;process.operation fork process.exe
+    /usr/bin/curl&#x201D; can miss a process that forks and executes curl, and
+    &#x201C;process.operation exec process.exe /usr/bin/curl&#x201D; is the way
+    to match the exec of curl.</p>
+<p class="Pp">The other way round, the one event of a short-lived process can
+    have its fork, its exec and its exit, so &#x201C;drop on process.operation
+    exit&#x201D; drops its fork and its exec too. A rule before it that passes
+    the forks and the execs keeps them, and only the exits that come without a
+    fork or an exec are dropped:</p>
+<div class="Bd Pp Bd-indent Li">
+<pre>pass on process.operation { fork exec }
+drop on process.operation exit</pre>
+</div>
 <section class="Ss">
 <h2 class="Ss" id="Order"><a class="permalink" href="#Order">Order</a></h2>
 <p class="Pp">The rules are evaluated from top to bottom, and a tag block where
@@ -353,8 +440,9 @@ drop on any</pre>
     the ruleset once for each process found in <span class="Pa">/proc</span>, on
     an event that has only the process, so that <code class="Cm">poison</code>
     rules mark those processes too. Nothing is delivered or dropped, and tags
-    are discarded. The event has no file, so <code class="Cm">file.path</code>
-    and <code class="Cm">file.exec_change</code> do not match. The order above
+    are discarded. The event has no file and no operation, so
+    <code class="Cm">file.path</code>, <code class="Cm">file.exec_change</code>
+    and <code class="Cm">process.operation</code> do not match. The order above
     applies: a <code class="Cm">pass</code> or <code class="Cm">drop</code> rule
     that matches before a <code class="Cm">poison</code> rule ends the
     evaluation for the process. The rules do not filter the processes that
@@ -492,7 +580,7 @@ drop on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 21, 2026</td>
+    <td class="foot-date">December 22, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>

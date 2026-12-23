@@ -28,7 +28,14 @@ struct quark_wild {
 	size_t	 post_len;
 };
 
-/* Rule Field */
+/*
+ * Rule Field. QUARK_RF_PROCESS_COMM and QUARK_RF_PROCESS_NAME take text in
+ * wild.pre, where one * is a wildcard, copied when the rule takes it. A
+ * QUARK_RF_PROCESS_COMM value with more than 15 bytes besides the * fails
+ * with EINVAL, a task name is never longer. QUARK_RF_PROCESS_OPERATION
+ * takes one of QUARK_EV_FORK, QUARK_EV_EXEC and QUARK_EV_EXIT in id,
+ * QUARK_RF_PROCESS_INTERACTIVE 1 or 0.
+ */
 struct quark_rule_field {
 	u64		 code;
 	union {

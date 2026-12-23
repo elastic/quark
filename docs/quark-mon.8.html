@@ -94,9 +94,20 @@ The <code class="Nm">quark-mon</code> program listens to all incoming
       <a class="permalink" href="#process.saved_group"><i class="Em" id="process.saved_group">process.saved_group</i></a>.
       The same goes for
       <a class="permalink" href="#process.parent"><i class="Em" id="process.parent">process.parent</i></a>
-      and the leaders of <code class="Fl">-e</code>. The tags of a ruleset, see
-      <code class="Fl">-r</code>, still affect event delivery, and the ECS JSON
-      omits them.</dd>
+      and the leaders of <code class="Fl">-e</code>.
+      <i class="Em">process.name</i> is the file name of the executable, the
+      last component of <i class="Em">process.executable</i>, not the task name,
+      and is left out for a process without an executable, like a kernel thread.
+      With the EBPF backend <span class="Pa">/bin/sh</span> linked to busybox
+      has the name busybox, and a script has the name of its interpreter. With
+      the kprobe backend <i class="Em">process.executable</i> of an exec is the
+      path given to <a class="Xr" href="https://linux.die.net/man/2/execve">execve(2)</a>, so the
+      name is sh, and the name of the script for a script. For a process read
+      from <span class="Pa">/proc</span> whose file was removed, or a fork of
+      one before an exec, <i class="Em">process.executable</i> can end in
+      &#x201C; (deleted)&#x201D;, but <i class="Em">process.name</i> never has
+      it. The tags of a ruleset, see <code class="Fl">-r</code>, still affect
+      event delivery, and the ECS JSON omits them.</dd>
   <dt id="e"><a class="permalink" href="#e"><code class="Fl">-e</code></a></dt>
   <dd>Include
       <a class="permalink" href="#proc_entry_leader"><i class="Em" id="proc_entry_leader">proc_entry_leader</i></a>
@@ -277,7 +288,7 @@ pass on any</pre>
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">December 15, 2026</td>
+    <td class="foot-date">December 18, 2026</td>
     <td class="foot-os">Linux</td>
   </tr>
 </table>
