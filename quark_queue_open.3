@@ -276,10 +276,9 @@ An aggregated event has the
 of its last event and the
 .Em old_mode
 of its first chmod.
-A chmod whose
+A chmod that changes whether the file is executable, or whose
 .Em old_mode
-differs in executable state from the one of the first chmod, or is
-unknown when the other is known, does not aggregate, so a change of an
+is unknown, does not aggregate with another chmod, so a change of an
 executable file is not hidden by a later chmod.
 ECS has no field for the mode before a change: the ECS output has
 .Em mode

@@ -4562,8 +4562,8 @@ t_file_chmod_old_mode(const struct test *t, struct quark_queue_attr *qa)
 	/*
 	 * Default aggregation, the group headed by a write: 0644->0600, then
 	 * another process makes it 0755, then 0755->0644 changes an
-	 * executable. Compared with the first chmod of the group, not with the
-	 * head, the last chmod must not merge.
+	 * executable. The mode is not executable in the head and after the
+	 * last chmod, but the last chmod must not merge.
 	 */
 	if (fchmod(fd, 0644) == -1)
 		err(1, "fchmod");
@@ -4589,6 +4589,37 @@ t_file_chmod_old_mode(const struct test *t, struct quark_queue_attr *qa)
 	    S_IFREG | 0600, S_IFREG | 0644);
 	drain_file_mode(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
 	    QUARK_FILE_CH_PERMS, path, S_IFREG | 0644, S_IFREG | 0755);
+
+	quark_queue_close(&qq);
+
+	/*
+	 * Default aggregation: 0644->0755, then another process makes it
+	 * 0644, then 0644->0755 again. Each chmod makes the file executable,
+	 * and a chmod that changes the executable state never merges with
+	 * another chmod: two events.
+	 */
+	if (fchmod(fd, 0644) == -1)
+		err(1, "fchmod");
+	if (quark_queue_open(&qq, &qa_agg) != 0)
+		err(1, "quark_queue_open");
+
+	if (chmod(path, 0755) == -1)
+		err(1, "chmod");
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0)
+		_exit(chmod(path, 0644) == -1);
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "child chmod failed");
+	if (chmod(path, 0755) == -1)
+		err(1, "chmod");
+
+	drain_file_mode(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_PERMS, path, S_IFREG | 0755, S_IFREG | 0644);
+	drain_file_mode(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_PERMS, path, S_IFREG | 0755, S_IFREG | 0644);
 
 	quark_queue_close(&qq);
 
