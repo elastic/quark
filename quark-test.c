@@ -3890,10 +3890,69 @@ t_file_open_by_handle(const struct test *t, struct quark_queue_attr *qa)
 }
 
 /*
+ * Both children use the same inherited file without opening it. Count the
+ * events per pid up to the parent's truncate, which also refills the file
+ * for the aggregation test. A duplicate must not hide a missing event.
+ */
+static void
+test_inherited_ftruncate(struct quark_queue *qq, int fd, u64 inode,
+    const char *path)
+{
+	const struct quark_event	*qev;
+	const struct quark_file		*qf;
+	pid_t				 kids[2];
+	int				 seen[nitems(kids)] = { 0 }, status;
+	size_t				 i;
+	u64				 start;
+
+	assert(pwrite(fd, "0123456789", 10, 0) == 10);
+	for (i = 0; i < nitems(kids); i++) {
+		if ((kids[i] = fork()) == -1)
+			err(1, "fork");
+		if (kids[i] == 0)
+			_exit(ftruncate(fd, 0) == 0 ? 0 : 1);
+	}
+	for (i = 0; i < nitems(kids); i++) {
+		if (waitpid(kids[i], &status, 0) == -1)
+			err(1, "waitpid");
+		if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+			errx(1, "inherited ftruncate failed for %d", kids[i]);
+	}
+	if (truncate(path, 10) == -1)
+		err(1, "truncate");
+
+	start = ns_clock();
+	for (;;) {
+		if (ns_clock() - start > MS_TO_NS(5000))
+			errx(1, "timeout waiting for parent truncate");
+		qev = drain_any(qq);
+		if (qev->events != QUARK_EV_FILE || qev->process == NULL)
+			continue;
+		qf = qev->file;
+		if (qf->inode != inode || strcmp(qf->path, path) != 0)
+			continue;
+		assert(qf->op_mask == QUARK_FILE_OP_MODIFY);
+		assert(qf->change_mask == QUARK_FILE_CH_CONTENT);
+		if (qev->process->pid == (u32)getpid()) {
+			if (qf->size != 10)
+				errx(1, "unexpected file event for parent");
+			break;
+		}
+		assert(qf->size == 0);
+		for (i = 0; i < nitems(kids); i++)
+			if (qev->process->pid == (u32)kids[i])
+				seen[i]++;
+	}
+	for (i = 0; i < nitems(kids); i++)
+		if (seen[i] != 1)
+			errx(1, "pid %d: %d ftruncate events, want 1",
+			    kids[i], seen[i]);
+}
+
+/*
  * Each way to truncate an existing file gives exactly one MODIFY + CONTENT
- * event with the size after the truncate. truncate(2) reaches do_truncate()
- * without a file, the vfs_truncate() probe reports it. The other three pass
- * a file to do_truncate() and must not pass vfs_truncate().
+ * event with the size after the truncate, even on kernels where ftruncate(2)
+ * calls both do_ftruncate() and do_truncate().
  */
 static int
 t_file_truncate(const struct test *t, struct quark_queue_attr *qa)
@@ -3945,7 +4004,26 @@ t_file_truncate(const struct test *t, struct quark_queue_attr *qa)
 		errx(1, "ftruncate: size is %llu, want 5",
 		    (unsigned long long)qf->size);
 
+	assert_no_bpf_state(&qq, "ftruncate");
+
+	if (ftruncate(fd, 0) == -1)
+		err(1, "ftruncate O_RDWR");
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_CONTENT, path);
+	assert(qf->size == 0);
+
+	assert(pwrite(fd, "012", 3, 0) == 3);
+	if ((fd2 = open(path, O_WRONLY)) == -1)
+		err(1, "open O_WRONLY");
+	if (ftruncate(fd2, 0) == -1)
+		err(1, "ftruncate O_WRONLY");
+	close(fd2);
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_CONTENT, path);
+	assert(qf->size == 0);
+
 	/* open(2) with O_WRONLY|O_TRUNC */
+	assert(pwrite(fd, "012", 3, 0) == 3);
 	if ((fd2 = open(path, O_WRONLY | O_TRUNC)) == -1)
 		err(1, "open O_WRONLY|O_TRUNC");
 	close(fd2);
@@ -3979,16 +4057,41 @@ t_file_truncate(const struct test *t, struct quark_queue_attr *qa)
 	old_xfsz = signal(SIGXFSZ, SIG_IGN);
 	if (truncate(path, 4096) != -1 || errno != EFBIG)
 		err(1, "truncate past RLIMIT_FSIZE");
+	if (ftruncate(fd, 4096) != -1 || errno != EFBIG)
+		err(1, "ftruncate past RLIMIT_FSIZE");
+	assert_no_bpf_state(&qq, "ftruncate past RLIMIT_FSIZE");
 	signal(SIGXFSZ, old_xfsz);
 	if (setrlimit(RLIMIT_FSIZE, &orig_rl) == -1)
 		err(1, "setrlimit");
 
-	/* Nothing else may come before the remove */
+	if ((fd2 = open(path, O_RDONLY)) == -1)
+		err(1, "open O_RDONLY");
+	if (ftruncate(fd2, 5) != -1)
+		errx(1, "ftruncate O_RDONLY succeeded");
+	close(fd2);
+	assert_no_bpf_state(&qq, "failed ftruncate");
+
+	test_inherited_ftruncate(&qq, fd, st.st_ino, path);
+
 	close(fd);
+	quark_queue_close(&qq);
+
+	/* With aggregation the content event replaces the size at open. */
+	qa->flags &= ~QQ_MIN_AGG;
+	qa->file_events = QQ_FE_DRIFT;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	if ((fd = open(path, O_WRONLY)) == -1)
+		err(1, "open O_WRONLY");
+	if (ftruncate(fd, 0) == -1)
+		err(1, "ftruncate");
+	close(fd);
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_OPEN_WRITE | QUARK_FILE_CH_CONTENT, path);
+	assert(qf->size == 0);
 	if (unlink(path) == -1)
 		err(1, "unlink");
 	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, path);
-
 	quark_queue_close(&qq);
 
 	return (0);

@@ -34,6 +34,8 @@ DECL_FUNC_RET(vfs_link);
 /* do_truncate */
 DECL_FUNC_ARG(do_truncate, filp);
 DECL_FUNC_RET(do_truncate);
+/* do_ftruncate */
+DECL_FUNC_RET(do_ftruncate);
 /* vfs_truncate */
 DECL_FUNC_ARG(vfs_truncate, path);
 DECL_FUNC_RET(vfs_truncate);
@@ -1486,7 +1488,7 @@ out:
     return 0;
 }
 
-static void do_truncate__exit(struct path *path, int ret)
+static void truncate__exit(struct path *path, int ret)
 {
     if (ret)
         goto out;
@@ -1498,6 +1500,82 @@ static void do_truncate__exit(struct path *path, int ret)
 
 out:
     return;
+}
+
+/*
+ * On COS 6.12.113+ ftruncate(2) succeeds without calling do_truncate().
+ * Save the file on entry to do_ftruncate(). If do_truncate() reports the
+ * same file first, consume the pending event here. A missed outer return
+ * can't suppress an O_TRUNC or a later ftruncate: the next entry replaces
+ * the state for this thread. The path is embedded in struct file.
+ */
+static void do_truncate__exit(struct path *path, int ret)
+{
+    struct ebpf_events_state *state;
+
+    state = ebpf_events_state__get(EBPF_EVENTS_STATE_FTRUNCATE);
+    if (!ret && state && state->truncate.path == path)
+        ebpf_events_state__del(EBPF_EVENTS_STATE_FTRUNCATE);
+    truncate__exit(path, ret);
+}
+
+static int do_ftruncate__enter(struct file *file)
+{
+    struct ebpf_events_state state = {};
+
+    preempt_disable();
+    if (file && !ebpf_events_is_trusted_pid()) {
+        state.truncate.path = path_from_file(file);
+        ebpf_events_state__set(EBPF_EVENTS_STATE_FTRUNCATE, &state);
+    } else {
+        ebpf_events_state__del(EBPF_EVENTS_STATE_FTRUNCATE);
+    }
+    preempt_enable();
+    return 0;
+}
+
+static int do_ftruncate__exit(int ret)
+{
+    struct ebpf_events_state *state;
+    struct path *path;
+
+    preempt_disable();
+    state = ebpf_events_state__get(EBPF_EVENTS_STATE_FTRUNCATE);
+    if (state) {
+        path = state->truncate.path;
+        ebpf_events_state__del(EBPF_EVENTS_STATE_FTRUNCATE);
+        // A missed inner kretprobe can leave its path behind.
+        state = ebpf_events_state__get(EBPF_EVENTS_STATE_TRUNCATE);
+        if (state && state->truncate.path == path)
+            ebpf_events_state__del(EBPF_EVENTS_STATE_TRUNCATE);
+        truncate__exit(path, ret);
+    }
+    preempt_enable();
+    return 0;
+}
+
+SEC("fentry/do_ftruncate")
+int BPF_PROG(fentry__do_ftruncate, struct file *file)
+{
+    return do_ftruncate__enter(file);
+}
+
+SEC("fexit/do_ftruncate")
+int BPF_PROG(fexit__do_ftruncate)
+{
+    return do_ftruncate__exit(FUNC_RET_READ(int, do_ftruncate));
+}
+
+SEC("kprobe/do_ftruncate")
+int BPF_KPROBE(kprobe__do_ftruncate, struct file *file)
+{
+    return do_ftruncate__enter(file);
+}
+
+SEC("kretprobe/do_ftruncate")
+int BPF_KRETPROBE(kretprobe__do_ftruncate, int ret)
+{
+    return do_ftruncate__exit(ret);
 }
 
 SEC("fexit/do_truncate")
@@ -1551,7 +1629,8 @@ out:
  * cachefiles_shorten_object() truncates the cache file with vfs_truncate().
  * That call overwrites the VFS_TRUNCATE state of a truncate(2), and its
  * do_truncate() without a file deletes the TRUNCATE state of an ftruncate(2).
- * Only the cache file is reported, fentry reports both. A depth count as for
+ * Without the do_ftruncate() hook only the cache file is reported in that
+ * case. The fentry probes report both. A depth count as for
  * link would need a probe at the syscall exit to reset it: after a missed
  * kretprobe it would stay up and lose every later truncate(2) of the thread.
  */
@@ -1587,7 +1666,7 @@ int BPF_PROG(fexit__vfs_truncate)
     preempt_disable();
     path = FUNC_ARG_READ(___type(path), vfs_truncate, path);
     ret  = FUNC_RET_READ(___type(ret), vfs_truncate);
-    do_truncate__exit(path, ret);
+    truncate__exit(path, ret);
     preempt_enable();
 
     return 0;
@@ -1606,7 +1685,7 @@ int BPF_KRETPROBE(kretprobe__vfs_truncate, int ret)
 
     path = state->vfs_truncate.path;
     ebpf_events_state__del(EBPF_EVENTS_STATE_VFS_TRUNCATE);
-    do_truncate__exit(path, ret);
+    truncate__exit(path, ret);
 
 out:
     preempt_enable();

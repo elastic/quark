@@ -619,3 +619,7 @@ Changes from 0.12 to 0.13
     a container without a pod and a pod without a namespace don't match.
     Only the ebpf backend supports pod.namespace, the kprobe and nova
     backends reject pod.namespace with ENOTSUP.
+  o QQ_FE_TRUNCATE now reports ftruncate(2) on kernels where it bypasses
+    do_truncate(), including Container-Optimized OS 6.12.113+. When the
+    kernel exposes do_ftruncate() with a file argument, Quark probes it
+    too and reports each successful change once.
