@@ -640,3 +640,12 @@ Changes from 0.12 to 0.13
     These files are never opened, so they gave no event. A FIFO, a
     device or a socket still gives none. Probes on the mknod and mknodat
     syscalls see the call, also when a 32-bit task makes it.
+  o The EBPF backend resolved the path of a disconnected dentry to the
+    mountpoint of its filesystem. open_by_handle_at(2) gives one for a
+    file whose dentry is not cached, and nothing links it to a
+    directory, so the event named the mountpoint, or /, as the file.
+    Such a path is now "(unreachable)", the mark getcwd(2) and mountinfo
+    use for a path the kernel can't name, in every path the backend
+    resolves: file events, the filename of an exec of such a file, and
+    the path of a file-backed mprotect event. quark_queue_open(3)
+    documents "(unreachable)".

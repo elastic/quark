@@ -133,6 +133,15 @@ ebpf_resolve_path_to_string(char *buf, struct path *path, const struct task_stru
 
         struct dentry *parent = BPF_CORE_READ(curr_dentry, d_parent);
         if (curr_dentry == parent || curr_dentry == BPF_CORE_READ(curr_vfsmount, mnt_root)) {
+            // Its own parent but not the root of its mount: a disconnected
+            // dentry, as open_by_handle_at(2) gives for a file whose dentry is
+            // not cached (d_obtain_alias()). Its name is "/" and nothing links
+            // it to a directory, the kernel can't name it either (d_path()
+            // stops there). Taking it for a mount root would report the
+            // mountpoint as the path of the file.
+            if (curr_dentry == parent && curr_dentry != BPF_CORE_READ(curr_vfsmount, mnt_root))
+                goto out_unreachable;
+
             struct mount *parent_mnt = BPF_CORE_READ(mnt, mnt_parent);
 
             // A mount with no parent is either the root of a mount namespace
@@ -226,6 +235,12 @@ ebpf_resolve_path_to_string(char *buf, struct path *path, const struct task_stru
     }
 
     return size + 1; // size does not include the \0
+
+out_unreachable:
+    // The mark of the kernel for a path it can't name, as getcwd(2) and
+    // mountinfo use: the event is kept and its path is not taken for a file.
+    __builtin_memcpy(buf, "(unreachable)", sizeof("(unreachable)"));
+    return sizeof("(unreachable)");
 
 out_err:
     buf[0] = '\0';

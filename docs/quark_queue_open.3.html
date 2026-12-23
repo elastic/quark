@@ -93,7 +93,17 @@
           skips a preempted fentry program for other tasks on that cpu, and a
           missed exit leaves the process cached. It is fentry only if the kprobe
           can't be attached, or kprobes are disabled in
-          <span class="Pa">/sys/kernel/debug/kprobes/enabled</span>.</dd>
+          <span class="Pa">/sys/kernel/debug/kprobes/enabled</span>.
+        <p class="Pp">A path that the kernel can't name is reported as
+            &#x201C;(unreachable)&#x201D;, the mark that
+            <a class="Lk" href="https://man7.org/linux/man-pages/man2/getcwd.2.html">getcwd(2)</a>
+            uses. The kernel can't name a file opened with
+            <a class="Lk" href="https://man7.org/linux/man-pages/man2/open_by_handle_at.2.html">open_by_handle_at(2)</a>
+            when the file was not in its cache. The path of a file event, the
+            filename of an exec and the path of a file-backed mprotect event are
+            then &#x201C;(unreachable)&#x201D;, which is not the path of a
+          file.</p>
+      </dd>
       <dt id="QQ_KPROBE"><a class="permalink" href="#QQ_KPROBE"><code class="Dv">QQ_KPROBE</code></a></dt>
       <dd>Use the KPROBE backend. Event times are CLOCK_MONOTONIC samples
           translated to CLOCK_BOOTTIME, since perf can not stamp them with
