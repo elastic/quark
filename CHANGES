@@ -548,6 +548,15 @@ Changes from 0.11 to 0.12
     The kprobe can still be skipped, much more rarely, while a task
     preempted on the same cpu is in a bpf(2) map call, and such an exit
     isn't counted as lost either.
+  o BREAKING: Container ids are now the bare hex id, the "<runtime>://"
+    prefix (as in "containerd://<id>") from kubernetes is stripped.
+    quark_container{} got a runtime member ("docker", "cri-o",
+    "containerd" or "unknown") and ContainerInfo in Go got Runtime. The
+    ids in events, lookups and ECS container.id lose the prefix, so
+    stored ids and joins on them need updating. Creating, looking up
+    and removing a container still take the prefixed form, so the ids
+    passed can stay as they are. Two ids that differ only in the prefix
+    are now the same container.
   o QQ_FILE got hard link events, a new file operation
     QUARK_FILE_OP_LINK with the new name in path and the linked file in
     old_path, from link(2) and linkat(2), also of an O_TMPFILE file. They
@@ -584,3 +593,8 @@ Changes from 0.12 to 0.13
     the pod spec. It is QUARK_PRIV_UNKNOWN when not known. ContainerInfo in go
     got a Privileged *bool. ECS events with container data carry
     container.security_context.privileged when known.
+  o With glibc 2.44, quark again knows the processes that were running
+    when the queue opened. Its fts no longer says which /proc entries
+    are directories, so the scrape skipped every process and the parents
+    and entry leaders of later processes were 0. The /proc scrape no
+    longer uses fts, so musl builds no longer need libfts.

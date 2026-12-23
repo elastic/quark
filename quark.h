@@ -827,7 +827,8 @@ struct quark_container {
 	TAILQ_HEAD(, quark_process)	 processes;	/* processes in this container */
 	int				 linked_by_id;	/* linked in container_id tree */
 	int				 linked_by_pod;	/* linked in pod tree */
-	char				*container_id;	/* unique id */
+	char				*container_id;	/* unique bare hex id, no runtime prefix */
+	const char			*runtime;	/* "docker", "cri-o", "containerd" or "unknown" */
 	struct quark_pod		*pod;		/* backpointer to owner */
 	char				*name;
 	char				*image;
