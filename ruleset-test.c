@@ -3871,7 +3871,7 @@ t_rule_file_target(const struct test *t, struct quark_queue_attr *qa)
 		{ OP(MOVE), "/tmp/b", "/etc/a",	"file.target /etc/a", 1 },
 		{ OP(LINK), "/etc/a", "/tmp/b",	"file.target /etc/*", 1 },
 		{ OP(LINK), "/tmp/b", "/etc/a",	"file.target /etc/*", 1 },
-		{ OP(MOVE), "/tmp/b", "/tmp/c",	"file.target { /etc/* /a }", 0 },
+		{ OP(MOVE), "/tmp/b", "/tmp/c",	"file.target { /a /etc* }", 0 },
 		/* An except line on file.target under /tmp skips each */
 		{ OP(MOVE), "/tmp/b", "/etc/a",	"file.target /tmp/*", 1 },
 		{ OP(LINK), "/tmp/b", "/etc/a",	"file.target /tmp/*", 1 },
