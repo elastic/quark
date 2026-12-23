@@ -172,63 +172,52 @@ int BPF_KRETPROBE(kretprobe__filename_unlinkat)
 
 static int mnt_want_write__enter(struct vfsmount *mnt)
 {
-    struct ebpf_events_state *state = NULL;
+    struct ebpf_events_state *state;
 
+    // Each state takes the mount for itself. A state that outlived its
+    // syscall, after a missed exit probe, must not keep the mount from the
+    // state of the operation that runs now.
+
+    // Certain filesystems (eg. overlayfs) call mnt_want_write
+    // multiple times during the same execution context.
+    // Only take into account the first invocation.
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_UNLINK);
-    if (state) {
-        // Certain filesystems (eg. overlayfs) call mnt_want_write
-        // multiple times during the same execution context.
-        // Only take into account the first invocation.
-        if (state->unlink.step != UNLINK_STATE_INIT)
-            goto out;
+    if (state && state->unlink.step == UNLINK_STATE_INIT) {
         state->unlink.mnt  = mnt;
         state->unlink.step = UNLINK_STATE_MOUNT_SET;
-        goto out;
     }
 
+    // The first invocation only, as for unlink
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_RENAME);
-    if (state) {
-        // Certain filesystems (eg. overlayfs) call mnt_want_write
-        // multiple times during the same execution context.
-        // Only take into account the first invocation.
-        if (state->rename.step != RENAME_STATE_INIT)
-            goto out;
+    if (state && state->rename.step == RENAME_STATE_INIT) {
         state->rename.mnt  = mnt;
         state->rename.step = RENAME_STATE_MOUNT_SET;
-        goto out;
     }
 
+    // The mount is the one of the new name, a link across mounts fails
+    // with EXDEV before vfs_link. Taken from each call outside vfs_link,
+    // so a retry of do_linkat (ESTALE, broken delegation), which looks
+    // both names up again, takes the mount of its new lookup. The calls
+    // of overlayfs are inside vfs_link, where depth is not 0.
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_LINK);
-    if (state) {
-        // The mount is the one of the new name, a link across mounts fails
-        // with EXDEV before vfs_link. Taken from each call outside vfs_link,
-        // so a retry of do_linkat (ESTALE, broken delegation), which looks
-        // both names up again, takes the mount of its new lookup. The calls
-        // of overlayfs are inside vfs_link, where depth is not 0.
-        if (state->link.step == LINK_STATE_PATHS_SET && state->link.depth > 0)
-            goto out;
+    if (state && !(state->link.step == LINK_STATE_PATHS_SET && state->link.depth > 0)) {
         state->link.mnt  = mnt;
         state->link.step = LINK_STATE_MOUNT_SET;
-        goto out;
     }
 
+    // Taken by each attempt: a failed vfs_create() (ESTALE, a broken
+    // delegation) resets the state to INIT for the retry. Not inside
+    // vfs_create(), where overlayfs calls it for the upper layer, nor
+    // again before vfs_create(): a state that outlived its syscall would
+    // take the upper mount of an overlayfs open(O_CREAT), which the check
+    // of vfs_create__exit() then passes. A retry after an ESTALE lookup
+    // keeps the first mount, and loses its event if it moved.
     state = ebpf_events_state__get(EBPF_EVENTS_STATE_MKNOD);
-    if (state) {
-        // Taken by each attempt: a failed vfs_create() (ESTALE, a broken
-        // delegation) resets the state to INIT for the retry. Not inside
-        // vfs_create(), where overlayfs calls it for the upper layer, nor
-        // again before vfs_create(): a state that outlived its syscall would
-        // take the upper mount of an overlayfs open(O_CREAT), which the check
-        // of vfs_create__exit() then passes. A retry after an ESTALE lookup
-        // keeps the first mount, and loses its event if it moved.
-        if (state->mknod.depth > 0 || state->mknod.step != MKNOD_STATE_INIT)
-            goto out;
+    if (state && state->mknod.depth == 0 && state->mknod.step == MKNOD_STATE_INIT) {
         state->mknod.mnt  = mnt;
         state->mknod.step = MKNOD_STATE_MOUNT_SET;
-        goto out;
     }
 
-out:
     return 0;
 }
 
