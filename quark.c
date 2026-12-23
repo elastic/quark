@@ -3775,6 +3775,12 @@ RB_PROTOTYPE(sproc_socket_by_inode, sproc_socket,
 RB_GENERATE(sproc_socket_by_inode, sproc_socket,
     entry_by_inode, sproc_socket_by_inode_cmp);
 
+/*
+ * Out of descriptors, the scrape can't read the processes that follow, and the
+ * open would succeed with a table that misses them, so it fails instead.
+ */
+#define SPROC_STARVED(_e)	((_e) == EMFILE || (_e) == ENFILE)
+
 static int
 sproc_status_line(struct quark_process *qp, const char *k, const char *v)
 {
@@ -4180,8 +4186,14 @@ sproc_pid(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode,
 	if (qp == NULL)
 		return (-1);
 
+	/*
+	 * The readers below open one file at a time, as status does, so out of
+	 * descriptors status fails first and the others need no check.
+	 */
 	if (sproc_status(qp, dfd) == 0 && sproc_stat(qp, dfd) == 0)
 		qp->flags |= QUARK_F_PROC;
+	else if (SPROC_STARVED(errno))
+		return (-1);
 	/* Fail silently, inonum is set to zero */
 	sproc_namespace(qp, "ns/uts", &qp->proc_uts_inonum, dfd);
 	sproc_namespace(qp, "ns/ipc", &qp->proc_ipc_inonum, dfd);
@@ -4389,7 +4401,7 @@ sproc_scrape_processes(struct quark_queue *qq, struct sproc_socket_by_inode *by_
 {
 	DIR		*dir;
 	struct dirent	*d;
-	int		 dfd, pid;
+	int		 dfd, pid, r, saved_errno;
 	const char	*errstr;
 
 	if ((dir = opendir("/proc")) == NULL) {
@@ -4397,6 +4409,7 @@ sproc_scrape_processes(struct quark_queue *qq, struct sproc_socket_by_inode *by_
 		return (-1);
 	}
 
+	r = 0;
 	while (errno = 0, (d = readdir(dir)) != NULL) {
 		if (!isnumber(d->d_name))
 			continue;
@@ -4409,18 +4422,31 @@ sproc_scrape_processes(struct quark_queue *qq, struct sproc_socket_by_inode *by_
 		if ((dfd = openat(dirfd(dir), d->d_name,
 		    O_PATH | O_DIRECTORY)) == -1) {
 			qwarn("openat %s", d->d_name);
+			if (SPROC_STARVED(errno)) {
+				r = -1;
+				break;
+			}
 			continue;
 		}
-		if (sproc_pid(qq, by_inode, pid, dfd) == -1)
-			qwarnx("can't scrape %s", d->d_name);
+		r = sproc_pid(qq, by_inode, pid, dfd);
+		saved_errno = errno;
 		close(dfd);
+		errno = saved_errno;
+		if (r == -1) {
+			qwarnx("can't scrape %s", d->d_name);
+			if (SPROC_STARVED(errno))
+				break;
+			r = 0;
+		}
 	}
-	if (errno != 0)
+	if (r == 0 && errno != 0)
 		qwarn("readdir /proc");
 
+	saved_errno = errno;
 	closedir(dir);
+	errno = saved_errno;
 
-	return (0);
+	return (r);
 }
 
 static int

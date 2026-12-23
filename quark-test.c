@@ -1573,6 +1573,106 @@ t_cloexec(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+static int
+lowest_free_fd(void)
+{
+	int	fd;
+
+	if ((fd = open("/", O_RDONLY | O_CLOEXEC)) == -1)
+		err(1, "open /");
+	close(fd);
+
+	return (fd);
+}
+
+/* Exit codes of open_nofile1(), away from 1 of err(3) and valgrind */
+#define NOFILE_OPEN	10	/* opened with all the processes */
+#define NOFILE_FAILED	11	/* failed with EMFILE or ENFILE */
+#define NOFILE_SHORT	12	/* opened with a process missing */
+#define NOFILE_ERRNO	13	/* failed with another errno */
+
+/*
+ * Open a queue in a child under a soft RLIMIT_NOFILE of limit, so that the
+ * lowered limit dies with the child, whatever the open and the checks do.
+ */
+static int
+open_nofile1(const struct test *t, struct quark_queue_attr *qa, int limit)
+{
+	struct quark_queue		 qq;
+	const struct quark_process	*qp;
+	struct rlimit			 rl;
+	pid_t				 child, pids[3];
+	int				 i, r, status;
+
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		if (getrlimit(RLIMIT_NOFILE, &rl) == -1)
+			err(1, "getrlimit");
+		rl.rlim_cur = limit;
+		if (setrlimit(RLIMIT_NOFILE, &rl) == -1)
+			err(1, "setrlimit");
+		if (quark_queue_open(&qq, qa) != 0) {
+			if (errno == EMFILE || errno == ENFILE)
+				_exit(NOFILE_FAILED);
+			warn("%s: open with %d descriptors", t->name, limit);
+			_exit(NOFILE_ERRNO);
+		}
+		pids[0] = getpid();
+		pids[1] = getppid();
+		pids[2] = 1;
+		r = NOFILE_OPEN;
+		for (i = 0; i < (int)nitems(pids); i++) {
+			qp = quark_process_lookup(&qq, pids[i]);
+			if (qp == NULL || !(qp->flags & QUARK_F_PROC) ||
+			    (i == 0 && qp->proc_ppid != (u32)pids[1])) {
+				warnx("%s: open with %d descriptors lacks "
+				    "pid %d", t->name, limit, pids[i]);
+				r = NOFILE_SHORT;
+			}
+		}
+		quark_queue_close(&qq);
+		_exit(r);
+	}
+	if (waitpid(child, &status, 0) == -1)
+		err(1, "waitpid");
+	if (!WIFEXITED(status))
+		errx(1, "%s: child with %d descriptors died", t->name, limit);
+
+	return (WEXITSTATUS(status));
+}
+
+/*
+ * An open short of descriptors must fail, not succeed with processes missing
+ * from the table. Count the descriptors a queue holds, then raise the limit
+ * from a little below that until an open succeeds: the /proc scrape comes
+ * after the backend, so the first limits that open the backend starve it.
+ * KPROBE only, as an EBPF open needs many more descriptors while it loads
+ * than it holds after, so its scrape never runs short.
+ */
+static int
+t_open_nofile(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	int			 limit, r, top;
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	top = lowest_free_fd();
+	quark_queue_close(&qq);
+
+	for (limit = top - 2; limit <= top + 8; limit++) {
+		r = open_nofile1(t, qa, limit);
+		if (r == NOFILE_OPEN)
+			return (0);
+		if (r != NOFILE_FAILED)
+			errx(1, "%s: open with %d descriptors: exit %d",
+			    t->name, limit, r);
+	}
+
+	errx(1, "%s: no open with up to %d descriptors", t->name, top + 8);
+}
+
 /*
  * Return 1 if perf can stamp samples with a selectable clock,
  * kernels >= 4.1 and RHEL >= 7.4.
@@ -12368,6 +12468,7 @@ struct test all_tests[] = {
 	T_KPROBE(t_kprobe_clockid),
 	T_EBPF(t_cloexec),
 	T_KPROBE(t_cloexec),
+	T_KPROBE(t_open_nofile),
 	T(t_siphash),
 	T_EBPF(t_entity_id),
 	T_KPROBE(t_entity_id),
