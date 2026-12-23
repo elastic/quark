@@ -321,7 +321,8 @@ A program gives the parts to
 .Fn quark_container_create_with_image
 or
 .Fn quark_container_set_image .
-The program parses the image, quark does not.
+The program parses the image: quark does not parse an image that a program
+gives.
 .Pp
 With quark-kube-talker, quark splits the image itself, when the container
 has no part yet.

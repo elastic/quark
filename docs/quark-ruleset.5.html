@@ -306,7 +306,8 @@ pass on any</pre>
     <a class="permalink" href="#quark_container_create_with_image"><code class="Fn">quark_container_create_with_image</code></a>()
     or
     <a class="permalink" href="#quark_container_set_image"><code class="Fn" id="quark_container_set_image">quark_container_set_image</code></a>().
-    The program parses the image, quark does not.</p>
+    The program parses the image: quark does not parse an image that a program
+    gives.</p>
 <p class="Pp">With quark-kube-talker, quark splits the image itself, when the
     container has no part yet. The split takes the last component of the image,
     after the last &#x2018;/&#x2019;, and cuts the component at the first
