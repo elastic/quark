@@ -603,8 +603,7 @@ Changes from 0.12 to 0.13
     fails when the scrape can't list /proc to its end. Before, the open
     succeeded with processes missing from the cache or without their
     parent.
-  o A failed quark_queue_open(3) with the EBPF or NOVA backend sets
-    errno to the cause of the failure. Before, the cleanup of the
-    backend could change errno.
+  o The cleanup of a failed quark_queue_open(3) with the EBPF backend
+    no longer changes errno.
   o A failed quark_queue_open(3) with the KPROBE backend no longer
     leaves kprobes in tracefs when a memory allocation fails.
