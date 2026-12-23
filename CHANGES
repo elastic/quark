@@ -735,3 +735,46 @@ Changes from 0.12 to 0.13
     like a field name now fails to load unless the value is quoted.
   o The ECS output of a rename or a link has the file name of the old
     path in file.Ext.original.name.
+  o The rule DSL learned the container.image.name,
+    container.image.full_name and container.image.tag fields. For the
+    image nginx:1.25, container.image.name is nginx,
+    container.image.full_name is docker.io/library/nginx and
+    container.image.tag is 1.25. Each field takes a value list and one *
+    as a wildcard, as in "container.image.tag 1.*". container.image
+    still matches the image as given. quark does not parse an image. A
+    program gives the parts of the image. The Go binding gives the parts
+    of every image that parses. quark-kube-talker gives no full name. A
+    container without a value for a field does not match the field, not
+    even with *. Only the ebpf backend supports container.image.name,
+    container.image.full_name and container.image.tag. The kprobe and
+    nova backends reject container.image.name, container.image.full_name
+    and container.image.tag with ENOTSUP.
+  o The new quark_container_create_with_image() and
+    quark_container_set_image() take the image of a container and the
+    parts of the image in a quark_container_image{}, with the members
+    raw, name, full_name and tag. A NULL member is unknown.
+    quark_container_set_image() replaces the raw image, the name, the
+    full name and the tag together. quark_container_set_image() fails
+    with ESRCH for an unknown container. quark_container{} got an
+    image_full_name member. quark_container_create() still takes the
+    image alone. A container from quark_container_create() has no image
+    parts.
+  o go/quark: CreateContainer now parses the image as the container
+    runtimes do, with github.com/distribution/reference. The image
+    nginx:1.25 gives ImageName nginx, ImageFullName
+    docker.io/library/nginx and ImageTag 1.25. An image without a tag
+    gets the ImageTag latest. An image that does not parse is kept in
+    Image and has no ImageName, ImageFullName or ImageTag. The new
+    SetContainerImage replaces the image of a container. ContainerInfo
+    got ImageFullName.
+  o BREAKING: ECS container.image.name is now the full name of the image
+    when the full name is known, as in docker.io/library/nginx. ECS
+    container.image.name was the short name, as in nginx, and stays the
+    short name without a full name. In go/quark, a container from
+    CreateContainer now has a full name and a tag. The ECS output of a
+    container from CreateContainer now has the full name in
+    container.image.name, and has container.image.tag.
+  o container.image.name, container.image.full_name and
+    container.image.tag are new words of the rule language. A value
+    spelled like a field name now fails to load unless the value is
+    quoted.

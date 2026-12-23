@@ -231,6 +231,20 @@ The image of the process container, as given to
 .Fn quark_container_create
 or reported by quark-kube-talker, as in
 .Dq container.image docker.io/library/nginx:1.25 .
+.It Cm container.image.name Ar name
+The short name of the image of the process container, the last component of
+.Cm container.image.full_name ,
+as in
+.Dq container.image.name nginx .
+.It Cm container.image.full_name Ar name
+The registry and the repository path of the image of the process container,
+as in
+.Dq container.image.full_name docker.io/library/nginx .
+The ECS output writes this value as
+.Cm container.image.name .
+.It Cm container.image.tag Ar tag
+The tag of the image of the process container, as in
+.Dq container.image.tag 1.25 .
 .It Cm poison Ar N
 The process has the poison tag
 .Ar N .
@@ -242,9 +256,12 @@ The process has the poison tag
 .Cm file.path ,
 .Cm file.old_path ,
 .Cm pod.name ,
-.Cm pod.namespace
+.Cm pod.namespace ,
+.Cm container.image ,
+.Cm container.image.name ,
+.Cm container.image.full_name
 and
-.Cm container.image
+.Cm container.image.tag
 accept one
 .Sq *
 wildcard at any position, it matches any text, including
@@ -266,6 +283,43 @@ and
 and
 .Dq container.image */nginx:1.25
 matches that image from any registry.
+.Ss Image parts
+.Cm container.image
+matches the whole image as given.
+.Cm container.image.name ,
+.Cm container.image.full_name
+and
+.Cm container.image.tag
+match the parts of the image.
+For the image
+.Ql nginx:1.25 :
+.Bl -column "container.image.full_name" "docker.io/library/nginx"
+.It Cm container.image Ta Ql nginx:1.25
+.It Cm container.image.name Ta Ql nginx
+.It Cm container.image.full_name Ta Ql docker.io/library/nginx
+.It Cm container.image.tag Ta Ql 1.25
+.El
+.Pp
+quark does not parse an image.
+An image part has a value only when a program gives the part to
+.Fn quark_container_create_with_image
+or
+.Fn quark_container_set_image .
+The Go binding parses each image as the container runtimes do and gives
+the parts.
+The Go binding gives the tag
+.Ql latest
+to an image without a tag.
+quark-kube-talker gives no full name.
+quark-kube-talker splits the last component of an image like
+.Ql registry.k8s.io/pause:3.9
+into the short name
+.Ql pause
+and the tag
+.Ql 3.9 .
+A container without a value for a part does not match a rule on the part,
+not even
+.Dq container.image.tag * .
 .Ss File event classes
 The fields that start with
 .Cm file.\&
@@ -794,9 +848,12 @@ The kprobe backend does not report the cgroup of new processes, so it
 rejects
 .Cm event.scope ,
 .Cm pod.name ,
-.Cm pod.namespace
+.Cm pod.namespace ,
+.Cm container.image ,
+.Cm container.image.name ,
+.Cm container.image.full_name
 and
-.Cm container.image .
+.Cm container.image.tag .
 The kprobe backend has no file events.
 The kprobe backend accepts
 .Cm file.path
