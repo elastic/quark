@@ -66,8 +66,8 @@ static int	is_text_field(const struct rule_field_def *);
 
 %token PASS DROP POISON ON ANY STRING TAG EXCEPT
 /*
- * The name of a field in rule_field_defs[]: FLAG if it takes no value,
- * FIELD else, def is the field. poison is also an action, so it is POISON.
+ * A field name from rule_field_defs[] is FLAG if the field takes no value,
+ * else FIELD, and def is its entry. poison is an action too, so it is POISON.
  */
 %token FIELD FLAG
 
