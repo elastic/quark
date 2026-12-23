@@ -1344,10 +1344,8 @@ demux_image(struct quark_container *container)
 		container->image_name = name_copy;
 		container->image_tag = tag_copy;
 	}
-	if (hash_copy != NULL) {
-		free(container->image_hash);
+	if (hash_copy != NULL)
 		container->image_hash = hash_copy;
-	}
 
 	return (0);
 fail:

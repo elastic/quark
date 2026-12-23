@@ -95,9 +95,11 @@ struct quark_container	*quark_container_create(struct quark_queue *,
 			     const char *);
 struct quark_container	*quark_container_create_with_image(
 			     struct quark_queue *, const char *, const char *,
-			     const char *, const struct quark_container_image *);
+			     const char *,
+			     const struct quark_container_image *);
 int			 quark_container_set_image(struct quark_queue *,
-			     const char *, const struct quark_container_image *);
+			     const char *,
+			     const struct quark_container_image *);
 int			 quark_pod_remove(struct quark_queue *, const char *);
 int			 quark_container_remove(struct quark_queue *, const char *);
 int			 quark_queue_set_agg_matrix(struct quark_queue *,
