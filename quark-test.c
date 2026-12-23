@@ -10459,11 +10459,16 @@ t_container_image(const struct test *t, struct quark_queue_attr *qa)
 	struct quark_ruleset		 ruleset;
 	cJSON				*json;
 	char				 raw[] = "nginx:1.25", name[] = "nginx";
-	char				 full_name[] = "docker.io/library/nginx";
+	char				 full[] = "docker.io/library/nginx";
 	char				 tag[] = "1.25";
-	struct quark_container_image	 nginx = { raw, name, full_name, tag };
+	struct quark_container_image	 nginx = { raw, name, full, tag };
 	struct quark_container_image	 busybox = {
 		"busybox", "busybox", NULL, NULL
+	};
+	/* The kube split would give the name nginx, the tag 1.25@sha256:abc */
+	struct quark_container_image	 pinned = {
+		"docker.io/library/nginx:1.25@sha256:abc", "nginx",
+		"docker.io/library/nginx", "1.25"
 	};
 	const char			*pod_json =
 	    "{\"kind\":\"Pod\","
@@ -10473,7 +10478,8 @@ t_container_image(const struct test *t, struct quark_queue_attr *qa)
 	    "\"status\":{\"phase\":\"Running\","
 	    "\"containerStatuses\":[{\"name\":\"web\","
 	    "\"image\":\"registry.k8s.io/pause:3.9\","
-	    "\"imageID\":\"docker-pullable://registry.k8s.io/pause@sha256:abc\","
+	    "\"imageID\":"
+	    "\"docker-pullable://registry.k8s.io/pause@sha256:abc\","
 	    "\"containerID\":\"docker://ccc\","
 	    "\"state\":{\"running\":{}}}]}}";
 
@@ -10484,7 +10490,7 @@ t_container_image(const struct test *t, struct quark_queue_attr *qa)
 	container = quark_container_create_with_image(&qq, "docker://aaa", NULL,
 	    "web", &nginx);
 	assert(container != NULL);
-	raw[0] = name[0] = full_name[0] = tag[0] = 'x';
+	raw[0] = name[0] = full[0] = tag[0] = 'x';
 	nginx.raw = "nginx:1.25";
 	nginx.name = "nginx";
 	nginx.full_name = "docker.io/library/nginx";
@@ -10521,7 +10527,8 @@ t_container_image(const struct test *t, struct quark_queue_attr *qa)
 	assert(errno == ESRCH);
 
 	/* Created with the image alone, the parts come later */
-	container = quark_container_create(&qq, "bbb", NULL, NULL, "nginx:1.25");
+	container = quark_container_create(&qq, "bbb", NULL, NULL,
+	    "nginx:1.25");
 	assert(container != NULL);
 	expect_container_image(container, "nginx:1.25", NULL, NULL, NULL);
 	assert(quark_container_set_image(&qq, "containerd://bbb", &nginx) == 0);
@@ -10530,15 +10537,15 @@ t_container_image(const struct test *t, struct quark_queue_attr *qa)
 
 	/* The kube talker keeps the parts and the image, and adds the hash */
 	container = quark_container_create_with_image(&qq, "docker://ccc", NULL,
-	    NULL, &nginx);
+	    NULL, &pinned);
 	assert(container != NULL);
 	json = cJSON_Parse(pod_json);
 	assert(json != NULL);
 	assert(kube_handle_pod(&qq, json) == 0);
 	cJSON_Delete(json);
 	assert(container->pod != NULL);
-	expect_container_image(container, "nginx:1.25", "nginx",
-	    "docker.io/library/nginx", "1.25");
+	expect_container_image(container, pinned.raw, pinned.name,
+	    pinned.full_name, pinned.tag);
 	assert(!strcmp(container->image_hash, "sha256:abc"));
 	assert(quark_container_set_image(&qq, "ccc", &busybox) == 0);
 	assert(!strcmp(container->image_hash, "sha256:abc"));
