@@ -3931,6 +3931,14 @@ t_file_truncate(const struct test *t, struct quark_queue_attr *qa)
 	/* ftruncate(2) */
 	if (ftruncate(fd, 5) == -1)
 		err(1, "ftruncate");
+	if (fstat(fd, &st) == -1)
+		err(1, "fstat after ftruncate");
+	if (st.st_size != 5)
+		errx(1, "ftruncate: file size is %lld, want 5",
+		    (long long)st.st_size);
+	if (quark_verbose)
+		warnx("pid %d: truncate event at 7 bytes, ftruncate succeeded "
+		    "at 5 bytes, waiting for content event", getpid());
 	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
 	    QUARK_FILE_CH_CONTENT, path);
 	if (qf->size != 5)

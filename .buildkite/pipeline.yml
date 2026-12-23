@@ -529,6 +529,28 @@ steps:
       machineType: n2-standard-2
       enableNestedVirtualization: true
 
+  - label: "quark-test on COS 125 (6.12.113+)"
+    key: test_cos_125
+    command: "./.buildkite/runtest_distro.sh cos 19216.760.8 -b -v t_file_truncate"
+    depends_on:
+      - make_docker
+    agents:
+      image: family/core-ubuntu-2404
+      provider: gcp
+      machineType: n2-standard-2
+      enableNestedVirtualization: true
+
+  - label: "quark-test on COS 125 (6.12.113+, ebpf kprobe fallback)"
+    key: test_cos_125_kprobe_fallback
+    command: "./.buildkite/runtest_distro.sh cos 19216.760.8 -b -K -v t_file_truncate"
+    depends_on:
+      - make_docker
+    agents:
+      image: family/core-ubuntu-2404
+      provider: gcp
+      machineType: n2-standard-2
+      enableNestedVirtualization: true
+
   - label: "quark-test on ubuntu 18.04 (hwe 5.4, no bpf)"
     key: test_ubuntu_18_04
     command: "./.buildkite/runtest_distro.sh ubuntu 18.04 -k"
