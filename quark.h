@@ -5,7 +5,7 @@
 #define _QUARK_H_
 
 /* Version is shared between library and utilities */
-#define QUARK_VERSION "0.12a"
+#define QUARK_VERSION "0.13a"
 
 /* Misc types */
 #include <sys/socket.h>
@@ -648,6 +648,15 @@ RB_HEAD(process_by_pid, quark_process);
  */
 RB_HEAD(socket_by_src_dst, quark_socket);
 
+/*
+ * The values for quark_container.privileged
+ */
+enum {
+	QUARK_PRIV_UNKNOWN,
+	QUARK_PRIV_NO,
+	QUARK_PRIV_YES,
+};
+
 enum {
 	QUARK_TTY_UNKNOWN,
 	QUARK_TTY_PTS,
@@ -819,7 +828,8 @@ struct quark_container {
 	TAILQ_HEAD(, quark_process)	 processes;	/* processes in this container */
 	int				 linked_by_id;	/* linked in container_id tree */
 	int				 linked_by_pod;	/* linked in pod tree */
-	char				*container_id;	/* unique id */
+	char				*container_id;	/* unique bare hex id, no runtime prefix */
+	const char			*runtime;	/* "docker", "cri-o", "containerd" or "unknown" */
 	struct quark_pod		*pod;		/* backpointer to owner */
 	char				*name;
 	char				*image;
@@ -827,6 +837,7 @@ struct quark_container {
 	char				*image_name;
 	char				*image_tag;
 	char				*image_hash;
+	int				 privileged;	/* QUARK_PRIV_* */
 };
 
 /*

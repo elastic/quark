@@ -24,7 +24,6 @@
 #include <errno.h>
 #include <ifaddrs.h>
 #include <fcntl.h>
-#include <fts.h>
 #include <grp.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -1129,6 +1128,43 @@ container_by_id_cmp(struct quark_container *a, struct quark_container *b)
 	return (strcmp(a->container_id, b->container_id));
 }
 
+/*
+ * Container ids come with a "<runtime>://" prefix from kubernetes. We only
+ * keep the bare id and remember the runtime. Returns the bare id and sets
+ * *runtime to a static string, "unknown" if there is no prefix or its scheme
+ * isn't known. Any "<scheme>://" prefix is stripped.
+ */
+static const char *
+container_id_split(const char *id, const char **runtime)
+{
+	static const struct {
+		const char	*scheme;
+		size_t		 len;
+		const char	*runtime;
+	} schemes[] = {
+		{ "docker://",		9,	"docker" },
+		{ "cri-o://",		8,	"cri-o" },
+		{ "containerd://",	13,	"containerd" },
+	};
+	const char	*sep;
+	size_t		 i;
+
+	*runtime = "unknown";
+	if ((sep = strstr(id, "://")) == NULL)
+		return (id);
+	for (i = 0; i < nitems(schemes); i++) {
+		if (!strncmp(id, schemes[i].scheme, schemes[i].len)) {
+			*runtime = schemes[i].runtime;
+			break;
+		}
+	}
+	do {
+		id = sep+3;
+	} while ((sep = strstr(id, "://")) != NULL);
+	
+	return id;
+}
+
 static void
 container_delete(struct quark_queue *qq, struct quark_container *container)
 {
@@ -1161,8 +1197,9 @@ static struct quark_container *
 container_lookup(struct quark_queue *qq, const char *container_id)
 {
 	struct quark_container	 key, *k;
+	const char		*runtime;
 
-	key.container_id = (char *)container_id;
+	key.container_id = (char *)container_id_split(container_id, &runtime);
 	k = RB_FIND(container_by_id, &qq->container_by_id, &key);
 	if (k == NULL)
 		errno = ESRCH;
@@ -1295,8 +1332,31 @@ demux_image(struct quark_container *container)
 	return (0);
 }
 
+/*
+ * Look up spec.containers[name].securityContext.privileged. Returns QUARK_PRIV_UNKNOWN if the
+ * container isn't in the spec, an absent field is the kubernetes default: false.
+ */
 static int
-kube_handle_container(struct quark_queue *qq, struct quark_pod *pod, cJSON *container_json)
+spec_privileged(cJSON *containers, const char *name)
+{
+#define GET cJSON_GetObjectItemCaseSensitive
+	cJSON	*c, *n;
+
+	cJSON_ArrayForEach(c, containers) {
+		n = GET(c, "name");
+		if (!cJSON_IsString(n) || strcmp(n->valuestring, name))
+			continue;
+		return (cJSON_IsTrue(GET(GET(c, "securityContext"),
+		    "privileged")) ? QUARK_PRIV_YES : QUARK_PRIV_NO);
+	}
+
+	return (QUARK_PRIV_UNKNOWN);
+#undef GET
+}
+
+static int
+kube_handle_container(struct quark_queue *qq, struct quark_pod *pod,
+    cJSON *containers, cJSON *container_json)
 {
 #define GET cJSON_GetObjectItemCaseSensitive
 	cJSON			*name, *image, *imageID, *state;
@@ -1366,6 +1426,9 @@ kube_handle_container(struct quark_queue *qq, struct quark_pod *pod, cJSON *cont
 	if (container->image == NULL &&
 	    (container->image = strdup(image->valuestring)) == NULL)
 		return (-1);
+	if (container->privileged == QUARK_PRIV_UNKNOWN)
+		container->privileged = spec_privileged(containers,
+		    name->valuestring);
 	if (container->image_id == NULL) {
 		container->image_id = strdup(imageID->valuestring);
 		if (container->image_id == NULL)
@@ -1598,7 +1661,7 @@ kube_handle_pod(struct quark_queue *qq, cJSON *json)
 	 * Build containers
 	 */
 	cJSON_ArrayForEach(container_json, containerStatuses) {
-		if (kube_handle_container(qq, pod, container_json) == -1)
+		if (kube_handle_container(qq, pod, containers, container_json) == -1)
 			qwarnx("kube_handle_containers failed");
 	}
 
@@ -1890,10 +1953,10 @@ kube_read_events(struct quark_queue *qq)
 /*
  * Container scopes of the systemd cgroup driver, <prefix><id>.scope, where
  * <id> is the container ID in lowercase hex:
- * docker-<id>.scope                 -> docker://<id>
- * crio-<id>.scope|libpod-<id>.scope -> cri-o://<id>
- * cri-containerd-<id>.scope         -> containerd://<id>
- * containerd-<id>.scope             -> containerd://<id>
+ * docker-<id>.scope
+ * crio-<id>.scope|libpod-<id>.scope
+ * cri-containerd-<id>.scope
+ * containerd-<id>.scope
  * The hex ID keeps out host units that share a prefix, like the conmon
  * monitor in crio-conmon-<id>.scope or libpod-conmon-<id>.scope, and
  * services like crio-wipe.service.
@@ -1901,15 +1964,14 @@ kube_read_events(struct quark_queue *qq)
 struct container_scope {
 	const char	*prefix;
 	size_t		 prefix_len;
-	const char	*runtime;
 };
 
 static const struct container_scope container_scopes[] = {
-	{ "docker-",		7,	"docker" },
-	{ "crio-",		5,	"cri-o" },
-	{ "libpod-",		7,	"cri-o" },
-	{ "cri-containerd-",	15,	"containerd" },
-	{ "containerd-",	11,	"containerd" },
+	{ "docker-",		7 },
+	{ "crio-",		5 },
+	{ "libpod-",		7 },
+	{ "cri-containerd-",	15 },
+	{ "containerd-",	11 },
 };
 
 #define CONTAINER_SCOPE_SUFFIX		".scope"
@@ -1952,9 +2014,9 @@ container_scope_lookup(const char *name, size_t len)
 }
 
 /*
- * Build the kubernetes container_id from a cgroup
+ * Build the container_id from a cgroup
  * cgroup is what we get from the kernel, like docker-<id>.scope.
- * container_id is how kubernetes sees it, like docker://<id>.
+ * container_id is the bare hex <id>, without any runtime prefix.
  * Returns 0 if container_id is filled, -1 otherwise.
  * Keep this function non static so we can test it.
  */
@@ -1975,8 +2037,8 @@ parse_container_cgroup(const char *cgroup, char *container_id, size_t container_
 		return (-1);
 	id_len = len - cs->prefix_len - CONTAINER_SCOPE_SUFFIX_LEN;
 
-	r = snprintf(container_id, container_id_len, "%s://%.*s",
-	    cs->runtime, (int)id_len, name + cs->prefix_len);
+	r = snprintf(container_id, container_id_len, "%.*s",
+	    (int)id_len, name + cs->prefix_len);
 	if (r < 0 || r >= (int)container_id_len)
 		return (-1);
 
@@ -2532,6 +2594,21 @@ fail:
 }
 
 static const char *
+privileged_str(int privileged)
+{
+	switch (privileged) {
+	case QUARK_PRIV_UNKNOWN:
+		return "unknown";
+	case QUARK_PRIV_NO:
+		return "false";
+	case QUARK_PRIV_YES:
+		return "true";
+	default:
+		return "?";
+	}
+}
+
+static const char *
 entry_leader_type_str(u32 entry_leader_type)
 {
 	switch (entry_leader_type) {
@@ -3034,6 +3111,9 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 			    container->name != NULL ? container->name : "<unknown>",
 			    container->image != NULL ? container->image : "<unknown>");
 			PF(fl, "container_id=%s\n", container->container_id);
+			PF(fl, "privileged=%s\n",
+			    privileged_str(container->privileged));
+			PF(fl, "runtime=%s\n", container->runtime);
 		}
 	}
 
@@ -3097,11 +3177,14 @@ quark_pod_lookup(struct quark_queue *qq, const char *uid)
 }
 
 /*
- * Get or create a container by container_id. If pod_uid is non-NULL the
+ * Get or create a container by container_id, bare or with a "<runtime>://"
+ * prefix as in quark_container_create(). If pod_uid is non-NULL the
  * container is linked to that pod (which must already exist). Returns the
  * existing container if already present, otherwise allocates and inserts one.
  * An existing container without a pod is attached to the requested pod;
  * requesting a different pod for an attached container fails with EEXIST.
+ * An existing container with an unknown runtime takes the runtime of the
+ * prefix and a known runtime is never changed.
  * Caller fills in remaining fields (name, image, etc.).
  */
 struct quark_container *
@@ -3119,6 +3202,9 @@ quark_container_get(struct quark_queue *qq, const char *container_id,
 
 	container = container_lookup(qq, container_id);
 	if (container != NULL) {
+		if (!strcmp(container->runtime, "unknown"))
+			(void)container_id_split(container_id,
+			    &container->runtime);
 		if (pod != NULL && container->pod != pod) {
 			if (container->pod != NULL)
 				return (errno = EEXIST, NULL);
@@ -3135,7 +3221,8 @@ quark_container_get(struct quark_queue *qq, const char *container_id,
 	if (container == NULL)
 		return (NULL);
 	TAILQ_INIT(&container->processes);
-	container->container_id = strdup(container_id);
+	container->container_id = strdup(container_id_split(container_id,
+	    &container->runtime));
 	if (container->container_id == NULL) {
 		free(container);
 		return (NULL);
@@ -3211,10 +3298,9 @@ fail:
 }
 
 /*
- * Create a container by container_id. The id must be in the form the cgroup
- * parser produces, "<runtime>://<id>" as in "containerd://<id>" or
- * "docker://<id>", otherwise processes never link to it and lookups and
- * removals by the bare id miss. If pod_uid is non-NULL the container is
+ * Create a container by container_id. The id is the bare hex id, a
+ * "<runtime>://" prefix as in "containerd://<id>" is accepted, stripped and
+ * kept as the container's runtime. If pod_uid is non-NULL the container is
  * linked to that pod, which must already exist. Fails with EEXIST if the
  * container_id is already present. A container scheduled for removal by
  * quark_container_remove() or by its pod's removal stays present until the
@@ -3242,7 +3328,8 @@ quark_container_create(struct quark_queue *qq, const char *container_id,
 	if (container == NULL)
 		return (NULL);
 	TAILQ_INIT(&container->processes);
-	container->container_id = strdup(container_id);
+	container->container_id = strdup(container_id_split(container_id,
+	    &container->runtime));
 	if (container->container_id == NULL)
 		goto fail;
 	if (name != NULL && (container->name = strdup(name)) == NULL)
@@ -4302,59 +4389,38 @@ sproc_net_tcp(struct quark_queue *qq, int af, struct sproc_socket_by_inode *by_i
 static int
 sproc_scrape_processes(struct quark_queue *qq, struct sproc_socket_by_inode *by_inode)
 {
-	FTS	*tree;
-	FTSENT	*f, *p;
-	int	 dfd, rootfd;
-	char	*argv[] = { "/proc", NULL };
+	DIR		*dir;
+	struct dirent	*d;
+	int		 dfd, pid;
+	const char	*errstr;
 
-	if ((tree = fts_open(argv, FTS_NOCHDIR, NULL)) == NULL)
-		return (-1);
-	if ((rootfd = open(argv[0], O_PATH)) == -1) {
-		fts_close(tree);
+	if ((dir = opendir("/proc")) == NULL) {
+		qwarn("opendir /proc");
 		return (-1);
 	}
 
-	while ((f = fts_read(tree)) != NULL) {
-		if (f->fts_info == FTS_ERR || f->fts_info == FTS_NS)
-			qwarnx("%s: %s", f->fts_name, strerror(f->fts_errno));
-		if (f->fts_info != FTS_D)
+	while (errno = 0, (d = readdir(dir)) != NULL) {
+		if (!isnumber(d->d_name))
 			continue;
-		fts_set(tree, f, FTS_SKIP);
-
-		if ((p = fts_children(tree, 0)) == NULL) {
-			qwarn("fts_children");
+		pid = strtonum(d->d_name, 1, UINT32_MAX, &errstr);
+		if (errstr != NULL) {
+			qwarnx("bad pid %s: %s", d->d_name, errstr);
 			continue;
 		}
-		for (; p != NULL; p = p->fts_link) {
-			int		 pid;
-			const char	*errstr;
-
-			if (p->fts_info == FTS_ERR || p->fts_info == FTS_NS) {
-				qwarnx("%s: %s",
-				    p->fts_name, strerror(p->fts_errno));
-				continue;
-			}
-			if (p->fts_info != FTS_D || !isnumber(p->fts_name))
-				continue;
-
-			if ((dfd = openat(rootfd, p->fts_name, O_PATH)) == -1) {
-				qwarn("openat %s", p->fts_name);
-				continue;
-			}
-			pid = strtonum(p->fts_name, 1, UINT32_MAX, &errstr);
-			if (errstr != NULL) {
-				qwarnx("bad pid %s: %s", p->fts_name, errstr);
-				goto next;
-			}
-			if (sproc_pid(qq, by_inode, pid, dfd) == -1)
-				qwarnx("can't scrape %s", p->fts_name);
-next:
-			close(dfd);
+		/* O_DIRECTORY so we don't depend on d_type or a stat */
+		if ((dfd = openat(dirfd(dir), d->d_name,
+		    O_PATH | O_DIRECTORY)) == -1) {
+			qwarn("openat %s", d->d_name);
+			continue;
 		}
+		if (sproc_pid(qq, by_inode, pid, dfd) == -1)
+			qwarnx("can't scrape %s", d->d_name);
+		close(dfd);
 	}
+	if (errno != 0)
+		qwarn("readdir /proc");
 
-	close(rootfd);
-	fts_close(tree);
+	closedir(dir);
 
 	return (0);
 }

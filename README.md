@@ -6,6 +6,7 @@
 - [BUILDING](#BUILDING)
 - [LINKING](#LINKING)
 - [TESTING](#TESTING)
+- [RELEASING](#RELEASING)
 - [INCLUDED BINARIES](#INCLUDED_BINARIES)
 - [CONVENTIONS](#CONVENTIONS)
 - [BASIC USAGE](#BASIC_USAGE)
@@ -248,6 +249,15 @@ The guest has 512 MiB of memory unless `KRUN_MEM` sets another size, as in ‘`K
 These scripts require KVM access and therefore must be executed on a host kernel as root. They are unsuitable for container environments; the docker targets only build quark and do not attempt to run the test suite.
 
 *make test-valgrind* runs the same suite under valgrind and is useful for catching memory errors, while *make test-kernel* cycles through a set of kernel images in kernel\_images folder to ensure probe compatibility.
+
+# [RELEASING](#RELEASING)
+
+This example shows how to release 0.12 and start development on 0.13.
+
+1. In a pull request to `main`, change `QUARK_VERSION` in quark.h from 0.12a to 0.12, update CHANGES, and run `make docs`. Commit any documentation changes and merge once CI passes.
+2. [Draft a new release](https://github.com/elastic/quark/releases/new) on GitHub. Create the tag `v0.12` at the release commit on `main`. Generate notes from the previous stable tag, review them and publish `v0.12` as the latest release.
+3. In a follow-up pull request, bump `QUARK_VERSION` to 0.13a for the next development cycle.
+4. Go bindings have their own release process in a separate [repository](https://github.com/elastic/go-quark).
 
 # [INCLUDED BINARIES](#INCLUDED_BINARIES)
 
