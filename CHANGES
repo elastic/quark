@@ -619,3 +619,19 @@ Changes from 0.12 to 0.13
     a container without a pod and a pod without a namespace don't match.
     Only the ebpf backend supports pod.namespace, the kprobe and nova
     backends reject pod.namespace with ENOTSUP.
+  o quark_file{} got old_mode, the mode of the file before a chmod, so a
+    consumer can tell a chmod that removes the execute bits from one
+    that adds them. It is zero for the other changes, and when unknown.
+    An aggregated event keeps the old_mode of its first chmod. A chmod
+    that changes whether the file is executable, or has an unknown
+    old_mode, is not merged with another chmod. The EBPF backend reads
+    old_mode, and the mode the chmod set, in new probes on
+    notify_change(), under the inode lock of the chmod; if a probe
+    missed part of it, old_mode is zero and the mode is read after the
+    lock. The wire file modify event carries old_mode in a new variable
+    length field, EBPF_VL_FIELD_OLD_MODE, so its fixed part is unchanged
+    for QQ_BYPASS consumers, which must skip variable length fields of
+    unknown types. With QQ_FE_CHMOD the notify_change() probes run on
+    every setattr, a state lookup when no chmod runs.
+    quark_queue_open(3) documents old_mode, quark_event_dump(3) prints
+    it, and the Go File got OldMode. ECS has no field for old_mode.

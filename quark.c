@@ -2905,6 +2905,8 @@ quark_event_dump(const struct quark_event *qev, FILE *f)
 			    file->sym_target);
 		PF(fl, "mode=0%o uid=%d gid=%d size=%llu inode=%llu\n",
 		    file->mode, file->uid, file->gid, file->size, file->inode);
+		if (file->old_mode != 0)
+			PF(fl, "old_mode=0%o\n", file->old_mode);
 		PF(fl, "atime=%llu mtime=%llu ctime=%llu\n",
 		    file->atime, file->mtime, file->ctime);
 	}
@@ -5755,6 +5757,17 @@ quark_can_aggregate_fork_exec(struct quark_queue *qq,
 	return (1);
 }
 
+/*
+ * A chmod with a known old_mode that keeps the executable state of the file.
+ */
+static int
+chmod_keeps_exec(const struct quark_file *qf)
+{
+	return (qf->old_mode != 0 &&
+	    !!(qf->old_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) ==
+	    !!(qf->mode & (S_IXUSR | S_IXGRP | S_IXOTH)));
+}
+
 int
 quark_can_aggregate_file(struct quark_queue *qq,
     struct raw_event *p, struct raw_event *c)
@@ -5782,6 +5795,22 @@ quark_can_aggregate_file(struct quark_queue *qq,
 	if (!!(pf->mode & (S_IXUSR | S_IXGRP | S_IXOTH)) !=
 	    !!(cf->mode & (S_IXUSR | S_IXGRP | S_IXOTH)))
 		return (0);
+	/*
+	 * raw_event_file() keeps the old_mode of the first chmod of the group
+	 * and the mode of the last event. A chmod that changes the executable
+	 * state, or has an unknown old_mode (zero), never merges with another
+	 * chmod, or the pair would hide it: 0644->0755 then 0755->0750 would
+	 * only read as the file becoming executable, not as an executable
+	 * being changed. Such a chmod can only head a group, so the head and
+	 * the candidate say it all, with no walk of the group per candidate.
+	 */
+	if (cf->change_mask & QUARK_FILE_CH_PERMS) {
+		if (!chmod_keeps_exec(cf))
+			return (0);
+		if ((pf->change_mask & QUARK_FILE_CH_PERMS) &&
+		    !chmod_keeps_exec(pf))
+			return (0);
+	}
 	/*
 	 * Maybe we should escape uid/gid and other mode changes, which can still
 	 * make it possible to hide stuff.
@@ -6036,7 +6065,8 @@ raw_event_file(struct quark_queue *qq, struct raw_event *raw)
 {
 	struct quark_event	*qev;
 	struct raw_event	*agg;
-	u32			 op_mask, change_mask;
+	u32			 op_mask, change_mask, old_mode;
+	int			 chmod_seen;
 
 	if (raw->file.quark_file == NULL) {
 		qwarnx("quark_file is null");
@@ -6051,19 +6081,28 @@ raw_event_file(struct quark_queue *qq, struct raw_event *raw)
 
 	/*
 	 * File aggregation is basically joining op_mask and then using the last
-	 * raw_event.
+	 * raw_event. old_mode is the mode before the group's first chmod, the
+	 * last event only has the mode before the last one.
 	 */
 	op_mask = raw->file.quark_file->op_mask;
 	change_mask = raw->file.quark_file->change_mask;
+	old_mode = raw->file.quark_file->old_mode;
+	chmod_seen = !!(change_mask & QUARK_FILE_CH_PERMS);
 	TAILQ_FOREACH(agg, &raw->agg_queue, agg_entry) {
 		op_mask |= agg->file.quark_file->op_mask;
 		change_mask |= agg->file.quark_file->change_mask;
+		if (!chmod_seen &&
+		    (agg->file.quark_file->change_mask & QUARK_FILE_CH_PERMS)) {
+			old_mode = agg->file.quark_file->old_mode;
+			chmod_seen = 1;
+		}
 		raw = agg;
 	}
 
 	/* Steal the file */
 	raw->file.quark_file->op_mask = op_mask;
 	raw->file.quark_file->change_mask = change_mask;
+	raw->file.quark_file->old_mode = old_mode;
 	qev->file = raw->file.quark_file;
 	raw->file.quark_file = NULL;
 

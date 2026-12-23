@@ -259,7 +259,30 @@ Each successful
 .Lk https://man7.org/linux/man-pages/man2/chmod.2.html chmod(2) ,
 .Lk https://man7.org/linux/man-pages/man2/fchmod.2.html fchmod(2)
 or
-.Lk https://man7.org/linux/man-pages/man2/fchmodat.2.html fchmodat(2) .
+.Lk https://man7.org/linux/man-pages/man2/fchmodat.2.html fchmodat(2) ,
+with the change
+.Dv QUARK_FILE_CH_PERMS .
+.Em mode
+is the mode the change set and
+.Em old_mode
+the mode before it, both read under the inode lock of the change.
+.Em old_mode
+is zero for the other changes, and when it is unknown: if a probe of
+the kprobe fallback missed part of the change,
+.Em mode
+is then read after it, and a later change of the file can show in it.
+An aggregated event has the
+.Em mode
+of its last event and the
+.Em old_mode
+of its first chmod.
+A chmod that changes whether the file is executable, or whose
+.Em old_mode
+is unknown, does not aggregate with another chmod, so a change of an
+executable file is not hidden by a later chmod.
+ECS has no field for the mode before a change: the ECS output has
+.Em mode
+only.
 .It Dv QQ_FE_CHOWN
 Each successful
 .Lk https://man7.org/linux/man-pages/man2/chown.2.html chown(2) ,
@@ -358,12 +381,19 @@ and follow each other, with no other event of the process in between.
 The first must be a create or a modify, the others a modify or a remove.
 A move or a link never merges, and neither does an event whose
 .Em mode
-differs from the first one's in whether the file is executable.
+differs from the first one's in whether the file is executable, or a
+chmod that
+.Dv QQ_FE_CHMOD
+keeps apart.
 The merged event has the
 .Em op_mask
 and the
 .Em change_mask
-of all of them, and every other field, such as
+of all of them,
+.Em old_mode
+as
+.Dv QQ_FE_CHMOD
+says, and every other field, such as
 .Em mode ,
 .Em size
 and the times, from the last one.
