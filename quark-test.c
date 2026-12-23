@@ -9846,6 +9846,13 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "drop on process.pid { 1 any }\n",
 		    "any is not a value in a list, if the list lacks its }, "
 		    "end it before the next rule at" },
+		/* the hint in a list follows the field of the list */
+		{ "drop on pod.name a process.pid { 1 any }\n",
+		    "any is not a value in a list, if the list lacks its }, "
+		    "end it before the next rule at" },
+		{ "drop on process.pid 1 pod.name { a any }\n",
+		    "any is not a value in a list, quote it to match the word "
+		    "any" },
 		/* a } after the next field of the same rule */
 		{ "drop on process.pid { 1 process.uid 0 }\n",
 		    "process.uid is a field name, end the list with } before it "
