@@ -223,13 +223,9 @@ pass on any</pre>
       docker.io/library/nginx:1.25&#x201D;.</dd>
   <dt id="container.image.name"><a class="permalink" href="#container.image.name"><code class="Cm">container.image.name</code></a>
     <var class="Ar">name</var></dt>
-  <dd>The short name of the image of the process container, the last component
-      of <code class="Cm">container.image.full_name</code>, as in
-      &#x201C;container.image.name nginx&#x201D;. When the image has a full
-      name, the ECS output writes the full name in
-      <code class="Cm">container.image.name</code>, so a value copied from the
-      <code class="Cm">container.image.name</code> of an event goes into a
-      <code class="Cm">container.image.full_name</code> rule.</dd>
+  <dd>The short name of the image of the process container, without registry,
+      repository path and tag, as in &#x201C;container.image.name
+    nginx&#x201D;.</dd>
   <dt id="container.image.full_name"><a class="permalink" href="#container.image.full_name"><code class="Cm">container.image.full_name</code></a>
     <var class="Ar">name</var></dt>
   <dd>The registry and the repository path of the image of the process
@@ -239,12 +235,7 @@ pass on any</pre>
   <dt id="container.image.tag"><a class="permalink" href="#container.image.tag"><code class="Cm">container.image.tag</code></a>
     <var class="Ar">tag</var></dt>
   <dd>The tag of the image of the process container, as in
-      &#x201C;container.image.tag 1.25&#x201D;. The Go binding gives the tag
-      &#x2018;<code class="Li">latest</code>&#x2019; to an image without a tag.
-      With the Go binding, an image with a digest and no tag gets
-      &#x2018;<code class="Li">latest</code>&#x2019; too:
-      &#x2018;<code class="Li">nginx@sha256:0123...</code>&#x2019; has the tag
-      &#x2018;<code class="Li">latest</code>&#x2019;.</dd>
+      &#x201C;container.image.tag 1.25&#x201D;.</dd>
   <dt id="poison"><a class="permalink" href="#poison"><code class="Cm">poison</code></a>
     <var class="Ar">N</var></dt>
   <dd>The process has the poison tag <var class="Ar">N</var>.</dd>
@@ -298,8 +289,7 @@ pass on any</pre>
     <a class="permalink" href="#quark_container_create_with_image"><code class="Fn">quark_container_create_with_image</code></a>()
     or
     <a class="permalink" href="#quark_container_set_image"><code class="Fn" id="quark_container_set_image">quark_container_set_image</code></a>().
-    The Go binding parses each image as the container runtimes do and gives the
-    parts.</p>
+    The program parses the image, quark does not.</p>
 <p class="Pp">With quark-kube-talker, quark splits the image itself, when the
     container has no part yet. The split takes the last component of the image,
     after the last &#x2018;/&#x2019;, and cuts the component at the first
@@ -753,8 +743,8 @@ drop on any</pre>
 <p class="Pp">The EBPF backend supports every rule. Some values of the file
     fields need a file event class, see
     <a class="Sx" href="#File_event_classes">File event classes</a>.</p>
-<p class="Pp">The kprobe backend does not report the cgroup of new processes, so
-    it rejects <code class="Cm">event.scope</code>,
+<p class="Pp">The kprobe backend does not report the cgroup of new processes. It
+    rejects <code class="Cm">event.scope</code>,
     <code class="Cm">pod.name</code>, <code class="Cm">pod.namespace</code>,
     <code class="Cm">container.image</code>,
     <code class="Cm">container.image.name</code>,
