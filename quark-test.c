@@ -10396,6 +10396,8 @@ t_container_image(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue		 qq;
 	struct quark_container		*container;
+	struct quark_event		 qev;
+	struct quark_ruleset		 ruleset;
 	cJSON				*json;
 	char				 raw[] = "nginx:1.25", name[] = "nginx";
 	char				 full_name[] = "docker.io/library/nginx";
@@ -10417,6 +10419,7 @@ t_container_image(const struct test *t, struct quark_queue_attr *qa)
 	    "\"state\":{\"running\":{}}}]}}";
 
 	quark_queue_init_bare(&qq);
+	bzero(&qev, sizeof(qev));
 
 	/* Created with the parts, the strings are copies */
 	container = quark_container_create_with_image(&qq, "docker://aaa", NULL,
@@ -10441,9 +10444,16 @@ t_container_image(const struct test *t, struct quark_queue_attr *qa)
 	expect_container_image(container, "nginx:1.25", "nginx",
 	    "docker.io/library/nginx", "1.25");
 
-	/* A set replaces all four */
+	/* A set replaces all four, the old tag stops matching */
+	qev.process = test_process_event(&qq, 100,
+	    "/system.slice/docker-aaa.scope");
+	assert(qev.process->container == container);
+	ruleset_from_string(&ruleset, "pass on container.image.tag 1.25\n");
+	assert(quark_ruleset_match(&ruleset, &qev) != NULL);
 	assert(quark_container_set_image(&qq, "aaa", &busybox) == 0);
 	expect_container_image(container, "busybox", "busybox", NULL, NULL);
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+	quark_ruleset_clear(&ruleset);
 	assert(quark_container_set_image(&qq, "aaa", NULL) == 0);
 	expect_container_image(container, NULL, NULL, NULL, NULL);
 
@@ -10700,6 +10710,7 @@ struct test all_tests[] = {
 	T(t_rule_pod_name),
 	T(t_rule_pod_namespace),
 	T(t_rule_container_image),
+	T(t_rule_container_image_parts),
 	T(t_rule_process_operation),
 	T_EBPF(t_rule_process_events),
 	T_KPROBE(t_rule_process_events),

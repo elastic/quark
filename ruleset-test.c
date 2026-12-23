@@ -137,6 +137,9 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		"drop on file.executable true\n",
 		"drop on file.type file\n",
 		"drop on file.old_path /tmp/*\n",
+		"drop on container.image.name nginx\n",
+		"drop on container.image.full_name docker.io/library/nginx\n",
+		"drop on container.image.tag 1.25\n",
 		/* After a supported field, and in a later rule */
 		"drop on process.sid 1 file.path /tmp/x\n",
 		"drop on process.exe /bin/sh\ndrop on file.path /tmp/x\n",
@@ -1098,6 +1101,11 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on file.executable { true false }\n",
 		"drop on file.type { file dir symlink } file.executable true\n",
 		"drop on file.old_path { /tmp/* */.bashrc } file.path /x\n",
+		/* the parts of an image take text and a wildcard */
+		"drop on container.image.name { nginx ngin* }\n",
+		"drop on container.image a:1 container.image.name a\n",
+		"pass on container.image.full_name docker.io/library/*\n",
+		"drop on container.image.tag { 1.* latest }\n",
 		NULL
 	};
 	char *bad_cases[] = {
@@ -1198,6 +1206,9 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on file.executable yes\n",
 		"drop on file.type regular\n",
 		"drop on file.old_path a**\n",
+		"drop on container.image.name a*b*\n",
+		"drop on container.image.full_name\n",
+		"drop on container.image.tag { 1 a** }\n",
 		NULL
 	};
 	struct {
@@ -1424,6 +1435,9 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "file.executable", 'f' },
 		{ "file.type", 'f' },
 		{ "file.old_path", 'f' },
+		{ "container.image.name", 'f' },
+		{ "container.image.full_name", 'f' },
+		{ "container.image.tag", 'f' },
 		{ NULL, 0 }
 	};
 
@@ -2354,10 +2368,10 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * kprobe doesn't know the cgroup of new processes, so it must reject
- * every container field. kprobe has no file events: it rejects
- * file.operation, file.change, file.executable, file.type and file.old_path,
- * and takes file.path and file.exec_change, which never match there. It
- * takes every other field, QUARK_RF_COMM of the C API too.
+ * every container field, the parts of an image too. kprobe has no file
+ * events: it rejects file.operation, file.change, file.executable, file.type
+ * and file.old_path, and takes file.path and file.exec_change, which never
+ * match there. It takes every other field, QUARK_RF_COMM of the C API too.
  */
 int
 t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
@@ -2375,6 +2389,9 @@ t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
 		"drop on file.executable true\n",
 		"drop on file.type file\n",
 		"drop on file.old_path /tmp/*\n",
+		"drop on container.image.name nginx\n",
+		"drop on container.image.full_name docker.io/library/nginx\n",
+		"drop on container.image.tag 1.25\n",
 		NULL
 	};
 
@@ -2756,6 +2773,81 @@ t_rule_container_image(const struct test *t, struct quark_queue_attr *qa)
 	assert(quark_rule_match_field(rule, rf) == -1);
 	assert(errno == EINVAL);
 	quark_ruleset_clear(&ruleset);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * container.image.name, container.image.full_name and container.image.tag
+ * match the parts of the image that the caller gives. A container with the
+ * image alone has no parts and matches container.image only.
+ */
+int
+t_rule_container_image_parts(const struct test *t, struct quark_queue_attr *qa)
+{
+	const struct quark_container_image nginx = {
+		"nginx:1.25", "nginx", "docker.io/library/nginx", "1.25"
+	};
+	const struct {
+		const char	*cond;
+		int		 parts;	/* matches with the parts */
+		int		 raw;	/* matches with the image alone */
+	} cases[] = {
+		{ "container.image.name nginx",				1, 0 },
+		{ "container.image.full_name docker.io/library/nginx",	1, 0 },
+		{ "container.image.tag 1.25",				1, 0 },
+		/* The short name and the full name are distinct */
+		{ "container.image.name docker.io/library/nginx",	0, 0 },
+		{ "container.image.full_name nginx",			0, 0 },
+		{ "container.image.name ngin*",				1, 0 },
+		{ "container.image.full_name */nginx",			1, 0 },
+		{ "container.image.tag 1.*",				1, 0 },
+		{ "container.image nginx:*",				1, 1 },
+		{ "container.image.tag { latest 1.25 }",		1, 0 },
+		{ "container.image.name { busybox alpine }",		0, 0 },
+		{ "container.image.tag 1.2",				0, 0 },
+		/* * matches every value, and no value is no match */
+		{ "container.image.name *",				1, 0 },
+		{ "container.image.full_name *",			1, 0 },
+		{ "container.image.tag *",				1, 0 },
+	};
+	const char		*what[] = {
+		"parts", "the image alone", "no container", "no process"
+	};
+	struct quark_queue	 qq;
+	struct quark_event	 qev;
+	struct quark_process	 bare;
+	struct quark_process	*procs[4];
+	struct quark_ruleset	 ruleset;
+	char			 rule[128];
+	size_t			 i, j;
+	int			 got, want;
+
+	quark_queue_init_bare(&qq);
+	bzero(&qev, sizeof(qev));
+	bzero(&bare, sizeof(bare));
+	procs[0] = rule_kube_process(&qq, 100, "aaa", NULL, NULL, NULL);
+	assert(quark_container_set_image(&qq, "aaa", &nginx) == 0);
+	procs[1] = rule_kube_process(&qq, 101, "bbb", NULL, NULL, nginx.raw);
+	procs[2] = &bare;
+	procs[3] = NULL;
+
+	for (i = 0; i < nitems(cases); i++) {
+		snprintf(rule, sizeof(rule), "pass on %s\n", cases[i].cond);
+		ruleset_from_string(&ruleset, rule);
+		for (j = 0; j < nitems(procs); j++) {
+			qev.process = procs[j];
+			got = quark_ruleset_match(&ruleset, &qev) != NULL;
+			want = j == 0 ? cases[i].parts :
+			    j == 1 ? cases[i].raw : 0;
+			if (got != want)
+				errx(1, "%s with %s: %s", cases[i].cond,
+				    what[j], got ? "match" : "no match");
+		}
+		quark_ruleset_clear(&ruleset);
+	}
 
 	quark_queue_close(&qq);
 
