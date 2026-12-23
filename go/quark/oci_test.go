@@ -6,6 +6,8 @@
 package quark
 
 import (
+	"fmt"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -27,7 +29,9 @@ func TestOCISnapshots(t *testing.T) {
 	container, err := queue.CreateContainer("container", "pod", "test-container", "test-image")
 	require.NoError(t, err)
 	wantContainer := ContainerInfo{
-		ContainerID: "container", Runtime: "unknown", Name: "test-container", Image: "test-image", Pod: &wantPod,
+		ContainerID: "container", Runtime: "unknown", Name: "test-container", Image: "test-image",
+		ImageName: "test-image", ImageFullName: "docker.io/library/test-image", ImageTag: "latest",
+		Pod: &wantPod,
 	}
 	require.Equal(t, wantContainer, container)
 
@@ -117,4 +121,84 @@ func TestOCIRemoveByID(t *testing.T) {
 	_, ok = queue.LookupContainer("container")
 	require.False(t, ok)
 	require.Equal(t, "replacement", replacement.Name)
+}
+
+// The image is parsed as the container runtimes do, an image that does not
+// parse has no parts.
+func TestOCIImageParts(t *testing.T) {
+	queue := newTestQueue()
+	defer queue.Close()
+
+	hex := strings.Repeat("0123456789abcdef", 4)
+	digest := "sha256:" + hex
+	cases := []struct {
+		image, name, fullName, tag string
+	}{
+		{"nginx", "nginx", "docker.io/library/nginx", "latest"},
+		{"nginx:1.25", "nginx", "docker.io/library/nginx", "1.25"},
+		{"registry.example:5000/team/app:v2", "app", "registry.example:5000/team/app", "v2"},
+		{"[2001:db8::1]:5000/app:1", "app", "[2001:db8::1]:5000/app", "1"},
+		{"nginx@" + digest, "nginx", "docker.io/library/nginx", "latest"},
+		{"nginx:1.25@" + digest, "nginx", "docker.io/library/nginx", "1.25"},
+		{digest, "sha256", "docker.io/library/sha256", hex},
+		{"Nginx:1.25", "", "", ""},
+		{"nginx@sha256:abc", "", "", ""},
+		{"", "", "", ""},
+	}
+	for i, c := range cases {
+		id := fmt.Sprintf("c%d", i)
+		created, err := queue.CreateContainer(id, "", "", c.image)
+		require.NoError(t, err)
+		want := ContainerInfo{
+			ContainerID: id, Runtime: "unknown", Image: c.image,
+			ImageName: c.name, ImageFullName: c.fullName, ImageTag: c.tag,
+		}
+		require.Equal(t, want, created, c.image)
+		found, ok := queue.LookupContainer(id)
+		require.True(t, ok)
+		require.Equal(t, want, found, c.image)
+	}
+}
+
+// SetContainerImage replaces the image of one container of a pod and its
+// parts. Rules match the new image, and still match the pod and the other
+// container. An image that does not parse at creation has no parts either.
+func TestOCISetImage(t *testing.T) {
+	queue := newTestQueue()
+	defer queue.Close()
+
+	_, err := queue.CreatePod("pod", "web", "prod", "Running")
+	require.NoError(t, err)
+	_, err = queue.CreateContainer("a", "pod", "web", "nginx:1.25")
+	require.NoError(t, err)
+	_, err = queue.CreateContainer("b", "pod", "sidecar", "busybox:1.36")
+	require.NoError(t, err)
+	_, err = queue.CreateContainer("c", "pod", "init", "nginx@sha256:abc")
+	require.NoError(t, err)
+	require.ErrorIs(t, queue.SetContainerImage("absent", "nginx"), syscall.ESRCH)
+
+	ruleset, err := rulesetFromText(
+		"pass on container.image.name nginx\n" +
+			"pass on container.image.full_name docker.io/library/*\n" +
+			"pass on container.image.tag *\n" +
+			"pass on container.image nginx@sha256:abc\n" +
+			"pass on pod.namespace prod\n")
+	require.NoError(t, err)
+	defer freeRuleset(ruleset)
+
+	// The number of the first rule that matches
+	require.Equal(t, 0, matchTestContainer(queue, ruleset, "a"))
+	require.Equal(t, 1, matchTestContainer(queue, ruleset, "b"))
+	require.Equal(t, 3, matchTestContainer(queue, ruleset, "c"))
+	require.NoError(t, queue.SetContainerImage("a", "nginx@sha256:abc"))
+	a, ok := queue.LookupContainer("a")
+	require.True(t, ok)
+	require.Equal(t, "nginx@sha256:abc", a.Image)
+	require.Empty(t, a.ImageName+a.ImageFullName+a.ImageTag)
+	require.Equal(t, 3, matchTestContainer(queue, ruleset, "a"))
+	require.Equal(t, 1, matchTestContainer(queue, ruleset, "b"))
+
+	// Without the image, only the pod matches
+	require.NoError(t, queue.SetContainerImage("a", ""))
+	require.Equal(t, 4, matchTestContainer(queue, ruleset, "a"))
 }

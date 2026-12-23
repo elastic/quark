@@ -69,6 +69,8 @@ import "C"
 
 import (
 	"bytes"
+	// The digest of an image reference needs sha256 linked in
+	_ "crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -76,6 +78,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"github.com/distribution/reference"
 	//	"encoding/binary"
 )
 
@@ -132,16 +136,17 @@ type PodInfo struct {
 // ContainerInfo is a copy of the container data and its optional parent pod.
 // It remains valid after collection or queue close.
 type ContainerInfo struct {
-	ContainerID string
-	Runtime     string // "docker", "cri-o", "containerd" or "unknown"
-	Name        string
-	Image       string
-	ImageID     string
-	ImageName   string
-	ImageTag    string
-	ImageHash   string
-	Privileged  *bool    // nil if unknown
-	Pod         *PodInfo // nil if the container has no pod link
+	ContainerID   string
+	Runtime       string // "docker", "cri-o", "containerd" or "unknown"
+	Name          string
+	Image         string
+	ImageID       string
+	ImageName     string // "nginx", see CreateContainer
+	ImageFullName string // "docker.io/library/nginx"
+	ImageTag      string
+	ImageHash     string
+	Privileged    *bool    // nil if unknown
+	Pod           *PodInfo // nil if the container has no pod link
 }
 
 // Process represents a single process.
@@ -889,14 +894,15 @@ func podInfoFromC(cp *C.struct_quark_pod) PodInfo {
 
 func containerInfoFromC(cc *C.struct_quark_container) ContainerInfo {
 	ci := ContainerInfo{
-		ContainerID: C.GoString(cc.container_id),
-		Runtime:     C.GoString(cc.runtime),
-		Name:        C.GoString(cc.name),
-		Image:       C.GoString(cc.image),
-		ImageID:     C.GoString(cc.image_id),
-		ImageName:   C.GoString(cc.image_name),
-		ImageTag:    C.GoString(cc.image_tag),
-		ImageHash:   C.GoString(cc.image_hash),
+		ContainerID:   C.GoString(cc.container_id),
+		Runtime:       C.GoString(cc.runtime),
+		Name:          C.GoString(cc.name),
+		Image:         C.GoString(cc.image),
+		ImageID:       C.GoString(cc.image_id),
+		ImageName:     C.GoString(cc.image_name),
+		ImageFullName: C.GoString(cc.image_full_name),
+		ImageTag:      C.GoString(cc.image_tag),
+		ImageHash:     C.GoString(cc.image_hash),
 	}
 	if cc.privileged != C.QUARK_PRIV_UNKNOWN {
 		p := cc.privileged == C.QUARK_PRIV_YES
@@ -1234,6 +1240,46 @@ func (queue *Queue) LookupPod(uid string) (PodInfo, bool) {
 	return podInfoFromC(pod), true
 }
 
+// imageParts parses an image reference as the container runtimes do, and
+// returns its short name, its full name and its tag. The short name is the
+// last component of the full name. A reference without a tag has the tag
+// latest, a digest alone too. ok is false if the reference does not parse.
+func imageParts(image string) (name, fullName, tag string, ok bool) {
+	ref, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return "", "", "", false
+	}
+	fullName = ref.Name()
+	name = fullName[strings.LastIndexByte(fullName, '/')+1:]
+	tag = "latest"
+	if tagged, isTagged := ref.(reference.NamedTagged); isTagged {
+		tag = tagged.Tag()
+	}
+	return name, fullName, tag, true
+}
+
+// cContainerImage returns the image and its parts in C strings, and a
+// function that frees them. An empty image is no image, nil. An image that
+// does not parse has no parts.
+func cContainerImage(image string) (*C.struct_quark_container_image, func()) {
+	if image == "" {
+		return nil, func() {}
+	}
+	ci := new(C.struct_quark_container_image)
+	ci.raw = C.CString(image)
+	if name, fullName, tag, ok := imageParts(image); ok {
+		ci.name = C.CString(name)
+		ci.full_name = C.CString(fullName)
+		ci.tag = C.CString(tag)
+	}
+	return ci, func() {
+		C.free(unsafe.Pointer(ci.raw))
+		C.free(unsafe.Pointer(ci.name))
+		C.free(unsafe.Pointer(ci.full_name))
+		C.free(unsafe.Pointer(ci.tag))
+	}
+}
+
 // CreateContainer inserts a new container into the queue's container tree.
 // The containerID is the bare hex id. A "<runtime>://" prefix as in
 // "containerd://<id>" is also accepted: the prefix is stripped and becomes
@@ -1246,6 +1292,12 @@ func (queue *Queue) LookupPod(uid string) (PodInfo, bool) {
 // passed to RemovePod, stays present until the cache grace time ends, so
 // creating the same containerID within that window also returns
 // syscall.EEXIST. The result is a data copy.
+//
+// The image is parsed as the container runtimes do. "nginx:1.25" has
+// ImageName "nginx", ImageFullName "docker.io/library/nginx" and ImageTag
+// "1.25". An image without a tag has ImageTag "latest". An image that does
+// not parse is kept in Image, and has no ImageName, ImageFullName or
+// ImageTag. An empty image is no image.
 func (queue *Queue) CreateContainer(containerID, podUID, name, image string) (ContainerInfo, error) {
 	cContainerID := C.CString(containerID)
 	defer C.free(unsafe.Pointer(cContainerID))
@@ -1253,14 +1305,34 @@ func (queue *Queue) CreateContainer(containerID, podUID, name, image string) (Co
 	defer C.free(unsafe.Pointer(cPodUID))
 	cName := optCString(name)
 	defer C.free(unsafe.Pointer(cName))
-	cImage := optCString(image)
-	defer C.free(unsafe.Pointer(cImage))
+	cImage, freeImage := cContainerImage(image)
+	defer freeImage()
 
-	container, err := C.quark_container_create(queue.quarkQueue, cContainerID, cPodUID, cName, cImage)
+	container, err := C.quark_container_create_with_image(queue.quarkQueue,
+		cContainerID, cPodUID, cName, cImage)
 	if container == nil {
 		return ContainerInfo{}, wrapErrno(err)
 	}
 	return containerInfoFromC(container), nil
+}
+
+// SetContainerImage replaces the image of a container, parsed as in
+// CreateContainer. An image that does not parse clears ImageName,
+// ImageFullName and ImageTag. An empty image clears the image and its parts.
+// ImageID and ImageHash stay. Returns syscall.ESRCH if the containerID is
+// absent.
+func (queue *Queue) SetContainerImage(containerID, image string) error {
+	cContainerID := C.CString(containerID)
+	defer C.free(unsafe.Pointer(cContainerID))
+	cImage, freeImage := cContainerImage(image)
+	defer freeImage()
+
+	ret, err := C.quark_container_set_image(queue.quarkQueue, cContainerID,
+		cImage)
+	if ret == -1 {
+		return wrapErrno(err)
+	}
+	return nil
 }
 
 // RemovePod schedules the current pod with this UID for removal after the
@@ -1343,6 +1415,31 @@ func newTestQueue() *Queue {
 	C.quark_queue_init_bare(qq)
 	qq.cache_grace_time = C.u64(math.MaxUint64)
 	return &Queue{quarkQueue: qq, epollFd: -1}
+}
+
+// matchTestContainer returns the number of the pass or drop rule that ends
+// the evaluation of the ruleset on an event of a process in the container,
+// or -1 if none does. For the tests only, as newTestQueue.
+func matchTestContainer(queue *Queue, ruleset *C.struct_quark_ruleset,
+	containerID string) int {
+	cContainerID := C.CString(containerID)
+	defer C.free(unsafe.Pointer(cContainerID))
+	// C memory, the event points to the process
+	qp := (*C.struct_quark_process)(C.calloc(1, C.sizeof_struct_quark_process))
+	defer C.free(unsafe.Pointer(qp))
+	qev := (*C.struct_quark_event)(C.calloc(1, C.sizeof_struct_quark_event))
+	defer C.free(unsafe.Pointer(qev))
+	if qp == nil || qev == nil {
+		panic("cannot allocate test event")
+	}
+
+	qp.container = C.quark_container_lookup(queue.quarkQueue, cContainerID)
+	qev.process = qp
+	rule := C.quark_ruleset_match(ruleset, qev)
+	if rule == nil {
+		return -1
+	}
+	return int(rule.number)
 }
 
 // expireTestGrace makes removed pods and containers collectable on the
