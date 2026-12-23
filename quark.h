@@ -5,7 +5,7 @@
 #define _QUARK_H_
 
 /* Version is shared between library and utilities */
-#define QUARK_VERSION "0.12a"
+#define QUARK_VERSION "0.13a"
 
 /* Misc types */
 #include <sys/socket.h>
@@ -392,6 +392,7 @@ struct raw_packet {
 #define QUARK_FILE_OP_MODIFY	(1 << 1)
 #define QUARK_FILE_OP_REMOVE	(1 << 2)
 #define QUARK_FILE_OP_MOVE	(1 << 3)
+#define QUARK_FILE_OP_LINK	(1 << 4)	/* old_path is the linked file */
 
 #define QUARK_FILE_CH_CONTENT	(1 << 0)
 #define QUARK_FILE_CH_PERMS	(1 << 1)
@@ -646,6 +647,15 @@ RB_HEAD(process_by_pid, quark_process);
  */
 RB_HEAD(socket_by_src_dst, quark_socket);
 
+/*
+ * The values for quark_container.privileged
+ */
+enum {
+	QUARK_PRIV_UNKNOWN,
+	QUARK_PRIV_NO,
+	QUARK_PRIV_YES,
+};
+
 enum {
 	QUARK_TTY_UNKNOWN,
 	QUARK_TTY_PTS,
@@ -817,7 +827,8 @@ struct quark_container {
 	TAILQ_HEAD(, quark_process)	 processes;	/* processes in this container */
 	int				 linked_by_id;	/* linked in container_id tree */
 	int				 linked_by_pod;	/* linked in pod tree */
-	char				*container_id;	/* unique id */
+	char				*container_id;	/* unique bare hex id, no runtime prefix */
+	const char			*runtime;	/* "docker", "cri-o", "containerd" or "unknown" */
 	struct quark_pod		*pod;		/* backpointer to owner */
 	char				*name;
 	char				*image;
@@ -825,6 +836,7 @@ struct quark_container {
 	char				*image_name;
 	char				*image_tag;
 	char				*image_hash;
+	int				 privileged;	/* QUARK_PRIV_* */
 };
 
 /*
@@ -983,15 +995,19 @@ struct quark_queue_attr {
 	size_t			 max_env;		/* max process environment in bytes */
 	int			 kubefd;		/* quark-kube-talker pipe, -1 disables */
 	struct quark_ruleset	*ruleset;		/* active ruleset */
-/* File event classes, which modify events QQ_FILE collects */
+/* File event classes, which modify and link events QQ_FILE collects */
 #define QQ_FE_WRITE		(1 << 0)	/* each write(2), writev(2) */
 #define QQ_FE_TRUNCATE		(1 << 1)
 #define QQ_FE_CHMOD		(1 << 2)
 #define QQ_FE_CHOWN		(1 << 3)
 #define QQ_FE_OPEN_WRITE	(1 << 4)	/* each open for write */
+#define QQ_FE_LINK		(1 << 5)	/* hard links, link(2), linkat(2) */
 #define QQ_FE_ALL		(QQ_FE_WRITE|QQ_FE_TRUNCATE|QQ_FE_CHMOD|QQ_FE_CHOWN|\
-				 QQ_FE_OPEN_WRITE)
+				 QQ_FE_OPEN_WRITE|QQ_FE_LINK)
 #define QQ_FE_DEFAULT		(QQ_FE_WRITE|QQ_FE_TRUNCATE|QQ_FE_CHMOD|QQ_FE_CHOWN)
+/* Drift detection: an open for write instead of each write, grows like ALL */
+#define QQ_FE_DRIFT		(QQ_FE_OPEN_WRITE|QQ_FE_TRUNCATE|QQ_FE_CHMOD|\
+				 QQ_FE_CHOWN|QQ_FE_LINK)
 	int			 file_events;		/* QQ_FE_*, 0 is QQ_FE_DEFAULT */
 };
 
@@ -1022,7 +1038,7 @@ struct quark_queue {
 	u64				 cache_grace_time;	/* in ns */
 	int				 hold_time;		/* in ms */
 	size_t				 max_env;		/* max process environment in bytes */
-	int				 file_events;		/* QQ_FE_*, never 0 */
+	int				 file_events;		/* QQ_FE_* collected */
 	struct quark_kube		*qkube;			/* NULL if disabled */
 	int				 epollfd;
 	/* Backend related state */

@@ -127,12 +127,14 @@ type PodInfo struct {
 // It remains valid after collection or queue close.
 type ContainerInfo struct {
 	ContainerID string
+	Runtime     string // "docker", "cri-o", "containerd" or "unknown"
 	Name        string
 	Image       string
 	ImageID     string
 	ImageName   string
 	ImageTag    string
 	ImageHash   string
+	Privileged  *bool    // nil if unknown
 	Pod         *PodInfo // nil if the container has no pod link
 }
 
@@ -324,8 +326,10 @@ const (
 	QQ_FE_CHMOD      = int(C.QQ_FE_CHMOD)
 	QQ_FE_CHOWN      = int(C.QQ_FE_CHOWN)
 	QQ_FE_OPEN_WRITE = int(C.QQ_FE_OPEN_WRITE)
+	QQ_FE_LINK       = int(C.QQ_FE_LINK)
 	QQ_FE_ALL        = int(C.QQ_FE_ALL)
 	QQ_FE_DEFAULT    = int(C.QQ_FE_DEFAULT)
+	QQ_FE_DRIFT      = int(C.QQ_FE_DRIFT)
 
 	// Event.events
 	QUARK_EV_FORK                  = uint64(C.QUARK_EV_FORK)
@@ -358,6 +362,7 @@ const (
 	QUARK_FILE_OP_MODIFY = uint32(C.QUARK_FILE_OP_MODIFY)
 	QUARK_FILE_OP_REMOVE = uint32(C.QUARK_FILE_OP_REMOVE)
 	QUARK_FILE_OP_MOVE   = uint32(C.QUARK_FILE_OP_MOVE)
+	QUARK_FILE_OP_LINK   = uint32(C.QUARK_FILE_OP_LINK)
 
 	// File.ChangeMask
 	QUARK_FILE_CH_CONTENT    = uint32(C.QUARK_FILE_CH_CONTENT)
@@ -391,8 +396,9 @@ type QueueAttr struct {
 	// by poison rules carry the tag in Process.PoisonTag, and events
 	// matched by tag blocks carry the tag names in Event.Tags.
 	RuleText string
-	// FileEvents is a mask of QQ_FE_*, the modify events that QQ_FILE
-	// collects. Zero means QQ_FE_DEFAULT.
+	// FileEvents is a mask of QQ_FE_*, the modify and link events that
+	// QQ_FILE collects. Zero means QQ_FE_DEFAULT. Queue.FileEvents tells
+	// which the open queue got.
 	FileEvents int
 }
 
@@ -791,6 +797,14 @@ func (queue *Queue) Snapshot() []Process {
 	return processes
 }
 
+// FileEvents returns the QQ_FE_* classes that the file events of an open
+// queue collect: QueueAttr.FileEvents, or QQ_FE_DEFAULT for zero, less
+// those the kernel can't give, like QQ_FE_LINK with no link hook to probe.
+// It is zero without QQ_FILE or with a backend other than QQ_EBPF.
+func (queue *Queue) FileEvents() int {
+	return int(queue.quarkQueue.file_events)
+}
+
 // Stats returns statistics of an active queue.
 func (queue *Queue) Stats() Stats {
 	var stats Stats
@@ -870,12 +884,17 @@ func podInfoFromC(cp *C.struct_quark_pod) PodInfo {
 func containerInfoFromC(cc *C.struct_quark_container) ContainerInfo {
 	ci := ContainerInfo{
 		ContainerID: C.GoString(cc.container_id),
+		Runtime:     C.GoString(cc.runtime),
 		Name:        C.GoString(cc.name),
 		Image:       C.GoString(cc.image),
 		ImageID:     C.GoString(cc.image_id),
 		ImageName:   C.GoString(cc.image_name),
 		ImageTag:    C.GoString(cc.image_tag),
 		ImageHash:   C.GoString(cc.image_hash),
+	}
+	if cc.privileged != C.QUARK_PRIV_UNKNOWN {
+		p := cc.privileged == C.QUARK_PRIV_YES
+		ci.Privileged = &p
 	}
 	if cc.pod != nil {
 		pi := podInfoFromC(cc.pod)
@@ -1208,10 +1227,12 @@ func (queue *Queue) LookupPod(uid string) (PodInfo, bool) {
 }
 
 // CreateContainer inserts a new container into the queue's container tree.
-// The containerID must be in the form the cgroup parser produces,
-// "<runtime>://<id>" as in "containerd://<id>" or "docker://<id>", otherwise
-// processes never link to it and lookups and removals by the bare id miss. If
-// podUID is non-empty the container is linked to that pod, which must already
+// The containerID is the bare hex id. A "<runtime>://" prefix as in
+// "containerd://<id>" is also accepted: the prefix is stripped and becomes
+// ContainerInfo.Runtime, which is "unknown" for a container created without
+// one. ContainerInfo.ContainerID is always the bare id. LookupContainer and
+// RemoveContainer take either form too. If podUID is non-empty the container
+// is linked to that pod, which must already
 // exist. Returns syscall.EEXIST if a container with the same containerID is
 // already present. A container passed to RemoveContainer, or whose pod was
 // passed to RemovePod, stays present until the cache grace time ends, so

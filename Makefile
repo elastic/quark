@@ -41,11 +41,6 @@ ifeq ($(shell ldd --version 2>&1|head -n1|grep -q ^musl && echo yes), yes)
 	MUSL?=1
 endif
 
-# Musl doesn't have fts, but distributions provide a libfts
-ifdef MUSL
-EXTRA_LDFLAGS+= -lfts
-endif
-
 ifeq ($(V),1)
 	Q=
 	msg=
@@ -250,6 +245,9 @@ DOCS_HTML+= $(patsubst %.8,docs/%.8.html,$(wildcard *.8))
 
 ALL_TARGETS+=$(LIBQUARK_TARGET)
 ALL_TARGETS+=$(BIN_FILES)
+ifndef SYSLIB
+ALL_TARGETS+=bench
+endif
 ifdef NO_GO
 EXTRA_OPTIONS+= NO_GO=$(NO_GO)
 else
@@ -474,6 +472,7 @@ test-kernel: initramfs.gz
 test-valgrind: quark-test quark-test.ext4
 	$(SUDO) VALGRIND=1 QUARK_BTF_PATH=/sys/kernel/btf/vmlinux	\
 		QUARK_TEST_FS_REQUIRED=1				\
+		QUARK_TEST_OVERLAY_REQUIRED=1				\
 		valgrind						\
 		--trace-children=no					\
 		--child-silent-after-fork=yes				\
@@ -522,6 +521,15 @@ init: init.c
 true: true.c
 	$(call msg,CC,$@)
 	$(Q)$(CC) $(CFLAGS) $(CPPFLAGS) $(CDIAGFLAGS) -static -o $@ $^
+
+# The benchmarks have Makefiles of their own and build without us. From here
+# they get our flags through the environment, so that they see quark.h as the
+# rest of the tree does, and so that every build we do keeps them compiling.
+bench: $(LIBQUARK_STATIC_BIG)
+	$(call msg,MAKE,$@)
+	$(call assert_no_syslib)
+	$(Q)CC="$(CC)" CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" \
+		LDLIBS="$(EXTRA_LDFLAGS)" $(MAKE) -C bench
 
 hanson-bench: hanson-bench.c hanson.o compat.o quark.h
 	$(call msg,CC,$@)
@@ -685,6 +693,7 @@ clean:
 		nova_skel.h		\
 		init
 	$(Q)rm -rf initramfs quark-bin quark-bin-glibc2.17
+	$(Q)$(MAKE) -C bench clean
 
 clean-all: clean
 	$(call msg,CLEAN-ALL)
@@ -702,6 +711,7 @@ clean-docs:
 
 .PHONY:				\
 	all			\
+	bench			\
 	btfhub			\
 	centos7			\
 	centos7-image		\

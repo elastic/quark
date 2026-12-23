@@ -44,6 +44,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +66,10 @@
 #define MAXTESTS	512
 
 #define STATUS_LINELEN_MIN	32
+
+#ifndef O_TMPFILE
+#define O_TMPFILE	(020000000 | O_DIRECTORY)	/* Linux 3.11, glibc 2.19 */
+#endif
 
 struct udphdr {
 	u16 source;
@@ -2717,6 +2722,15 @@ t_file(const struct test *t, struct quark_queue_attr *qa)
 }
 
 static void
+assert_no_bpf_state(struct quark_queue *qq, const char *step)
+{
+	const char	*op;
+
+	if ((op = bpf_queue_test_state_present(qq)) != NULL)
+		errx(1, "state map entry leaked after %s (%s)", step, op);
+}
+
+static void
 assert_file_path(const struct quark_file *qf, const char *want)
 {
 	if (qf->path == NULL)
@@ -2726,6 +2740,15 @@ assert_file_path(const struct quark_file *qf, const char *want)
 }
 
 static void
+assert_sym_target(const struct quark_file *qf, const char *want)
+{
+	if (qf->sym_target == NULL || strcmp(qf->sym_target, want) != 0)
+		errx(1, "file event sym_target is %s, want %s (path %s)",
+		    qf->sym_target != NULL ? qf->sym_target : "NULL", want,
+		    qf->path);
+}
+
+static const struct quark_file *
 drain_file_event(struct quark_queue *qq, u64 inode, u32 op_mask,
     u32 change_mask, const char *path)
 {
@@ -2744,6 +2767,8 @@ drain_file_event(struct quark_queue *qq, u64 inode, u32 op_mask,
 		errx(1, "file event change_mask is 0x%x, want 0x%x (path %s)",
 		    qf->change_mask, change_mask, qf->path);
 	assert_file_path(qf, path);
+
+	return (qf);
 }
 
 /*
@@ -2933,21 +2958,452 @@ t_file_rename(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+static const struct quark_file *
+drain_link_event(struct quark_queue *qq, u64 inode, const char *path,
+    const char *old_path)
+{
+	const struct quark_file	*qf;
+
+	qf = drain_file_event(qq, inode, QUARK_FILE_OP_LINK, 0, path);
+	if (qf->old_path == NULL)
+		errx(1, "link event has no old_path, want %s", old_path);
+	if (old_path != NULL && strcmp(qf->old_path, old_path) != 0)
+		errx(1, "link event old_path is %s, want %s", qf->old_path,
+		    old_path);
+
+	return (qf);
+}
+
+static void test_fs_tmpfs(struct test_fs *);
+
+/*
+ * link(2) and linkat(2) give a LINK event each, with the new name in path and
+ * the linked file in old_path, and a symlink target only for a symlink. A
+ * failed link gives nothing, leaves no probe state and does not hide a later
+ * unlink(2) or rename(2). Without QQ_FE_LINK there is no event. A LINK never
+ * aggregates, not even with the remove of its new name.
+ *
+ * The symlink is on a tmpfs, which keeps the target of a short symlink where
+ * the probes read it on every kernel; not every filesystem does.
+ */
+static int
+t_file_link(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_file		*qf;
+	struct stat			 st;
+	char				 path[] = "/tmp/quark-test.XXXXXX";
+	char				 dir[] = "/tmp/quark-test-dir.XXXXXX";
+	char				 link1[sizeof(path) + 6];
+	char				 link2[sizeof(path) + 6];
+	char				 moved[sizeof(path) + 6];
+	char				 dirlink[sizeof(dir) + 5];
+	char				 devlink[64];
+	struct stat			 devst;
+	struct test_fs			 fs;
+	struct stat			 symst;
+	char				 sym[sizeof(fs.dir) + 4];
+	char				 symlink1[sizeof(fs.dir) + 9];
+	char				 symmoved[sizeof(fs.dir) + 10];
+	int				 fd, devfd, dev_target, have_fs;
+
+	qa->flags |= QQ_FILE | QQ_MIN_AGG;
+	qa->file_events = QQ_FE_DEFAULT | QQ_FE_LINK;
+
+	/* Created before the queue, so their creates don't show */
+	if ((fd = mkstemp(path)) == -1)
+		err(1, "mkstemp");
+	if (fstat(fd, &st) == -1)
+		err(1, "fstat");
+	close(fd);
+	if (mkdtemp(dir) == NULL)
+		err(1, "mkdtemp");
+	if (snprintf(link1, sizeof(link1), "%s.link1", path) >=
+	    (int)sizeof(link1) ||
+	    snprintf(link2, sizeof(link2), "%s.link2", path) >=
+	    (int)sizeof(link2) ||
+	    snprintf(moved, sizeof(moved), "%s.moved", path) >=
+	    (int)sizeof(moved) ||
+	    snprintf(dirlink, sizeof(dirlink), "%s.link", dir) >=
+	    (int)sizeof(dirlink))
+		errx(1, "snprintf");
+	/* test_fs_tmpfs() needs it for its mount */
+	if ((have_fs = geteuid() == 0)) {
+		test_fs_tmpfs(&fs);
+		if (snprintf(sym, sizeof(sym), "%s/sym", fs.dir) >=
+		    (int)sizeof(sym) ||
+		    snprintf(symlink1, sizeof(symlink1), "%s/sym.link",
+		    fs.dir) >= (int)sizeof(symlink1) ||
+		    snprintf(symmoved, sizeof(symmoved), "%s/sym.moved",
+		    fs.dir) >= (int)sizeof(symmoved))
+			errx(1, "snprintf");
+		if (symlink(path, sym) == -1)
+			err(1, "symlink %s", sym);
+		if (lstat(sym, &symst) == -1)
+			err(1, "lstat %s", sym);
+	} else
+		warnx("%s: not root, skipping the symlink case", t->name);
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	if (link(path, link1) == -1)
+		err(1, "link");
+	assert_no_bpf_state(&qq, "link");
+	qf = drain_link_event(&qq, st.st_ino, link1, path);
+	if (qf->sym_target != NULL)
+		errx(1, "link of a regular file has a symlink target");
+
+	/*
+	 * On 4.18 link(2) raises fsnotify(FS_CREATE), which the create probe
+	 * keys off: a read only open must not turn into a create. The next
+	 * event must be the linkat(2).
+	 */
+	if ((fd = open(link1, O_RDONLY)) == -1)
+		err(1, "open");
+	close(fd);
+
+	if (linkat(AT_FDCWD, path, AT_FDCWD, link2, 0) == -1)
+		err(1, "linkat");
+	assert_no_bpf_state(&qq, "linkat");
+	drain_link_event(&qq, st.st_ino, link2, path);
+
+	/* EEXIST, before vfs_link() */
+	if (link(path, link1) != -1 || errno != EEXIST)
+		err(1, "link %s", link1);
+	assert_no_bpf_state(&qq, "failed link");
+	/* EPERM from vfs_link(), a directory can't be linked */
+	if (link(dir, dirlink) != -1 || errno != EPERM)
+		err(1, "link %s", dir);
+	assert_no_bpf_state(&qq, "failed vfs_link");
+
+	/* Nothing from the failed links, and they hide nothing */
+	if (unlink(link2) == -1)
+		err(1, "unlink");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, link2);
+	if (rename(link1, moved) == -1)
+		err(1, "rename");
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MOVE, 0, moved);
+	assert(qf->old_path != NULL && !strcmp(qf->old_path, link1));
+	if (unlink(moved) == -1)
+		err(1, "unlink");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, moved);
+
+	/*
+	 * An open character device: i_link shares a union with i_cdev, the
+	 * LINK and the REMOVE must not take that pointer for a symlink target.
+	 * The link is in /dev, which can be a bind mount or read only.
+	 */
+	if ((devfd = open("/dev/null", O_RDONLY)) == -1)
+		err(1, "open /dev/null");
+	if (fstat(devfd, &devst) == -1)
+		err(1, "fstat /dev/null");
+	(void)snprintf(devlink, sizeof(devlink), "/dev/quark-test-null.%d",
+	    getpid());
+	if (link("/dev/null", devlink) == -1) {
+		if (errno != EXDEV && errno != EROFS && errno != EPERM)
+			err(1, "link %s", devlink);
+		warn("%s: link %s, skipping the device case", t->name, devlink);
+	} else {
+		qf = drain_file_event(&qq, devst.st_ino, QUARK_FILE_OP_LINK, 0,
+		    devlink);
+		dev_target = qf->sym_target != NULL;
+		if (unlink(devlink) == -1)
+			err(1, "unlink %s", devlink);
+		qf = drain_file_event(&qq, devst.st_ino, QUARK_FILE_OP_REMOVE, 0,
+		    devlink);
+		if (dev_target || qf->sym_target != NULL)
+			errx(1, "link or remove of a device has a symlink "
+			    "target");
+	}
+	close(devfd);
+
+	/*
+	 * Without AT_SYMLINK_FOLLOW linkat(2) links the symlink itself: the
+	 * LINK, and the MOVE and the REMOVE of the new name, have its target.
+	 */
+	if (have_fs) {
+		if (linkat(AT_FDCWD, sym, AT_FDCWD, symlink1, 0) == -1)
+			err(1, "linkat %s", sym);
+		assert_no_bpf_state(&qq, "symlink link");
+		qf = drain_link_event(&qq, symst.st_ino, symlink1, sym);
+		assert_sym_target(qf, path);
+		if (rename(symlink1, symmoved) == -1)
+			err(1, "rename %s", symlink1);
+		qf = drain_file_event(&qq, symst.st_ino, QUARK_FILE_OP_MOVE, 0,
+		    symmoved);
+		assert_sym_target(qf, path);
+		if (unlink(symmoved) == -1)
+			err(1, "unlink %s", symmoved);
+		qf = drain_file_event(&qq, symst.st_ino, QUARK_FILE_OP_REMOVE,
+		    0, symmoved);
+		assert_sym_target(qf, path);
+	}
+
+	quark_queue_close(&qq);
+
+	/* Without the class, the remove is the first event */
+	qa->file_events = QQ_FE_DEFAULT;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	if (link(path, link1) == -1)
+		err(1, "link");
+	if (unlink(link1) == -1)
+		err(1, "unlink");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, link1);
+	quark_queue_close(&qq);
+
+	/*
+	 * Without QQ_MIN_AGG: the remove of the new name right after the link
+	 * has the same inode and path, but a LINK never aggregates.
+	 */
+	qa->flags &= ~QQ_MIN_AGG;
+	qa->file_events = QQ_FE_DEFAULT | QQ_FE_LINK;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	if (link(path, link1) == -1)
+		err(1, "link");
+	if (unlink(link1) == -1)
+		err(1, "unlink");
+	drain_link_event(&qq, st.st_ino, link1, path);
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, link1);
+	quark_queue_close(&qq);
+
+	if (unlink(path) == -1)
+		err(1, "unlink");
+	if (rmdir(dir) == -1)
+		err(1, "rmdir");
+	if (have_fs)
+		test_fs_close(&fs);
+
+	return (0);
+}
+
+/*
+ * A file made with O_TMPFILE has no name until linkat(2) gives it one, the
+ * LINK event is the first event of the file.
+ */
+static int
+t_file_tmpfile_link(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_file		*qf;
+	struct stat			 st;
+	char				 path[] = "/tmp/quark-test.XXXXXX";
+	char				 fdpath[64];
+	int				 fd;
+
+	qa->flags |= QQ_FILE | QQ_MIN_AGG;
+	qa->file_events = QQ_FE_DEFAULT | QQ_FE_LINK;
+
+	/* A free name for the link */
+	if ((fd = mkstemp(path)) == -1)
+		err(1, "mkstemp");
+	close(fd);
+	if (unlink(path) == -1)
+		err(1, "unlink");
+
+	if ((fd = open("/tmp", O_TMPFILE | O_RDWR, 0600)) == -1) {
+		if (errno == EOPNOTSUPP || errno == EISDIR) {
+			warnx("%s: no O_TMPFILE on /tmp, skipping", t->name);
+			return (0);
+		}
+		err(1, "open O_TMPFILE");
+	}
+	if (fstat(fd, &st) == -1)
+		err(1, "fstat");
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	/* AT_EMPTY_PATH needs CAP_DAC_READ_SEARCH, else go through /proc */
+	if (linkat(fd, "", AT_FDCWD, path, AT_EMPTY_PATH) == -1) {
+		if (errno != ENOENT)
+			err(1, "linkat AT_EMPTY_PATH");
+		(void)snprintf(fdpath, sizeof(fdpath), "/proc/self/fd/%d", fd);
+		if (linkat(AT_FDCWD, fdpath, AT_FDCWD, path,
+		    AT_SYMLINK_FOLLOW) == -1)
+			err(1, "linkat %s", fdpath);
+	}
+	close(fd);
+	assert_no_bpf_state(&qq, "tmpfile link");
+
+	/* The old path is the name the kernel gave the tmpfile, d_tmpfile() */
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_LINK, 0, path);
+	(void)snprintf(fdpath, sizeof(fdpath), "/tmp/#%llu",
+	    (unsigned long long)st.st_ino);
+	if (qf->old_path == NULL || strcmp(qf->old_path, fdpath) != 0)
+		errx(1, "tmpfile link old_path is %s, want %s",
+		    qf->old_path ? qf->old_path : "NULL", fdpath);
+	assert(qf->mode == st.st_mode);
+
+	if (unlink(path) == -1)
+		err(1, "unlink");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, path);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * An overlayfs on a private tmpfs. Its lower layer has "file", ten bytes made
+ * before the mount, so it is in the lower layer only. "plain" is on the tmpfs,
+ * outside the overlay: its REMOVE, test_overlay_sentinel(), must be the next
+ * event after the one an operation on the overlay gives.
+ */
+struct test_overlay {
+	struct test_fs	fs;
+	char		merged[128];
+	char		file[128];
+	char		plain[128];
+	ino_t		plain_ino;
+};
+
+/*
+ * -1 if overlayfs can't be mounted here, the test skips. With
+ * QUARK_TEST_OVERLAY_REQUIRED that is an error instead.
+ */
+static int
+test_overlay_open(struct test_overlay *ov, const struct test *t)
+{
+	struct stat	 st;
+	char		 lower[128], upper[128], work[128], lower_file[128];
+	char		 opts[512];
+	int		 fd, required;
+
+	required = getenv("QUARK_TEST_OVERLAY_REQUIRED") != NULL;
+	/* test_fs_tmpfs() needs it for its mounts */
+	if (geteuid() != 0) {
+		if (required)
+			errx(1, "%s: required overlayfs needs root", t->name);
+		warnx("%s: not root, skipping", t->name);
+		return (-1);
+	}
+	test_fs_tmpfs(&ov->fs);
+	if (snprintf(lower, sizeof(lower), "%s/lower", ov->fs.dir) >=
+	    (int)sizeof(lower) ||
+	    snprintf(upper, sizeof(upper), "%s/upper", ov->fs.dir) >=
+	    (int)sizeof(upper) ||
+	    snprintf(work, sizeof(work), "%s/work", ov->fs.dir) >=
+	    (int)sizeof(work) ||
+	    snprintf(ov->merged, sizeof(ov->merged), "%s/merged", ov->fs.dir) >=
+	    (int)sizeof(ov->merged) ||
+	    snprintf(lower_file, sizeof(lower_file), "%s/file", lower) >=
+	    (int)sizeof(lower_file) ||
+	    snprintf(ov->file, sizeof(ov->file), "%s/file", ov->merged) >=
+	    (int)sizeof(ov->file) ||
+	    snprintf(ov->plain, sizeof(ov->plain), "%s/plain", ov->fs.dir) >=
+	    (int)sizeof(ov->plain) ||
+	    snprintf(opts, sizeof(opts), "lowerdir=%s,upperdir=%s,workdir=%s",
+	    lower, upper, work) >= (int)sizeof(opts))
+		errx(1, "snprintf");
+	if (mkdir(lower, 0755) == -1 || mkdir(upper, 0755) == -1 ||
+	    mkdir(work, 0755) == -1 || mkdir(ov->merged, 0755) == -1)
+		err(1, "mkdir");
+	if ((fd = open(lower_file, O_CREAT | O_EXCL | O_WRONLY, 0644)) == -1)
+		err(1, "open %s", lower_file);
+	if (write(fd, "0123456789", 10) != 10)
+		err(1, "write %s", lower_file);
+	close(fd);
+	if ((fd = open(ov->plain, O_CREAT | O_EXCL | O_WRONLY, 0644)) == -1)
+		err(1, "open %s", ov->plain);
+	if (fstat(fd, &st) == -1)
+		err(1, "fstat");
+	ov->plain_ino = st.st_ino;
+	close(fd);
+	if (mount("overlay", ov->merged, "overlay", 0, opts) == -1) {
+		if (errno != ENODEV && errno != EINVAL && errno != EPERM)
+			err(1, "mount overlay");
+		if (required)
+			err(1, "%s: required overlayfs mount", t->name);
+		warn("%s: mount overlay, skipping", t->name);
+		test_fs_close(&ov->fs);
+		return (-1);
+	}
+
+	return (0);
+}
+
+static void
+test_overlay_sentinel(struct quark_queue *qq, struct test_overlay *ov)
+{
+	if (unlink(ov->plain) == -1)
+		err(1, "unlink %s", ov->plain);
+	drain_file_event(qq, ov->plain_ino, QUARK_FILE_OP_REMOVE, 0, ov->plain);
+}
+
+static void
+test_overlay_close(struct test_overlay *ov)
+{
+	if (umount(ov->merged) == -1)
+		err(1, "umount overlay");
+	test_fs_close(&ov->fs);
+}
+
+/*
+ * A link on overlayfs of a file of the lower layer copies the file up and
+ * links in the upper layer, a vfs_link inside the first one. It gives one LINK
+ * with both paths in the overlay mount.
+ */
+static int
+t_file_link_overlay(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	const struct quark_file		*qf;
+	struct test_overlay		 ov;
+	char				 linked[sizeof(ov.merged) + 8];
+
+	qa->flags |= QQ_FILE | QQ_MIN_AGG;
+	qa->file_events = QQ_FE_DEFAULT | QQ_FE_LINK;
+
+	if (test_overlay_open(&ov, t) == -1)
+		return (0);
+	if (snprintf(linked, sizeof(linked), "%s/linked", ov.merged) >=
+	    (int)sizeof(linked))
+		errx(1, "snprintf");
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	if (link(ov.file, linked) == -1)
+		err(1, "link %s", ov.file);
+	assert_no_bpf_state(&qq, "overlay link");
+	qev = drain_for_pid(&qq, getpid());
+	if (qev->events != QUARK_EV_FILE || (qf = qev->file) == NULL ||
+	    qf->op_mask != QUARK_FILE_OP_LINK)
+		errx(1, "overlay link: not a LINK event");
+	assert_file_path(qf, linked);
+	if (qf->old_path == NULL || strcmp(qf->old_path, ov.file) != 0)
+		errx(1, "overlay link old_path is %s, want %s",
+		    qf->old_path ? qf->old_path : "NULL", ov.file);
+	test_overlay_sentinel(&qq, &ov);
+
+	quark_queue_close(&qq);
+	test_overlay_close(&ov);
+
+	return (0);
+}
+
 #define FE_SAW_WRITE1	(1 << 0)	/* write(2), size 1 */
-#define FE_SAW_TRUNCATE	(1 << 1)
+#define FE_SAW_TRUNCATE0 (1 << 1)	/* ftruncate(2), size 0 */
 #define FE_SAW_CHMOD	(1 << 2)
 #define FE_SAW_CHOWN	(1 << 3)
 #define FE_SAW_CREATE	(1 << 4)
 #define FE_SAW_OPEN_WRITE (1 << 5)
 #define FE_SAW_WRITE2	(1 << 6)	/* writev(2), size 2 */
+#define FE_SAW_LINK	(1 << 7)
+#define FE_SAW_TRUNCATE3 (1 << 8)	/* truncate(2), size 3 */
 #define FE_SAW_WRITE	(FE_SAW_WRITE1|FE_SAW_WRITE2)
+#define FE_SAW_TRUNCATE	(FE_SAW_TRUNCATE0|FE_SAW_TRUNCATE3)
 
 /*
- * Create a file, run one write, writev, truncate, chmod, chown and open for
- * write on it, then remove it. Return which operations gave an event, as a
- * mask of FE_SAW_*. With QQ_MIN_AGG every probe event is a quark event of its
- * own, and the size tells the write (one byte) and the writev (two bytes)
- * from the truncate (zero bytes), so that each probe must send its own event.
+ * Create a file, run one write, writev, ftruncate, truncate by path, chmod,
+ * chown, open for write and hard link on it, then remove it. Return which
+ * operations gave an event, as a mask of FE_SAW_*. With QQ_MIN_AGG every probe
+ * event is a quark event of its own, and the size tells the write (one byte),
+ * the writev (two bytes), the ftruncate (zero bytes) and the truncate (three
+ * bytes) apart, so that each probe must send its own event.
  */
 static int
 file_events_mask_run(struct quark_queue_attr *qa)
@@ -2958,10 +3414,16 @@ file_events_mask_run(struct quark_queue_attr *qa)
 	struct stat			 st;
 	struct iovec			 iov;
 	char				 path[] = "/tmp/quark-test.XXXXXX";
-	int				 fd, fd2, saw;
+	char				 lpath[PATH_MAX];
+	int				 fd, fd2, saw, want;
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
+	/* Every kernel we test has a link hook, so no class is cleared */
+	want = qa->file_events != 0 ? qa->file_events : QQ_FE_DEFAULT;
+	if (qq.file_events != want)
+		errx(1, "queue file_events 0x%x, want 0x%x", qq.file_events,
+		    want);
 
 	if ((fd = mkstemp(path)) == -1)
 		err(1, "mkstemp");
@@ -2973,6 +3435,8 @@ file_events_mask_run(struct quark_queue_attr *qa)
 	assert(writev(fd, &iov, 1) == 1);
 	if (ftruncate(fd, 0) == -1)
 		err(1, "ftruncate");
+	if (truncate(path, 3) == -1)
+		err(1, "truncate");
 	if (fchmod(fd, 0640) == -1)
 		err(1, "fchmod");
 	if (fchown(fd, getuid(), getgid()) == -1)
@@ -2980,6 +3444,12 @@ file_events_mask_run(struct quark_queue_attr *qa)
 	if ((fd2 = open(path, O_WRONLY)) == -1)
 		err(1, "open");
 	close(fd2);
+	/* The remove of the link is the first REMOVE, after all the others */
+	snprintf(lpath, sizeof(lpath), "%s.link", path);
+	if (link(path, lpath) == -1)
+		err(1, "link");
+	if (unlink(lpath) == -1)
+		err(1, "unlink");
 	close(fd);
 	if (unlink(path) == -1)
 		err(1, "unlink");
@@ -2999,19 +3469,26 @@ file_events_mask_run(struct quark_queue_attr *qa)
 			saw |= FE_SAW_CREATE;
 			continue;
 		}
+		if (qf->op_mask == QUARK_FILE_OP_LINK) {
+			saw |= FE_SAW_LINK;
+			continue;
+		}
 		if (qf->op_mask != QUARK_FILE_OP_MODIFY)
 			errx(1, "unexpected file op_mask 0x%x", qf->op_mask);
 		switch (qf->change_mask) {
 		case QUARK_FILE_CH_CONTENT:
 			switch (qf->size) {
 			case 0:
-				saw |= FE_SAW_TRUNCATE;
+				saw |= FE_SAW_TRUNCATE0;
 				break;
 			case 1:
 				saw |= FE_SAW_WRITE1;
 				break;
 			case 2:
 				saw |= FE_SAW_WRITE2;
+				break;
+			case 3:
+				saw |= FE_SAW_TRUNCATE3;
 				break;
 			default:
 				errx(1, "unexpected file size %llu", qf->size);
@@ -3061,12 +3538,16 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 		{ QQ_FE_CHMOD,		FE_SAW_CHMOD },
 		{ QQ_FE_CHOWN,		FE_SAW_CHOWN },
 		{ QQ_FE_OPEN_WRITE,	FE_SAW_OPEN_WRITE },
+		{ QQ_FE_LINK,		FE_SAW_LINK },
 		{ QQ_FE_TRUNCATE | QQ_FE_CHMOD | QQ_FE_CHOWN,
 					FE_SAW_TRUNCATE | FE_SAW_CHMOD |
 					FE_SAW_CHOWN },
+		{ QQ_FE_DRIFT,		FE_SAW_TRUNCATE | FE_SAW_CHMOD |
+					FE_SAW_CHOWN | FE_SAW_OPEN_WRITE |
+					FE_SAW_LINK },
 		{ QQ_FE_ALL,		FE_SAW_WRITE | FE_SAW_TRUNCATE |
 					FE_SAW_CHMOD | FE_SAW_CHOWN |
-					FE_SAW_OPEN_WRITE },
+					FE_SAW_OPEN_WRITE | FE_SAW_LINK },
 	};
 
 	qa->flags |= QQ_FILE;
@@ -3082,6 +3563,14 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	bad.file_events = QQ_FE_WRITE;
 	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
 		errx(1, "file_events without QQ_FILE not rejected");
+	/* No file events, no class */
+	bad.file_events = 0;
+	if (quark_queue_open(&qq, &bad) != 0)
+		err(1, "quark_queue_open without QQ_FILE");
+	if (qq.file_events != 0)
+		errx(1, "queue without QQ_FILE has file_events 0x%x",
+		    qq.file_events);
+	quark_queue_close(&qq);
 	/* Classes on a backend without file events */
 	bad = *qa;
 	bad.flags &= ~QQ_EBPF;
@@ -3135,10 +3624,6 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 
 	return (0);
 }
-
-#ifndef O_TMPFILE
-#define O_TMPFILE	(020000000 | O_DIRECTORY)	/* Linux 3.11, glibc 2.19 */
-#endif
 
 static void
 file_open_write_run(struct quark_queue_attr *qa, int fe)
@@ -3404,6 +3889,144 @@ t_file_open_by_handle(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * Each way to truncate an existing file gives exactly one MODIFY + CONTENT
+ * event with the size after the truncate. truncate(2) reaches do_truncate()
+ * without a file, the vfs_truncate() probe reports it. The other three pass
+ * a file to do_truncate() and must not pass vfs_truncate().
+ */
+static int
+t_file_truncate(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_file		*qf;
+	struct stat			 st;
+	struct rlimit			 rl, orig_rl;
+	void				(*old_xfsz)(int);
+	char				 path[] = "/tmp/quark-test.XXXXXX";
+	int				 fd, fd2;
+
+	/* No write events, the refills below must not count */
+	qa->flags |= QQ_FILE | QQ_MIN_AGG;
+	qa->file_events = QQ_FE_TRUNCATE;
+
+	if ((fd = mkstemp(path)) == -1)
+		err(1, "mkstemp");
+	if (fstat(fd, &st) == -1)
+		err(1, "fstat");
+	assert(write(fd, "0123456789", 10) == 10);
+
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	/* truncate(2) by path */
+	if (truncate(path, 7) == -1)
+		err(1, "truncate");
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_CONTENT, path);
+	if (qf->size != 7)
+		errx(1, "truncate: size is %llu, want 7",
+		    (unsigned long long)qf->size);
+
+	/* ftruncate(2) */
+	if (ftruncate(fd, 5) == -1)
+		err(1, "ftruncate");
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_CONTENT, path);
+	if (qf->size != 5)
+		errx(1, "ftruncate: size is %llu, want 5",
+		    (unsigned long long)qf->size);
+
+	/* open(2) with O_WRONLY|O_TRUNC */
+	if ((fd2 = open(path, O_WRONLY | O_TRUNC)) == -1)
+		err(1, "open O_WRONLY|O_TRUNC");
+	close(fd2);
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_CONTENT, path);
+	if (qf->size != 0)
+		errx(1, "O_WRONLY|O_TRUNC: size is %llu, want 0",
+		    (unsigned long long)qf->size);
+
+	/* open(2) with O_RDONLY|O_TRUNC, Linux truncates too */
+	assert(pwrite(fd, "012", 3, 0) == 3);
+	if ((fd2 = open(path, O_RDONLY | O_TRUNC)) == -1)
+		err(1, "open O_RDONLY|O_TRUNC");
+	close(fd2);
+	qf = drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_CONTENT, path);
+	if (qf->size != 0)
+		errx(1, "O_RDONLY|O_TRUNC: size is %llu, want 0",
+		    (unsigned long long)qf->size);
+
+	/*
+	 * A failed truncate(2) gives nothing. Growing the file past
+	 * RLIMIT_FSIZE fails with EFBIG inside do_truncate().
+	 */
+	if (getrlimit(RLIMIT_FSIZE, &orig_rl) == -1)
+		err(1, "getrlimit");
+	rl = orig_rl;
+	rl.rlim_cur = 1;
+	if (setrlimit(RLIMIT_FSIZE, &rl) == -1)
+		err(1, "setrlimit");
+	old_xfsz = signal(SIGXFSZ, SIG_IGN);
+	if (truncate(path, 4096) != -1 || errno != EFBIG)
+		err(1, "truncate past RLIMIT_FSIZE");
+	signal(SIGXFSZ, old_xfsz);
+	if (setrlimit(RLIMIT_FSIZE, &orig_rl) == -1)
+		err(1, "setrlimit");
+
+	/* Nothing else may come before the remove */
+	close(fd);
+	if (unlink(path) == -1)
+		err(1, "unlink");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_REMOVE, 0, path);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * truncate(2) of a file of the lower layer of an overlayfs copies it up and
+ * changes the size in the upper layer through notify_change(), inside the
+ * vfs_truncate() of the overlay. It gives one MODIFY + CONTENT with the path
+ * in the overlay mount.
+ */
+static int
+t_file_truncate_overlay(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	const struct quark_event	*qev;
+	const struct quark_file		*qf;
+	struct test_overlay		 ov;
+
+	qa->flags |= QQ_FILE | QQ_MIN_AGG;
+	qa->file_events = QQ_FE_TRUNCATE;
+
+	if (test_overlay_open(&ov, t) == -1)
+		return (0);
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	if (truncate(ov.file, 3) == -1)
+		err(1, "truncate %s", ov.file);
+	assert_no_bpf_state(&qq, "overlay truncate");
+	qev = drain_for_pid(&qq, getpid());
+	if (qev->events != QUARK_EV_FILE || (qf = qev->file) == NULL ||
+	    qf->op_mask != QUARK_FILE_OP_MODIFY ||
+	    qf->change_mask != QUARK_FILE_CH_CONTENT)
+		errx(1, "overlay truncate: not a MODIFY + CONTENT event");
+	assert_file_path(qf, ov.file);
+	if (qf->size != 3)
+		errx(1, "overlay truncate size %llu, want 3", qf->size);
+	test_overlay_sentinel(&qq, &ov);
+
+	quark_queue_close(&qq);
+	test_overlay_close(&ov);
+
+	return (0);
+}
+
 static int
 t_bypass(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -3444,18 +4067,64 @@ t_bypass(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * Bypass delivers the raw events of the file event classes: a hard link is an
+ * EBPF_EVENT_FILE_LINK.
+ */
 static int
 t_file_bypass(const struct test *t, struct quark_queue_attr *qa)
 {
-	struct quark_queue		 qq;
+	struct quark_queue			 qq;
+	const struct quark_event		*qev;
+	const struct ebpf_event_header		*eh;
+	const struct ebpf_file_rename_event	*fl;
+	struct timespec				 start, now;
+	struct stat				 st;
+	char					 path[] = "/tmp/quark-test.XXXXXX";
+	char					 link_path[sizeof(path) + 5];
+	int					 fd, found;
 
 	qa->flags &= ~QQ_ENTRY_LEADER;
 	qa->flags |= QQ_BYPASS | QQ_FILE;
+	qa->file_events = QQ_FE_LINK;
+
+	if ((fd = mkstemp(path)) == -1)
+		err(1, "mkstemp");
+	if (fstat(fd, &st) == -1)
+		err(1, "fstat");
+	close(fd);
+	if (snprintf(link_path, sizeof(link_path), "%s.link", path) >=
+	    (int)sizeof(link_path))
+		errx(1, "snprintf");
 
 	if (quark_queue_open(&qq, qa) != 0)
 		err(1, "quark_queue_open");
 
+	if (link(path, link_path) == -1)
+		err(1, "link");
+
+	if (clock_gettime(CLOCK_MONOTONIC, &start) == -1)
+		err(1, "clock_gettime");
+	for (found = 0, now = start; !found;
+	    (void)clock_gettime(CLOCK_MONOTONIC, &now)) {
+		if ((now.tv_sec - start.tv_sec) >= 5)
+			errx(1, "no link event in bypass");
+		qev = drain_for_pid(&qq, -1);
+		assert(qev->events == QUARK_EV_BYPASS);
+		assert(qev->bypass != NULL);
+		eh = qev->bypass;
+		if (eh->type != EBPF_EVENT_FILE_LINK)
+			continue;
+		fl = (const struct ebpf_file_rename_event *)eh;
+		if (fl->pids.tgid != (u32)getpid() ||
+		    fl->finfo.inode != st.st_ino)
+			continue;
+		found = 1;
+	}
+
 	quark_queue_close(&qq);
+	if (unlink(link_path) == -1 || unlink(path) == -1)
+		err(1, "unlink");
 
 	return (0);
 }
@@ -4102,7 +4771,7 @@ container_mntns(const struct test *t, struct quark_queue_attr *qa)
 	    "/sys/fs/cgroup%s/cgroup.subtree_control", slice);
 	snprintf(procs_path, sizeof(procs_path),
 	    "/sys/fs/cgroup%s/cgroup.procs", cgroup);
-	snprintf(cid, sizeof(cid), "docker://%s", id);
+	snprintf(cid, sizeof(cid), "%s", id);
 
 	qa->flags |= QQ_FILE;
 	if (quark_queue_open(&qq, qa) != 0)
@@ -5428,15 +6097,6 @@ t_sock_conn_disconnect(const struct test *t, struct quark_queue_attr *qa)
 }
 
 static void
-assert_no_bpf_state(struct quark_queue *qq, const char *step)
-{
-	const char	*op;
-
-	if ((op = bpf_queue_test_state_present(qq)) != NULL)
-		errx(1, "state map entry leaked after %s (%s)", step, op);
-}
-
-static void
 state_map_tcp_connect(struct quark_queue *qq, int af, const char *step)
 {
 	struct sockaddr_storage		 ss;
@@ -5539,6 +6199,16 @@ run_bpf_state_map(struct quark_queue_attr *qa)
 	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
 	    QUARK_FILE_CH_CONTENT, path);
 
+	/* VFS_TRUNCATE: failed (EISDIR) and succeeded */
+	if (truncate("/tmp", 0) != -1 || errno != EISDIR)
+		err(1, "truncate /tmp");
+	assert_no_bpf_state(&qq, "failed truncate");
+	if (truncate(path, 0) == -1)
+		err(1, "truncate");
+	assert_no_bpf_state(&qq, "truncate");
+	drain_file_event(&qq, st.st_ino, QUARK_FILE_OP_MODIFY,
+	    QUARK_FILE_CH_CONTENT, path);
+
 	/* CHOWN */
 	if (chown(path, getuid(), getgid()) == -1)
 		err(1, "chown");
@@ -5631,7 +6301,7 @@ t_bpf_state_map(const struct test *t, struct quark_queue_attr *qa)
 
 	/*
 	 * Also test the kprobe fallback when QUARK_BPF_KPROBE is not already
-	 * set, so default runs exercise the seven kprobe-only states too.
+	 * set, so default runs exercise the eight kprobe-only states too.
 	 */
 	if (getenv("QUARK_BPF_KPROBE") == NULL) {
 		kqa = *qa;
@@ -6343,14 +7013,14 @@ t_cgroup_parse(const struct test *t, struct quark_queue_attr *qa)
 		int		 expected_ret;	/* -1 fail, 0 found, any other fail */
 	} cases[] = {
 		{ "foo/docker-f6aa2e3fa923d32f4d7905727cf1011148e4da0fd101492e98a27e8c55c5c829.scope",
-		  "docker://f6aa2e3fa923d32f4d7905727cf1011148e4da0fd101492e98a27e8c55c5c829",
+		  "f6aa2e3fa923d32f4d7905727cf1011148e4da0fd101492e98a27e8c55c5c829",
 		  0 },
-		{ "foo/cri-containerd-abc123def456.scope", "containerd://abc123def456", 0 },
-		{ "foo/containerd-abc123def456.scope", "containerd://abc123def456", 0 },
-		{ "foo/crio-0123456789abcdef.scope", "cri-o://0123456789abcdef", 0 },
-		{ "foo/libpod-0123456789abcdef.scope", "cri-o://0123456789abcdef", 0 },
+		{ "foo/cri-containerd-abc123def456.scope", "abc123def456", 0 },
+		{ "foo/containerd-abc123def456.scope", "abc123def456", 0 },
+		{ "foo/crio-0123456789abcdef.scope", "0123456789abcdef", 0 },
+		{ "foo/libpod-0123456789abcdef.scope", "0123456789abcdef", 0 },
 		/* negative cases */
-		{ "crio-0123456789abcdef.scope", "cri-o://0123456789abcdef", -1 },
+		{ "crio-0123456789abcdef.scope", "0123456789abcdef", -1 },
 		{ "docker-.scope", NULL, -1 },
 		{ "containerd-.scope", NULL, -1 },
 		{ "crio-.scope", NULL, -1 },
@@ -7243,7 +7913,7 @@ t_process_container_cache(const struct test *t, struct quark_queue_attr *qa)
 	process_set_cgroup(&qp, &cgroup);
 	assert(cgroup == NULL);
 	assert(process_container_id(&qp) != NULL);
-	assert(!strcmp(qp.container_id, "docker://0a1d"));
+	assert(!strcmp(qp.container_id, "0a1d"));
 	assert(qp.container_id_parsed);
 	assert(qp.container_id != NULL);
 	cached = qp.container_id;
@@ -7286,7 +7956,7 @@ t_process_container_cache(const struct test *t, struct quark_queue_attr *qa)
 	assert(cgroup != NULL);
 	process_set_cgroup(&qp, &cgroup);
 	assert(cgroup == NULL);
-	assert(!strcmp(process_container_id(&qp), "docker://0a1d"));
+	assert(!strcmp(process_container_id(&qp), "0a1d"));
 	TAILQ_INSERT_TAIL(&container.processes, &qp, entry_container);
 	qp.container = &container;
 
@@ -7299,7 +7969,7 @@ t_process_container_cache(const struct test *t, struct quark_queue_attr *qa)
 	assert(qp.container_id == NULL);
 	assert(!qp.container_id_parsed);
 
-	assert(!strcmp(process_container_id(&qp), "containerd://0e3"));
+	assert(!strcmp(process_container_id(&qp), "0e3"));
 	assert(qp.container_id_parsed);
 
 	/*
@@ -7341,7 +8011,7 @@ t_process_container_cache(const struct test *t, struct quark_queue_attr *qa)
 	process_set_cgroup(&qp, &cgroup);
 	assert(cgroup == NULL);
 	assert(!qp.container_id_parsed);
-	assert(!strcmp(process_container_id(&qp), "docker://1a7e"));
+	assert(!strcmp(process_container_id(&qp), "1a7e"));
 	assert(qp.container_id_parsed);
 
 	free(qp.cgroup);
@@ -7386,7 +8056,7 @@ t_link_container_data(const struct test *t, struct quark_queue_attr *qa)
 	link_container_data(&qq, &qp);
 	assert(qp.container == NULL);
 	assert(qp.container_id_parsed);
-	assert(!strcmp(qp.container_id, "docker://7a6e7"));
+	assert(!strcmp(qp.container_id, "7a6e7"));
 	cached = qp.container_id;
 
 	/* A second failed lookup must use the same cached string. */
@@ -7415,7 +8085,7 @@ t_link_container_data(const struct test *t, struct quark_queue_attr *qa)
 	seen = quark_process_lookup(&qq, lookup_qp->pid);
 	assert(seen == lookup_qp);
 	assert(lookup_qp->container != NULL);
-	assert(!strcmp(lookup_qp->container->container_id, "docker://100c"));
+	assert(!strcmp(lookup_qp->container->container_id, "100c"));
 
 	quark_process_iter_init(&qi, &qq);
 	seen = quark_process_iter_next(&qi);
@@ -7423,7 +8093,7 @@ t_link_container_data(const struct test *t, struct quark_queue_attr *qa)
 	seen = quark_process_iter_next(&qi);
 	assert(seen == iter_qp);
 	assert(iter_qp->container != NULL);
-	assert(!strcmp(iter_qp->container->container_id, "docker://17e6a7"));
+	assert(!strcmp(iter_qp->container->container_id, "17e6a7"));
 	assert(quark_process_iter_next(&qi) == NULL);
 
 	/* Stats must work without a backend. */
@@ -7458,7 +8128,8 @@ t_kube_container_attach(const struct test *t, struct quark_queue_attr *qa)
 	    "{\"kind\":\"Pod\","
 	    "\"metadata\":{\"name\":\"web\",\"namespace\":\"default\","
 	    "\"uid\":\"pod-1\",\"labels\":{\"app\":\"web\"}},"
-	    "\"spec\":{\"containers\":[{\"name\":\"nginx\"}]},"
+	    "\"spec\":{\"containers\":[{\"name\":\"nginx\","
+	    "\"securityContext\":{\"privileged\":true}}]},"
 	    "\"status\":{\"phase\":\"Running\","
 	    "\"podIPs\":[{\"ip\":\"10.0.0.7\"}],"
 	    "\"containerStatuses\":[{\"name\":\"nginx\","
@@ -7485,6 +8156,11 @@ t_kube_container_attach(const struct test *t, struct quark_queue_attr *qa)
 	    NULL);
 	assert(container != NULL);
 	assert(container->pod == NULL);
+	assert(container->privileged == QUARK_PRIV_UNKNOWN);
+	/* The runtime prefix is stripped from the id and kept as runtime */
+	assert(!strcmp(container->container_id, "abc"));
+	assert(!strcmp(container->runtime, "docker"));
+	assert(quark_container_lookup(&qq, "abc") == container);
 	qp = test_process_event(&qq, 100, "/system.slice/docker-abc.scope");
 	assert(qp->container == container);
 
@@ -7506,6 +8182,7 @@ t_kube_container_attach(const struct test *t, struct quark_queue_attr *qa)
 	assert(!strcmp(container->image_name, "nginx"));
 	assert(!strcmp(container->image_tag, "1.25"));
 	assert(!strcmp(container->image_hash, "sha256:abc"));
+	assert(container->privileged == QUARK_PRIV_YES);
 	assert(qp->container == container);
 	assert(TAILQ_FIRST(&container->processes) == qp);
 
@@ -7671,20 +8348,36 @@ check_nova_ruleset_errno(struct quark_queue_attr *attr)
 	assert(saved_errno == ENOTSUP);
 }
 
+/*
+ * The nova backend only evaluates pass and drop rules on some fields. Each
+ * rejected field has a policy of its own, where it is alone in a drop rule
+ * with a single value outside of a tag block, so that the rejection of tag
+ * blocks, poison rules and value lists can't hide a field that is let
+ * through.
+ */
 static int
 t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 {
 	struct quark_queue	 qq;
 	struct quark_queue_attr	 attr;
 	struct quark_ruleset	 ruleset;
+	struct quark_rule	*rule;
+	struct quark_rule_field	 rf;
 	size_t			 i;
 	char			*policies[] = {
 		"tag log {\n on any\n}\n",
 		"drop on process.pid { 1 2 }\n",
+		"drop on file.path /tmp/x\n",
+		"drop on poison 1\n",
+		"poison 1 on process.pid 1\n",
 		"drop on file.exec_change\n",
 		"drop on event.scope container\n",
 		"drop on pod.name test\n",
+		"drop on pod.namespace test\n",
 		"drop on container.image test\n",
+		/* After a supported field, and in a later rule */
+		"drop on process.sid 1 file.path /tmp/x\n",
+		"drop on process.exe /bin/sh\ndrop on file.path /tmp/x\n",
 	};
 
 	quark_queue_default_attr(&attr);
@@ -7698,6 +8391,19 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 		quark_ruleset_clear(&ruleset);
 	}
 
+	/* QUARK_RF_COMM has no word in the rule language, only the API */
+	quark_ruleset_init(&ruleset);
+	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
+	assert(rule != NULL);
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_COMM;
+	strlcpy(rf.comm, "sh", sizeof(rf.comm));
+	assert(quark_rule_match_field(rule, rf) == 0);
+	errno = 0;
+	assert(quark_queue_open(&qq, &attr) == -1);
+	assert(errno == ENOTSUP);
+	quark_ruleset_clear(&ruleset);
+
 	ruleset_from_string(&ruleset, policies[0]);
 	check_nova_ruleset_errno(&attr);
 	quark_ruleset_clear(&ruleset);
@@ -7709,6 +8415,85 @@ t_nova_ruleset_validation(const struct test *t, struct quark_queue_attr *unused)
 	errno = 0;
 	assert(quark_queue_open(&qq, &attr) == -1);
 	assert(errno == EFBIG);
+	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
+/*
+ * Fork a child that starts a session with setsid(2) and waits until a byte
+ * is written to *go, then runs n fork_exec_nop() and exits. Returns the pid
+ * of the child, which is the sid of the session.
+ */
+static pid_t
+sid_session_fork(int n, int *go)
+{
+	pid_t	child;
+	int	fds[2];
+	char	c;
+
+	if (pipe(fds) == -1)
+		err(1, "pipe");
+	if ((child = fork()) == -1)
+		err(1, "fork");
+	if (child == 0) {
+		close(fds[1]);
+		if (setsid() == -1 || read(fds[0], &c, 1) != 1)
+			_exit(1);
+		while (n-- > 0)
+			fork_exec_nop();
+		_exit(0);
+	}
+	close(fds[0]);
+	*go = fds[1];
+
+	return (child);
+}
+
+/*
+ * A process.sid rule matches the events of its session only. A session
+ * leader has its new sid on exit, and its children inherit the sid. In the
+ * kernel, each child is one task_alloc, fork, exec and exit, and the leader
+ * one exit.
+ */
+static int
+t_nova_rule_sid(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue		 qq;
+	struct quark_queue_stats	 stats;
+	struct quark_ruleset		 ruleset;
+	char				*rules;
+	pid_t				 sid[2];
+	int				 go[2], n[2] = { 1, 2 }, i, status;
+
+	for (i = 0; i < 2; i++)
+		sid[i] = sid_session_fork(n[i], &go[i]);
+	if (asprintf(&rules, "drop on process.sid %d\ndrop on process.sid %d\n",
+	    sid[0], sid[1]) == -1)
+		err(1, "asprintf");
+	ruleset_from_string(&ruleset, rules);
+	free(rules);
+	qa->ruleset = &ruleset;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+
+	for (i = 0; i < 2; i++) {
+		if (write(go[i], "", 1) != 1)
+			err(1, "write");
+		close(go[i]);
+		if (waitpid(sid[i], &status, 0) == -1)
+			err(1, "waitpid");
+		if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+			errx(1, "session %d failed", sid[i]);
+	}
+
+	quark_queue_get_stats(&qq, &stats);
+	for (i = 0; i < 2; i++)
+		if (ruleset.rules[i].hits != (u64)(4 * n[i] + 1))
+			errx(1, "sid %d: %llu hits, want %d", sid[i],
+			    ruleset.rules[i].hits, 4 * n[i] + 1);
+
+	quark_queue_close(&qq);
 	quark_ruleset_clear(&ruleset);
 
 	return (0);
@@ -7982,6 +8767,92 @@ t_ecs_file_ids(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/* key of obj is the string want, or is absent if want is NULL */
+static void
+assert_ecs_string(const cJSON *obj, const char *key, const char *want,
+    size_t i, const char *ecs)
+{
+	const cJSON	*v;
+
+	v = cJSON_GetObjectItemCaseSensitive(obj, key);
+	if (want == NULL) {
+		if (v != NULL)
+			errx(1, "case %zu: unexpected %s in:\n%s", i, key, ecs);
+	} else if (!cJSON_IsString(v) || strcmp(v->valuestring, want))
+		errx(1, "case %zu: %s is not \"%s\" in:\n%s", i, key, want, ecs);
+}
+
+/*
+ * The old path of a rename or a link is file.Ext.original.path, with its
+ * extension, and the target of a symlink is file.target_path. A file event
+ * without them has neither.
+ */
+static int
+t_ecs_file_paths(const struct test *t, struct quark_queue_attr *qa)
+{
+	const struct {
+		u32		 op_mask;
+		const char	*path;
+		const char	*old_path;
+		const char	*old_ext;
+		const char	*sym_target;
+	} cases[] = {
+		{ QUARK_FILE_OP_MOVE, "/tmp/run.sh", "/tmp/x.tmp", "tmp", NULL },
+		{ QUARK_FILE_OP_LINK, "/tmp/link", "/tmp/file", NULL, NULL },
+		{ QUARK_FILE_OP_LINK, "/tmp/s2", "/tmp/s", NULL, "/etc/hosts" },
+		{ QUARK_FILE_OP_REMOVE, "/tmp/s", NULL, NULL, "/etc/hosts" },
+		{ QUARK_FILE_OP_MODIFY, "/tmp/file", NULL, NULL, NULL },
+	};
+	size_t		 i;
+
+	for (i = 0; i < nitems(cases); i++) {
+		struct quark_queue	 qq;
+		struct quark_file	 file;
+		struct quark_event	 event;
+		cJSON			*json, *f, *ext, *original;
+		char			*ecs = NULL;
+		size_t			 ecs_len = 0;
+
+		quark_queue_init_bare(&qq);
+		bzero(&event, sizeof(event));
+		bzero(&file, sizeof(file));
+		file.op_mask = cases[i].op_mask;
+		file.path = cases[i].path;
+		file.old_path = cases[i].old_path;
+		file.sym_target = cases[i].sym_target;
+		event.events = QUARK_EV_FILE;
+		event.file = &file;
+		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
+		json = cJSON_Parse(ecs);
+		assert(json != NULL);
+		f = cJSON_GetObjectItemCaseSensitive(json, "file");
+		assert(f != NULL);
+		assert_ecs_string(f, "path", cases[i].path, i, ecs);
+		assert_ecs_string(f, "target_path", cases[i].sym_target, i, ecs);
+		ext = cJSON_GetObjectItemCaseSensitive(f, "Ext");
+		if (cases[i].old_path == NULL) {
+			if (ext != NULL)
+				errx(1, "case %zu: unexpected Ext in:\n%s",
+				    i, ecs);
+		} else {
+			original = cJSON_GetObjectItemCaseSensitive(ext,
+			    "original");
+			if (original == NULL)
+				errx(1, "case %zu: no Ext.original in:\n%s",
+				    i, ecs);
+			assert_ecs_string(original, "path", cases[i].old_path,
+			    i, ecs);
+			assert_ecs_string(original, "extension",
+			    cases[i].old_ext, i, ecs);
+		}
+		cJSON_Delete(json);
+		free(ecs);
+		quark_queue_close(&qq);
+	}
+
+	return (0);
+}
+
 /*
  * event.action is an array with one value per operation of the event. A file
  * open for write is "open", any other modify, a content change too, is
@@ -8022,6 +8893,7 @@ t_ecs_action(const struct test *t, struct quark_queue_attr *qa)
 		{ QUARK_EV_FILE,	FO(MODIFY), FC(OPEN_WRITE) | FC(PERMS),
 					"[\"open\",\"modification\"]" },
 		{ QUARK_EV_FILE,	FO(MOVE), 0,	"[\"rename\"]" },
+		{ QUARK_EV_FILE,	FO(LINK), 0,	"[\"link\"]" },
 		{ QUARK_EV_FILE,	FO(REMOVE), 0,	"[\"deletion\"]" },
 		{ QUARK_EV_FILE,	FO(CREATE) | FO(MODIFY) | FO(MOVE) |
 		    FO(REMOVE), FC(OPEN_WRITE) | FC(CONTENT),
@@ -8777,6 +9649,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on event.scope { host guest }\n",
 		"drop on pod.name\n",
 		"drop on pod.name a*b*\n",
+		"drop on pod.namespace a*b*\n",
 		"drop on container.image\n",
 		"drop on container.image */nginx:*\n",
 		/* value lists */
@@ -8951,6 +9824,9 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		    "\ton any\n}\n", "missing value before event.scope" },
 		{ "drop on pod.name {\n\tfile.path\n}\n",
 		    "file.path is a field name" },
+		/* pod.namespace takes text and a wildcard, like pod.name */
+		{ "pass on pod.namespace any\ndrop on any\n",
+		    "use * to match every value" },
 		{ NULL, NULL }
 	};
 	/* v: plain value, f: field name, a: any */
@@ -8975,6 +9851,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "file.exec_change", 'f' },
 		{ "event.scope", 'f' },
 		{ "pod.name", 'f' },
+		{ "pod.namespace", 'f' },
 		{ "container.image", 'f' },
 		{ NULL, 0 }
 	};
@@ -9712,7 +10589,7 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 	assert(rule->number == 0);
 	assert(rule->action == QUARK_RA_PASS);
 	assert(qp.container_id_parsed);
-	assert(!strcmp(qp.container_id, "docker://abc123"));
+	assert(!strcmp(qp.container_id, "abc123"));
 	cached = qp.container_id;
 
 	/* A second match must use the cached container ID. */
@@ -9807,7 +10684,7 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 	rule = quark_ruleset_match(&ruleset, &qev);
 	assert(rule != NULL && rule->number == 2);
 	assert(qp.container_id != NULL);
-	assert(!strcmp(qp.container_id, "containerd://abc123"));
+	assert(!strcmp(qp.container_id, "abc123"));
 	assert(qp.host_scope == QUARK_RULE_SCOPE_INVALID);
 
 	/*
@@ -9898,6 +10775,7 @@ t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
 	char			**r, *rules[] = {
 		"pass on event.scope container\ndrop on any\n",
 		"drop on pod.name nginx-*\n",
+		"drop on pod.namespace kube-system\n",
 		"drop on container.image docker.io/library/nginx:1.25\n",
 		NULL
 	};
@@ -9928,7 +10806,10 @@ rule_kube_process(struct quark_queue *qq, u32 pid, const char *cid,
 	struct quark_process	*qp;
 	char			*cgroup, *container_id;
 
-	/* The cgroup docker-<cid>.scope parses into docker://<cid> */
+/*
+ * Created as kubelet reports it, docker://<cid>. It is stored as the
+ * bare <cid> that the cgroup docker-<cid>.scope parses into.
+ */
 	assert(asprintf(&container_id, "docker://%s", cid) != -1);
 	if (pod_uid != NULL) {
 		pod = quark_pod_get(qq, pod_uid);
@@ -10040,6 +10921,99 @@ t_rule_pod_name(const struct test *t, struct quark_queue_attr *qa)
 	qev.process = qp;
 	assert(qp->container->pod == NULL);
 	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+
+	quark_ruleset_clear(&ruleset);
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
+/*
+ * As rule_kube_process(), the pod is created first through the public API
+ * with the namespace ns, which may be NULL. The container and pod ids come
+ * from pid, which must be unique within a test.
+ */
+static struct quark_process *
+rule_kube_ns_process(struct quark_queue *qq, u32 pid, const char *pod_name,
+    const char *ns)
+{
+	char	cid[16], pod_uid[32];
+
+	snprintf(cid, sizeof(cid), "%06x", pid);
+	snprintf(pod_uid, sizeof(pod_uid), "pod-%u", pid);
+	assert(quark_pod_create(qq, pod_uid, NULL, ns, NULL) != NULL);
+
+	return (rule_kube_process(qq, pid, cid, pod_uid, pod_name, NULL));
+}
+
+/* pod.namespace matches like pod.name, one * is a wildcard. */
+static int
+t_rule_pod_namespace(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct quark_event	 qev;
+	struct quark_process	 bare;
+	struct quark_process	*qp;
+	struct quark_rule	*rule;
+	struct quark_ruleset	 ruleset;
+	size_t			 i;
+	int			 got;
+	struct {
+		const char	*name;
+		const char	*ns;
+		int		 rule;	/* -1 for no match */
+		u64		 poison_tag;
+	} cases[] = {
+		/* No namespace, the name doesn't help */
+		{ "kube-proxy", NULL, -1, 0 },
+		/* Prefix wildcard, a pod without a name still matches */
+		{ NULL, "kube-system", 0, 0 },
+		{ NULL, "kube", -1, 0 },
+		/* A list, its exact value and its suffix wildcard */
+		{ "web-1", "default", 1, 0 },
+		{ NULL, "team-staging", 1, 0 },
+		{ NULL, "defaults", -1, 0 },
+		/* With pod.name, both must match */
+		{ "web-1", "prod", -1, 7 },
+		{ "api-1", "prod", -1, 0 },
+		{ "web-1", "production", -1, 0 },
+	};
+
+	quark_queue_init_bare(&qq);
+	bzero(&qev, sizeof(qev));
+	bzero(&bare, sizeof(bare));
+
+	ruleset_from_string(&ruleset,
+	    "pass on pod.namespace kube-*\n"
+	    "drop on pod.namespace { default *-staging }\n"
+	    "poison 7 on pod.namespace prod pod.name web-*\n");
+
+	/* No process, no match. */
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+
+	/* Process without a container, no match. */
+	qev.process = &bare;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+
+	/* Container without a pod, no match. */
+	qp = rule_kube_process(&qq, 100, "aaa", NULL, NULL, NULL);
+	qev.process = qp;
+	assert(quark_ruleset_match(&ruleset, &qev) == NULL);
+
+	for (i = 0; i < nitems(cases); i++) {
+		qp = rule_kube_ns_process(&qq, 101 + i, cases[i].name,
+		    cases[i].ns);
+		qev.process = qp;
+		rule = quark_ruleset_match(&ruleset, &qev);
+		got = rule == NULL ? -1 : (int)rule->number;
+		if (got != cases[i].rule ||
+		    qp->poison_tag != cases[i].poison_tag)
+			errx(1, "pod %s in namespace %s: rule %d, poison %llu, "
+			    "want rule %d, poison %llu",
+			    cases[i].name ? cases[i].name : "without a name",
+			    cases[i].ns ? cases[i].ns : "none", got,
+			    qp->poison_tag, cases[i].rule, cases[i].poison_tag);
+	}
 
 	quark_ruleset_clear(&ruleset);
 	quark_queue_close(&qq);
@@ -11214,19 +12188,27 @@ static int
 t_container_dump(const struct test *t, struct quark_queue_attr *qa)
 {
 	const struct {
-		const char *name, *image, *expected, *expected_ecs;
+		const char *id, *name, *image, *expected, *runtime;
+		const char *expected_ecs;
 	} cases[] = {
-		{ NULL, NULL, "name=<unknown> image=<unknown>\n",
-		  "\"container\":{\"id\":\"container\",\"runtime\":" },
-		{ "test-container", "test-image",
-		  "name=test-container image=test-image\n",
+		{ "container", NULL, NULL, "name=<unknown> image=<unknown>\n",
+		  "runtime=unknown\n",
+		  "\"container\":{\"id\":\"container\",\"runtime\":\"unknown\"" },
+		{ "container", "test-container", "test-image",
+		  "name=test-container image=test-image\n", "runtime=unknown\n",
 		  "\"container\":{\"id\":\"container\","
-		  "\"name\":\"test-container\",\"runtime\":" },
-		{ NULL, "test-image", "name=<unknown> image=test-image\n",
-		  "\"container\":{\"id\":\"container\",\"runtime\":" },
-		{ "test-container", NULL, "name=test-container image=<unknown>\n",
+		  "\"name\":\"test-container\",\"runtime\":\"unknown\"" },
+		{ "container", NULL, "test-image",
+		  "name=<unknown> image=test-image\n", "runtime=unknown\n",
+		  "\"container\":{\"id\":\"container\",\"runtime\":\"unknown\"" },
+		{ "container", "test-container", NULL,
+		  "name=test-container image=<unknown>\n", "runtime=unknown\n",
 		  "\"container\":{\"id\":\"container\","
-		  "\"name\":\"test-container\",\"runtime\":" },
+		  "\"name\":\"test-container\",\"runtime\":\"unknown\"" },
+		{ "containerd://container", NULL, NULL,
+		  "name=<unknown> image=<unknown>\n", "runtime=containerd\n",
+		  "\"container\":{\"id\":\"container\","
+		  "\"runtime\":\"containerd\"" },
 	};
 	size_t	 i;
 
@@ -11241,7 +12223,7 @@ t_container_dump(const struct test *t, struct quark_queue_attr *qa)
 
 		quark_queue_init_bare(&qq);
 		bzero(&process, sizeof(process));
-		container = quark_container_create(&qq, "container", NULL,
+		container = quark_container_create(&qq, cases[i].id, NULL,
 		    cases[i].name, cases[i].image);
 		assert(container != NULL);
 		process.container = container;
@@ -11251,6 +12233,7 @@ t_container_dump(const struct test *t, struct quark_queue_attr *qa)
 		assert(fclose(f) == 0);
 		assert(strstr(buf, cases[i].expected) != NULL);
 		assert(strstr(buf, "container_id=container\n") != NULL);
+		assert(strstr(buf, cases[i].runtime) != NULL);
 		assert((container->name == NULL) == (cases[i].name == NULL));
 		assert((container->image == NULL) == (cases[i].image == NULL));
 		assert(quark_event_to_ecs(&qq, &event, &ecs, &ecs_len) == 0);
@@ -11473,6 +12456,25 @@ t_container_create(const struct test *t, struct quark_queue_attr *qa)
 	assert(RB_ROOT(&pod->containers) == container);
 	assert(RB_EMPTY(&other->containers));
 
+	/* A bare id has an unknown runtime, a later prefixed get fills it in. */
+	orphan = quark_container_create(&qq, "bare", NULL, NULL, NULL);
+	assert(orphan != NULL && !strcmp(orphan->runtime, "unknown"));
+	assert(quark_container_get(&qq, "containerd://bare", NULL) == orphan);
+	assert(!strcmp(orphan->runtime, "containerd"));
+	assert(quark_container_get(&qq, "docker://bare", NULL) == orphan);
+	assert(!strcmp(orphan->runtime, "containerd"));
+
+	/* An unrecognised scheme is stripped too. */
+	orphan = quark_container_create(&qq, "podman://def", NULL, NULL, NULL);
+	assert(orphan != NULL && !strcmp(orphan->container_id, "def"));
+	assert(!strcmp(orphan->runtime, "unknown"));
+	
+	/* No "://" is left in a stored id, so it finds its own container. */
+	orphan = quark_container_create(&qq, "a://b://c", NULL, NULL, NULL);
+	assert(orphan != NULL && !strcmp(orphan->container_id, "c"));
+	assert(quark_container_lookup(&qq, orphan->container_id) == orphan);
+	assert(quark_container_lookup(&qq, "b://c") == orphan);
+
 	/* A missing pod must not cause a container to be inserted. */
 	errno = 0;
 	assert(quark_container_create(&qq, "absent", "missing", NULL, NULL) == NULL);
@@ -11604,9 +12606,14 @@ struct test all_tests[] = {
 	T_EBPF(t_file_hardlink),
 	T_EBPF(t_file_bad_unlink_rename),
 	T_EBPF(t_file_rename),
+	T_EBPF(t_file_link),
+	T_EBPF(t_file_tmpfile_link),
+	T_EBPF(t_file_link_overlay),
 	T_EBPF(t_file_events_mask),
 	T_EBPF(t_file_open_write),
 	T_EBPF(t_file_open_by_handle),
+	T_EBPF(t_file_truncate),
+	T_EBPF(t_file_truncate_overlay),
 	T_EBPF(t_bypass),
 	T_EBPF(t_file_bypass),
 	T_EBPF(t_memfd),
@@ -11665,6 +12672,7 @@ struct test all_tests[] = {
 	T_KPROBE(t_stats),
 	T(t_backend_flags),
 	T(t_nova_ruleset_validation),
+	T_NOVA(t_nova_rule_sid),
 	T(t_bpf_call_stack),
 	T(t_bpf_telemetry),
 	T(t_bpf_telemetry_retprobe),
@@ -11683,6 +12691,7 @@ struct test all_tests[] = {
 	T(t_ecs_date),
 	T(t_ecs_process_user),
 	T(t_ecs_file_ids),
+	T(t_ecs_file_paths),
 	T(t_ecs_action),
 	T_EBPF(t_rule_path),
 	T_EBPF(t_rule_exec_change),
@@ -11700,6 +12709,7 @@ struct test all_tests[] = {
 	T(t_rule_scope),
 	T_KPROBE(t_rule_container_kprobe),
 	T(t_rule_pod_name),
+	T(t_rule_pod_namespace),
 	T(t_rule_container_image),
 	T_EBPF(t_trusted_pid),
 	T_EBPF(t_trusted_map_rdonly),

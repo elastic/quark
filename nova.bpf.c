@@ -380,7 +380,8 @@ static void
 eval_init_task(struct eval *eval, struct task_struct *task)
 {
 	task_to_nova(task, &eval->nt);
-	eval->fields |= QUARK_RF_PID | QUARK_RF_PPID | QUARK_RF_UID | QUARK_RF_GID;
+	eval->fields |= QUARK_RF_PID | QUARK_RF_PPID | QUARK_RF_UID |
+	    QUARK_RF_GID | QUARK_RF_SID;
 }
 
 static __always_inline void *

@@ -1,4 +1,4 @@
-FROM alpine:edge
+FROM alpine:3.25
 ENV HOME=/tmp/quark-builder
 RUN apk add 						\
 	bash						\
@@ -14,6 +14,4 @@ RUN apk add 						\
 	libbsd-dev					\
 	linux-headers					\
 	m4                                              \
-	make						\
-	musl-fts					\
-	musl-fts-dev
+	make
