@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright (c) 2026 Elastic NV */
+
+#ifndef _RULE_FIELDS_H_
+#define _RULE_FIELDS_H_
+
+/*
+ * The fields of a rule, one entry per QUARK_RF_* code, see rule_field_defs[]
+ * in ruleset.c. Included after quark.h.
+ */
+
+/*
+ * The kind of value a field takes and the member of struct quark_rule_field
+ * that holds it, so the code shared by all fields knows which member to use.
+ */
+enum rule_field_kind {
+	RFK_NONE,	/* no value, the field is the whole condition */
+	RFK_PID,	/* a number in pid, 0 is no process */
+	RFK_ID,		/* a number in id */
+	RFK_WORD,	/* one of the words of the field, its value in id */
+	RFK_WILD,	/* text in wild, one * is a wildcard, see wild_init() */
+	RFK_POISON,	/* a poison tag in poison_tag, never 0 */
+	RFK_COMM,	/* text in comm, matched whole, only in the C API */
+};
+
+/* A word that an RFK_WORD field takes, and its value */
+struct rule_field_word {
+	const char	*word;
+	u32		 value;
+};
+
+struct rule_field_def {
+	u64				 code;	/* QUARK_RF_* */
+	const char			*name;	/* in the rule language */
+	enum rule_field_kind		 kind;
+	u_int				 flags;	/* RFF_* */
+	const struct rule_field_word	*words;	/* RFK_WORD, up to NULL */
+};
+
+#define RFF_KPROBE	0x01	/* the kprobe backend takes it at queue open */
+#define RFF_NOVA	0x02	/* the nova backend takes it at queue open */
+#define RFF_API		0x04	/* only the C API has it, name is its code */
+
+/* ruleset.c, the table ends with code 0 */
+extern const struct rule_field_def	 rule_field_defs[];
+const struct rule_field_def		*rule_field_def_by_code(u64);
+const struct rule_field_def		*rule_field_def_by_name(const char *);
+
+#endif /* _RULE_FIELDS_H_ */

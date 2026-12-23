@@ -55,6 +55,7 @@
 
 #include "quark.h"
 #include "quark-test.h"
+#include "rule_fields.h"
 
 /* For bypass tests */
 #include "elastic-ebpf/GPL/Events/EbpfEventProto.h"
@@ -8499,6 +8500,78 @@ t_nova_rule_sid(const struct test *t, struct quark_queue_attr *qa)
 	return (0);
 }
 
+/*
+ * The field table: each code is a bit of its own, the codes and the names
+ * are unique, and the words of a field are distinct. These checks follow
+ * the entries, so a wrong entry passes them; the facts an entry holds are
+ * written out where the language is tested: the kinds and the names in
+ * t_rule_parser(), the nova verdicts in t_nova_ruleset_validation(), the
+ * kprobe verdicts in t_rule_container_kprobe(), and the kind of the comm of
+ * the C API at the end here.
+ */
+static int
+t_rule_fields(const struct test *t, struct quark_queue_attr *unused)
+{
+	const struct rule_field_def	*def, *def2;
+	const struct rule_field_word	*w, *w2;
+	struct quark_ruleset		 ruleset;
+	struct quark_rule		*rule;
+	struct quark_rule_field		 rf;
+
+	for (def = rule_field_defs; def->code != 0; def++) {
+		/* nova keeps the fields of a rule in a mask */
+		if (def->code & (def->code - 1))
+			errx(1, "code 0x%llx is not one bit", def->code);
+		if (def->name == NULL)
+			errx(1, "code 0x%llx has no name", def->code);
+		for (def2 = def + 1; def2->code != 0; def2++) {
+			if (def->code == def2->code)
+				errx(1, "%s and %s have code 0x%llx", def->name,
+				    def2->name, def->code);
+			if (!strcmp(def->name, def2->name))
+				errx(1, "two fields are %s", def->name);
+		}
+		/* A field of the C API only is no word of the rule language */
+		if (def->flags & RFF_API)
+			assert(rule_field_def_by_name(def->name) == NULL);
+		else
+			assert(rule_field_def_by_name(def->name) == def);
+		/* The words of a field are distinct, and their values too */
+		if ((def->kind == RFK_WORD) != (def->words != NULL))
+			errx(1, "%s: words only with RFK_WORD", def->name);
+		if (def->words != NULL && def->words[0].word == NULL)
+			errx(1, "%s: no words", def->name);
+		for (w = def->words; w != NULL && w->word != NULL; w++) {
+			for (w2 = w + 1; w2->word != NULL; w2++) {
+				if (!strcmp(w->word, w2->word) ||
+				    w->value == w2->value)
+					errx(1, "%s: %s and %s", def->name,
+					    w->word, w2->word);
+			}
+		}
+	}
+	assert(rule_field_def_by_code(QUARK_RF_PID | QUARK_RF_PPID) == NULL);
+	/* The parser reads poison from the table by its code */
+	assert(rule_field_def_by_code(QUARK_RF_POISON) != NULL);
+
+	/*
+	 * The comm of the C API is text: one that starts with a NUL is empty,
+	 * though the bytes after it make a number of any other kind
+	 */
+	quark_ruleset_init(&ruleset);
+	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_DROP, 0);
+	assert(rule != NULL);
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_COMM;
+	rf.comm[1] = 'x';
+	errno = 0;
+	if (quark_rule_match_field(rule, rf) != -1 || errno != EINVAL)
+		errx(1, "QUARK_RF_COMM: a comm of \"\\0x\" taken");
+	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
 static int
 t_hanson(const struct test *t, struct quark_queue_attr *qa)
 {
@@ -9537,11 +9610,12 @@ t_rule_id(const struct test *t, struct quark_queue_attr *qa)
 static int
 t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 {
-	struct quark_ruleset	  ruleset;
-	int			  i;
-	size_t			  j;
-	char			**s;
-	char			  parser_error[1024];
+	const struct rule_field_def	 *def;
+	struct quark_ruleset		  ruleset;
+	int				  i;
+	size_t				  j;
+	char				**s;
+	char				  parser_error[1024];
 	char *good_cases[] = {
 		"drop on any",
 		"pass on any\n",
@@ -9550,6 +9624,7 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"drop on process.uid 230000\n",
 		"drop on process.gid 1313\n",
 		"pass on process.sid 11\n",
+		"pass on process.sid 0\n",	/* only a pid rejects 0 */
 		"drop on file.path /foo/bar\n",
 		"pass on file.path foo-bar\n",
 		"pass on file.path /foo/* file.exec_change\n",
@@ -9639,6 +9714,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		"pass on any process.pid 1\n",
 		"pass on process.pid 1 2",
 		"pass on process.pid \"1 \"2",
+		"pass on process.ppid 0\n",	/* 0 is no process */
+		"drop on poison 0\n",		/* 0 is no tag */
 		"drop on process.gid",
 		"drop on foobar\n",
 		"drop on process.exe",
@@ -9769,6 +9846,13 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		{ "drop on process.pid { 1 any }\n",
 		    "any is not a value in a list, if the list lacks its }, "
 		    "end it before the next rule at" },
+		/* the hint in a list follows the field of the list */
+		{ "drop on pod.name a process.pid { 1 any }\n",
+		    "any is not a value in a list, if the list lacks its }, "
+		    "end it before the next rule at" },
+		{ "drop on process.pid 1 pod.name { a any }\n",
+		    "any is not a value in a list, quote it to match the word "
+		    "any" },
 		/* a } after the next field of the same rule */
 		{ "drop on process.pid { 1 process.uid 0 }\n",
 		    "process.uid is a field name, end the list with } before it "
@@ -9819,6 +9903,16 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		/* a bad value is reported at its own line, not at the next */
 		{ "drop on process.pid nope\ndrop on any\n",
 		    "bad number: nope: invalid at line 1 column 25" },
+		/* the ids take numbers only, and a pid takes 32 bits */
+		{ "drop on process.gid abc\n",
+		    "bad number: abc: invalid at line 1 column 24" },
+		{ "drop on process.sid abc\n",
+		    "bad number: abc: invalid at line 1 column 24" },
+		{ "drop on process.ppid 4294967296\n",
+		    "bad number: 4294967296: too large at line 1 column 32" },
+		/* a bad word names the field as written in a rule */
+		{ "drop on event.scope guest\n",
+		    "bad event.scope: guest at line 1 column 26" },
 		/* a missing value after except on */
 		{ "tag log {\n\texcept on pod.name event.scope host\n"
 		    "\ton any\n}\n", "missing value before event.scope" },
@@ -9827,6 +9921,18 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 		/* pod.namespace takes text and a wildcard, like pod.name */
 		{ "pass on pod.namespace any\ndrop on any\n",
 		    "use * to match every value" },
+		/* bison names a field by its token: FIELD, FLAG or POISON */
+		{ "drop process.pid\n", "syntax error, unexpected FIELD, "
+		    "expecting ON at line 1 column 17" },
+		{ "drop file.exec_change\n",
+		    "syntax error, unexpected FLAG, expecting ON" },
+		{ "drop poison\n",
+		    "syntax error, unexpected POISON, expecting ON" },
+		{ "drop on\n", "syntax error, unexpected '\\n', expecting "
+		    "POISON or ANY or FIELD or FLAG at line 1 column 8" },
+		{ "tag log {\n\texcept on\n}\n", "syntax error, unexpected "
+		    "'\\n', expecting POISON or FIELD or FLAG at line 2 "
+		    "column 11" },
 		{ NULL, NULL }
 	};
 	/* v: plain value, f: field name, a: any */
@@ -9891,7 +9997,8 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 	 * Every keyword of parse.y as a value: alone, in a list and
 	 * quoted. A plain value word loads, a field name and any fail,
 	 * quoted or escaped every keyword is a value. Keep in sync with
-	 * keywords[].
+	 * keywords[] and the names of rule_field_defs[]: the loop below
+	 * fails on a field name without its case.
 	 */
 	for (j = 0; keyword_cases[j].word != NULL; j++) {
 		const char	*w = keyword_cases[j].word;
@@ -9949,6 +10056,23 @@ t_rule_parser(const struct test *t, struct quark_queue_attr *qa)
 				    rules[k]);
 			quark_ruleset_clear(&ruleset);
 		}
+	}
+
+	/*
+	 * Each field name of rule_field_defs[] has its case here: a new
+	 * field is tested as a keyword, and an extra or misspelt entry
+	 * fails.
+	 */
+	for (def = rule_field_defs; def->code != 0; def++) {
+		if (def->flags & RFF_API)
+			continue;
+		for (j = 0; keyword_cases[j].word != NULL; j++) {
+			if (keyword_cases[j].kind == 'f' &&
+			    !strcmp(keyword_cases[j].word, def->name))
+				break;
+		}
+		if (keyword_cases[j].word == NULL)
+			errx(1, "%s: no keyword case", def->name);
 	}
 
 	return (0);
@@ -10765,13 +10889,15 @@ t_rule_scope(const struct test *t, struct quark_queue_attr *qa)
 
 /*
  * kprobe doesn't know the cgroup of new processes, so it must reject
- * every container field.
+ * every container field. It takes every other field, QUARK_RF_COMM of the
+ * C API too.
  */
 static int
 t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
 {
 	struct quark_queue	  qq;
 	struct quark_ruleset	  ruleset;
+	struct quark_rule_field	  rf;
 	char			**r, *rules[] = {
 		"pass on event.scope container\ndrop on any\n",
 		"drop on pod.name nginx-*\n",
@@ -10788,6 +10914,19 @@ t_rule_container_kprobe(const struct test *t, struct quark_queue_attr *qa)
 		assert(errno == ENOTSUP);
 		quark_ruleset_clear(&ruleset);
 	}
+
+	ruleset_from_string(&ruleset, "drop on process.pid 1 process.ppid 1 "
+	    "process.uid 0 process.gid 0 process.sid 1 process.exe /bin/sh "
+	    "file.path /tmp/x poison 1 file.exec_change\n");
+	bzero(&rf, sizeof(rf));
+	rf.code = QUARK_RF_COMM;
+	strlcpy(rf.comm, "sh", sizeof(rf.comm));
+	assert(quark_rule_match_field(&ruleset.rules[0], rf) == 0);
+	qa->ruleset = &ruleset;
+	if (quark_queue_open(&qq, qa) != 0)
+		err(1, "quark_queue_open");
+	quark_queue_close(&qq);
+	quark_ruleset_clear(&ruleset);
 
 	return (0);
 }
@@ -12673,6 +12812,7 @@ struct test all_tests[] = {
 	T(t_backend_flags),
 	T(t_nova_ruleset_validation),
 	T_NOVA(t_nova_rule_sid),
+	T(t_rule_fields),
 	T(t_bpf_call_stack),
 	T(t_bpf_telemetry),
 	T(t_bpf_telemetry_retprobe),
