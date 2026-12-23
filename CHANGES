@@ -321,6 +321,8 @@ Changes from 0.11 to 0.12
     /usr/bin/curl } process.uid { 0 1000 }". A list may span lines. The
     new quark_rule_match_field_list() adds a condition with a list. The
     nova backend rejects a list with more than one value.
+  o With the nova backend, quark_queue_open(3) no longer fails with
+    EFAULT on some kernels when the ruleset is empty or absent.
   o The event.scope rule field learned the host and unknown values.
     Every event has exactly one of container, host and unknown. host is
     an absolute cgroup under /init.scope, /system.slice or /user.slice

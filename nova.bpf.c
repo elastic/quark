@@ -306,8 +306,13 @@ static int
 eval_run(struct eval *eval)
 {
 	struct nova_rule	*match = NULL;
+	__u32			 n_rules = rules_active;
 
-	if (bpf_loop(rules_active, eval_loop, &match, 0) < 0) {
+	/* Some kernels fail to JIT bpf_loop() with zero iterations. */
+	if (n_rules == 0)
+		return (QUARK_RA_PASS);
+
+	if (bpf_loop(n_rules, eval_loop, &match, 0) < 0) {
 		bpf_printk("bad bpf_loop");
 		return (0);
 	}

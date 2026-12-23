@@ -6,7 +6,7 @@
 .Nd quark's test utility
 .Sh SYNOPSIS
 .Nm quark-test
-.Op Fl 1bKkRtv
+.Op Fl 1bKknRtv
 .Op Fl x Ar test Ns Op , Ns Ar ...
 .Op Ar tests ...
 .Nm quark-test
@@ -55,6 +55,11 @@ see
 Prints all available tests on stdout.
 .It Fl n
 Run only NOVA tests.
+The interactive test
+.Cm t_nova
+runs until interrupted and must be requested explicitly with
+.Nm
+.Fl n1 Cm t_nova .
 .It Fl R
 Run the EBPF tests with
 .Dv QQ_MNTNS_PATHS ,

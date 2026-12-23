@@ -636,7 +636,7 @@ usage(void)
 {
 	fprintf(stderr, "usage: %s -h\n",
 	    program_invocation_short_name);
-	fprintf(stderr, "usage: %s [-1bKkRtv] [-x test[,...]] [tests ...]\n",
+	fprintf(stderr, "usage: %s [-1bKknRtv] [-x test[,...]] [tests ...]\n",
 	    program_invocation_short_name);
 	fprintf(stderr, "usage: %s -l\n",
 	    program_invocation_short_name);
@@ -12715,7 +12715,7 @@ struct test all_tests[] = {
 	T_EBPF(t_trusted_map_rdonly),
 	T_EBPF(t_map_freeze),
 	T_EBPF(t_bpf_load_fixture),
-	T_NOVA(t_nova),		/* XXX temporary XXX */
+	{ S(t_nova), t_nova, QQ_NOVA, .excluded = 1 }, /* manual, -n1 t_nova */
 	/* Last: after a suspend BOOTTIME stays ahead of MONOTONIC */
 	T_EBPF(t_suspend),
 	T_KPROBE(t_suspend),
