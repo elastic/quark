@@ -80,7 +80,7 @@ struct quark_parser_ctx {
 	size_t			  n_allocs;		/* size of the arena */
 	const char		**strs;			/* values of the current field */
 	size_t			  n_strs;		/* number of values */
-	int			  field_text;		/* the field takes text */
+	int			  field_text;		/* field takes text */
 	int			  sentnl;		/* if we sent nl uppon EOF */
 	int			  nlpending;		/* a sent nl ended the line */
 	u_long			  lineno;		/* line number */
