@@ -551,11 +551,14 @@ QUARK_TEST_SRCS+= bpf-telemetry-test.c bpf-telemetry-retprobe-test.c
 QUARK_TEST_SRCS+= bpf-queue-test.c
 QUARK_TEST_DEPS= quark-test.h elastic-ebpf/GPL/Events/BpfCallStack.h
 QUARK_TEST_DEPS+= bpf_queue.c bpf_probes_skel.h
+# t_last_error starts a thread, glibc before 2.34 needs libpthread for it
+QUARK_TEST_LDFLAGS= -lpthread
 
 quark-test: $(QUARK_TEST_SRCS) $(QUARK_TEST_DEPS) manpages.h $(LIBQUARK_TARGET)
 	$(call msg,CC,$@)
 	$(Q)$(CC) $(CFLAGS) $(CPPFLAGS) $(CDIAGFLAGS) \
-		-o $@ $(QUARK_TEST_SRCS) $(LIBQUARK_TARGET) $(EXTRA_LDFLAGS)
+		-o $@ $(QUARK_TEST_SRCS) $(LIBQUARK_TARGET) $(EXTRA_LDFLAGS) \
+		$(QUARK_TEST_LDFLAGS)
 
 quark-mon-static: quark-mon.c manpages.h $(LIBQUARK_STATIC_BIG)
 	$(call msg,CC,$@)
@@ -573,7 +576,8 @@ quark-test-static: $(QUARK_TEST_SRCS) $(QUARK_TEST_DEPS) manpages.h $(LIBQUARK_S
 	$(call msg,CC,$@)
 	$(call assert_no_syslib)
 	$(Q)$(CC) $(CFLAGS) $(CPPFLAGS) -DSTATIC $(CDIAGFLAGS) \
-		-static -o $@ $(QUARK_TEST_SRCS) $(LIBQUARK_STATIC_BIG) $(EXTRA_LDFLAGS)
+		-static -o $@ $(QUARK_TEST_SRCS) $(LIBQUARK_STATIC_BIG) \
+		$(EXTRA_LDFLAGS) $(QUARK_TEST_LDFLAGS)
 
 quark-bin.tar.gz: $(TARBALL_FILES)
 	$(call msg,RM,quark-bin)

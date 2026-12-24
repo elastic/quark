@@ -518,15 +518,18 @@ func TestFileEvents(t *testing.T) {
 	attr.FileEvents = ^QQ_FE_ALL
 	_, err = OpenQueue(attr)
 	require.ErrorIs(t, err, syscall.EINVAL)
+	require.ErrorContains(t, err, "known QQ_FE_* classes")
 	// Unknown class that a conversion to C.int would drop
 	attr.FileEvents = 1 << 32
 	_, err = OpenQueue(attr)
 	require.ErrorIs(t, err, syscall.EINVAL)
+	require.ErrorContains(t, err, "known QQ_FE_* classes")
 	// A file.exec_change rule without QQ_FE_CHMOD
 	attr.FileEvents = QQ_FE_WRITE
 	attr.RuleText = "pass on file.exec_change"
 	_, err = OpenQueue(attr)
 	require.ErrorIs(t, err, syscall.EINVAL)
+	require.ErrorContains(t, err, "file.exec_change rules need QQ_FE_CHMOD")
 	attr.RuleText = ""
 
 	if os.Geteuid() != 0 {

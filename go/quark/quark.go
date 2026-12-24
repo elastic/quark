@@ -73,6 +73,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -508,15 +509,13 @@ func freeRuleset(ruleset *C.struct_quark_ruleset) {
 	C.free(unsafe.Pointer(ruleset))
 }
 
-// OpenQueue opens a Quark Queue with the given attributes.
+// OpenQueue opens a Quark Queue with the given attributes. If the open
+// fails, the error text starts with the warnings that quark logged in the
+// open, at any verbosity, see quark_queue_open(3). The error wraps the
+// errno: compare the error with errors.Is(), not with ==.
 func OpenQueue(attr QueueAttr) (*Queue, error) {
 	var queue Queue
 	var cattr C.struct_quark_queue_attr
-
-	// C.int would drop the bits above 31, check them before
-	if attr.FileEvents&^QQ_FE_ALL != 0 {
-		return nil, syscall.EINVAL
-	}
 
 	C.quark_queue_default_attr(&cattr)
 
@@ -543,13 +542,26 @@ func OpenQueue(attr QueueAttr) (*Queue, error) {
 	cattr.cache_grace_time = C.int(attr.CacheGraceTime)
 	cattr.hold_time = C.int(attr.HoldTime)
 	cattr.file_events = C.int(attr.FileEvents)
+	// C.int drops the bits above 31: give C every bit then, so that
+	// quark_queue_open() rejects the unknown classes
+	if int(cattr.file_events) != attr.FileEvents {
+		cattr.file_events = -1
+	}
+	// quark keeps the reason of a failed open per thread, so read it on
+	// the thread of the open
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	ok, err := C.quark_queue_open(queue.quarkQueue, &cattr)
 	if ok == -1 {
+		err = wrapErrno(err)
+		if reason := C.GoString(C.quark_last_error()); reason != "" {
+			err = fmt.Errorf("%s: %w", reason, err)
+		}
 		C.free(unsafe.Pointer(queue.quarkQueue))
 		if queue.ruleset != nil {
 			freeRuleset(queue.ruleset)
 		}
-		return nil, wrapErrno(err)
+		return nil, err
 	}
 
 	queue.epollFd = int(C.quark_queue_get_epollfd(queue.quarkQueue))

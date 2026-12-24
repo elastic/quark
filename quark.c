@@ -5352,8 +5352,8 @@ ruleset_has_field(const struct quark_ruleset *ruleset, u64 code)
 	return (0);
 }
 
-int
-quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
+static int
+quark_queue_open1(struct quark_queue *qq, struct quark_queue_attr *qa)
 {
 	struct quark_queue_attr	 qa_default;
 	struct quark_process	*qp;
@@ -5391,8 +5391,12 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 		    (QQ_KPROBE|QQ_NOVA|QQ_ENTRY_LEADER|
 		    QQ_MIN_AGG|QQ_THREAD_EVENTS|QQ_RELATIONS)) ||
 		    !(qa->flags & QQ_EBPF) ||
-		    qa->kubefd != -1)
+		    qa->kubefd != -1) {
+			qwarnx("QQ_BYPASS takes QQ_EBPF only, without "
+			    "QQ_ENTRY_LEADER, QQ_MIN_AGG, QQ_THREAD_EVENTS, "
+			    "QQ_RELATIONS or kubefd");
 			return (errno = EINVAL, -1);
+		}
 
 		/*
 		 * No buffering, we just pop one element from the ring and
@@ -5405,17 +5409,25 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	backends = qa->flags & (QQ_EBPF | QQ_KPROBE | QQ_NOVA);
 	if (backends != QQ_EBPF &&
 	    backends != QQ_KPROBE &&
-	    backends != QQ_NOVA)
+	    backends != QQ_NOVA) {
+		qwarnx("flags need exactly one of QQ_EBPF, QQ_KPROBE and "
+		    "QQ_NOVA");
 		return (errno = EINVAL, -1);
+	}
 
 	if (qa->max_length <= 0 ||
 	    qa->cache_grace_time < 0 ||
-	    qa->hold_time < 10)
+	    qa->hold_time < 10) {
+		qwarnx("max_length must be above 0, cache_grace_time 0 or more "
+		    "and hold_time 10 or more");
 		return (errno = EINVAL, -1);
+	}
 
 	/* A tag block must be closed, see quark_ruleset_tag_end() */
-	if (qa->ruleset != NULL && qa->ruleset->block_open)
+	if (qa->ruleset != NULL && qa->ruleset->block_open) {
+		qwarnx("the ruleset has a tag block that is not closed");
 		return (errno = EINVAL, -1);
+	}
 
 	/*
 	 * File event classes only exist in the EBPF backend.
@@ -5425,8 +5437,11 @@ quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
 	if (qa->file_events != 0) {
 		if ((qa->file_events & ~QQ_FE_ALL) ||
 		    !(qa->flags & QQ_FILE) ||
-		    !(qa->flags & QQ_EBPF))
+		    !(qa->flags & QQ_EBPF)) {
+			qwarnx("file_events needs QQ_FILE, QQ_EBPF and known "
+			    "QQ_FE_* classes");
 			return (errno = EINVAL, -1);
+		}
 		if (!(qa->file_events & QQ_FE_CHMOD) &&
 		    ruleset_has_field(qa->ruleset, QUARK_RF_FILE_EXEC_CHANGE)) {
 			qwarnx("file.exec_change rules need QQ_FE_CHMOD");
@@ -5629,6 +5644,23 @@ fail:
 	quark_queue_close(qq);
 
 	return (errno = saved_errno, -1);
+}
+
+/*
+ * Keep the warnings of the open at any verbosity, so the caller can read the
+ * reason of a failure with quark_last_error(). Only the open keeps warnings:
+ * a warning while events are read must not cost a formatted message.
+ */
+int
+quark_queue_open(struct quark_queue *qq, struct quark_queue_attr *qa)
+{
+	int	r;
+
+	qlog_keep(1);
+	r = quark_queue_open1(qq, qa);
+	qlog_keep(0);
+
+	return (r);
 }
 
 /*

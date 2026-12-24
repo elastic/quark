@@ -2,13 +2,17 @@
 .Dt QUARK_QUEUE_OPEN 3
 .Os
 .Sh NAME
-.Nm quark_queue_open
+.Nm quark_queue_open ,
+.Nm quark_last_error
 .Nd initialize a
 .Vt quark_queue
+and get the reason of a failure
 .Sh SYNOPSIS
 .In quark.h
 .Ft int
 .Fn quark_queue_open "struct quark_queue *qq" "struct quark_queue_attr *attr"
+.Ft const char *
+.Fn quark_last_error void
 .Sh DESCRIPTION
 .Nm
 initializes the
@@ -437,13 +441,42 @@ has
 .Em file.exec_change ,
 which matches the chmod that makes a file executable.
 .El
+.Pp
+.Fn quark_last_error
+returns the warnings that the last
+.Nm
+of the calling thread logged.
+A semicolon and a space separate the warnings.
+.Nm
+keeps the warnings at any verbosity, also when quark prints no warning.
+After a failed
+.Nm ,
+the warnings give the reason of the failure, such as
+.Dq file.exec_change rules need QQ_FE_CHMOD .
+After a successful
+.Nm ,
+the string holds the warnings that were not fatal.
+A failure that logs no warning leaves the string empty.
+The string holds at most 511 bytes.
+When the warnings don't fit, the oldest warnings are dropped.
+Each thread has its own string.
+The text is meant for a person to read and can change between versions.
 .Sh RETURN VALUES
-Zero on success, -1 otherwise and
+.Nm
+returns zero on success, -1 otherwise and
 .Va errno
 is set.
 In the case of an error, the internal state is cleared up and a
 .Xr quark_queue_close 3
 should NOT be issued.
+.Pp
+.Fn quark_last_error
+returns a string, never
+.Dv NULL .
+The string changes with the next
+.Nm
+of the calling thread.
+The string is not valid after the calling thread exits.
 .Sh ENVIRONMENT
 .Bl -tag -width Ds
 .It Ev QUARK_BPF_KPROBE

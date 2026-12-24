@@ -43,6 +43,7 @@
 #include <ifaddrs.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -3557,6 +3558,7 @@ t_file_events_mask(const struct test *t, struct quark_queue_attr *qa)
 	bad.file_events = ~QQ_FE_ALL;
 	if (quark_queue_open(&qq, &bad) != -1 || errno != EINVAL)
 		errx(1, "unknown file_events class not rejected");
+	assert(strstr(quark_last_error(), "known QQ_FE_* classes") != NULL);
 	/* Classes without file events */
 	bad = *qa;
 	bad.flags &= ~QQ_FILE;
@@ -8294,7 +8296,16 @@ t_backend_flags(const struct test *t, struct quark_queue_attr *unused)
 		errno = 0;
 		assert(quark_queue_open(&qq, &attr) == -1);
 		assert(errno == EINVAL);
+		assert(strstr(quark_last_error(), "exactly one of") != NULL);
 	}
+
+	/* QQ_BYPASS takes QQ_EBPF alone, without aggregation */
+	quark_queue_default_attr(&attr);
+	attr.flags |= QQ_BYPASS | QQ_MIN_AGG;
+	errno = 0;
+	assert(quark_queue_open(&qq, &attr) == -1);
+	assert(errno == EINVAL);
+	assert(strstr(quark_last_error(), "QQ_BYPASS takes") != NULL);
 
 	return (0);
 }
@@ -8495,6 +8506,150 @@ t_nova_rule_sid(const struct test *t, struct quark_queue_attr *qa)
 
 	quark_queue_close(&qq);
 	quark_ruleset_clear(&ruleset);
+
+	return (0);
+}
+
+static void *
+last_error_len(void *len)
+{
+	*(size_t *)len = strlen(quark_last_error());
+
+	return (NULL);
+}
+
+/*
+ * quark_last_error() has the warnings of the last quark_queue_open() of the
+ * calling thread, also when quark doesn't print them.
+ */
+static int
+t_last_error(const struct test *t, struct quark_queue_attr *unused)
+{
+	struct quark_queue	 qq;
+	struct quark_queue_attr	 attr;
+	struct quark_ruleset	 ruleset;
+	pthread_t		 thread;
+	const char		*last, *tail;
+	char			 big[600], *verbose_env;
+	size_t			 len;
+	int			 i, saved_verbose;
+
+	/* QUARK_VERBOSE would set quark_verbose in the open */
+	if ((verbose_env = getenv("QUARK_VERBOSE")) != NULL &&
+	    (verbose_env = strdup(verbose_env)) == NULL)
+		err(1, "strdup");
+	if (unsetenv("QUARK_VERBOSE") == -1)
+		err(1, "unsetenv");
+	saved_verbose = quark_verbose;
+	quark_verbose = QUARK_VL_SILENT;
+
+	quark_queue_default_attr(&attr);
+	attr.flags |= QQ_FILE;
+	attr.file_events = QQ_FE_WRITE;
+	ruleset_from_string(&ruleset, "drop on file.exec_change\n");
+	attr.ruleset = &ruleset;
+	errno = 0;
+	assert(quark_queue_open(&qq, &attr) == -1);
+	assert(errno == EINVAL);
+	qwarnx("a warning after the open");
+	assert(!strcmp(quark_last_error(),
+	    "file.exec_change rules need QQ_FE_CHMOD"));
+	quark_ruleset_clear(&ruleset);
+
+	/* Another thread has its own, empty */
+	len = 1;
+	assert(pthread_create(&thread, NULL, last_error_len, &len) == 0);
+	assert(pthread_join(thread, NULL) == 0);
+	assert(len == 0);
+
+	/* The next open replaces it, a wrong attribute has a warning too */
+	quark_queue_default_attr(&attr);
+	attr.hold_time = 0;
+	errno = 0;
+	assert(quark_queue_open(&qq, &attr) == -1);
+	assert(errno == EINVAL);
+	assert(!strcmp(quark_last_error(), "max_length must be above 0, "
+	    "cache_grace_time 0 or more and hold_time 10 or more"));
+
+	/*
+	 * The oldest warnings make room for the last one. Debug lines and
+	 * warnings after the open are not kept.
+	 */
+	qlog_keep(1);
+	for (i = 0; i < 100; i++)
+		qwarnx("warning %d", i);
+	errno = ENOENT;
+	qwarn("the reason");
+	assert(errno == ENOENT);
+	qdebugx("a debug line");
+	qlog_keep(0);
+	qwarnx("a warning after the open");
+	last = quark_last_error();
+	len = strlen(last);
+	tail = "; warning 99; the reason: No such file or directory";
+	assert(len > strlen(tail));
+	assert(!strcmp(last + len - strlen(tail), tail));
+	assert(!strncmp(last, "warning ", strlen("warning ")));
+	assert(strncmp(last, "warning 0;", strlen("warning 0;")));
+
+	/* Older warnings that leave no room are dropped, 511 bytes at most */
+	memset(big, 'a', sizeof(big));
+	qlog_keep(1);
+	qwarnx("%.*s", 255, big);
+	qwarnx("%.*s", 255, big);
+	assert(strlen(quark_last_error()) == 255);
+	memset(big, 'b', sizeof(big));
+	qwarnx("%.*s", (int)sizeof(big), big);
+	assert(strlen(quark_last_error()) == 511 && *quark_last_error() == 'b');
+	qlog_keep(0);
+
+	quark_verbose = saved_verbose;
+	if (verbose_env != NULL) {
+		if (setenv("QUARK_VERBOSE", verbose_env, 1) == -1)
+			err(1, "setenv");
+		free(verbose_env);
+	}
+
+	return (0);
+}
+
+/*
+ * A kprobe open that runs out of descriptors keeps the reason: the close of
+ * the backend doesn't warn about perf rings that were never added to epoll.
+ */
+static int
+t_last_error_kprobe(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct rlimit		 old_limit, limit;
+	int			 fd, r;
+
+	/*
+	 * From the lowest free descriptor on, room for the epoll fd, a perf
+	 * ring per cpu and fewer kprobe fds than the 3 per cpu, so the open
+	 * fails before it adds the rings to epoll. A descriptor above the
+	 * lowest free one, such as valgrind's, can only take room away.
+	 */
+	if (getrlimit(RLIMIT_NOFILE, &old_limit) == -1)
+		err(1, "getrlimit");
+	if ((fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1)
+		err(1, "open /");
+	close(fd);
+	limit = old_limit;
+	limit.rlim_cur = fd + 2 + 2 * sysconf(_SC_NPROCESSORS_ONLN);
+	if (limit.rlim_cur >= old_limit.rlim_cur)
+		return (0);
+	if (setrlimit(RLIMIT_NOFILE, &limit) == -1)
+		err(1, "setrlimit");
+	r = quark_queue_open(&qq, qa);
+	if (setrlimit(RLIMIT_NOFILE, &old_limit) == -1)
+		err(1, "restore rlimit");
+	/* With fewer kprobes the open could fit, nothing to check then */
+	if (r == 0) {
+		quark_queue_close(&qq);
+		return (0);
+	}
+	assert(strstr(quark_last_error(), "EPOLL_CTL_DEL") == NULL);
 
 	return (0);
 }
@@ -10469,6 +10624,7 @@ t_rule_tag_api(const struct test *t, struct quark_queue_attr *qa)
 	errno = 0;
 	assert(quark_queue_open(&qq, &attr) == -1);
 	assert(errno == EINVAL);
+	assert(strstr(quark_last_error(), "tag block that is not") != NULL);
 
 	/* Except lines first, an except line needs a field */
 	rule = quark_ruleset_append_rule(&ruleset, QUARK_RA_EXCEPT, 0);
@@ -12673,6 +12829,8 @@ struct test all_tests[] = {
 	T(t_backend_flags),
 	T(t_nova_ruleset_validation),
 	T_NOVA(t_nova_rule_sid),
+	T(t_last_error),
+	T_KPROBE(t_last_error_kprobe),
 	T(t_bpf_call_stack),
 	T(t_bpf_telemetry),
 	T(t_bpf_telemetry_retprobe),
