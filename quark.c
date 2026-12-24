@@ -2321,6 +2321,13 @@ events_type_str(u64 events, char *buf, size_t len)
 	return (0);
 }
 
+/* OpenSSH 9.8 split the per-connection process out of sshd. */
+static int
+is_sshd(const char *name)
+{
+	return (!strcmp(name, "sshd") || !strcmp(name, "sshd-session"));
+}
+
 /*
  * Returns -1 if the entry leader is unknown, 1 if it's inherited from the
  * parent, 0 otherwise.
@@ -2439,7 +2446,7 @@ entry_leader_eval(struct quark_queue *qq, struct quark_process *qp)
 	 * SSHD. If we're a direct descendant of sshd, but we're not sshd
 	 * ourselves: we're an entry group leader for sshd.
 	 */
-	if (!strcmp(p_basename, "sshd") && strcmp(basename, "sshd")) {
+	if (is_sshd(p_basename) && !is_sshd(basename)) {
 		qp->proc_entry_leader_type = QUARK_ELT_SSHD;
 		qp->proc_entry_leader = qp->pid;
 

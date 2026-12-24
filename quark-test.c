@@ -7319,6 +7319,46 @@ test_ids_event(struct quark_queue *qq, int type, u32 pid, u32 ppid, u32 pgid,
 	    test_ids_raw(type, pid, ppid, pgid, sid, id_change)));
 }
 
+static struct quark_process *
+test_ssh_exec(struct quark_queue *qq, u32 pid, u32 ppid, const char *exe)
+{
+	struct raw_event	*raw;
+
+	raw = test_ids_raw(RAW_EXEC, pid, ppid, pid, pid, 0);
+	raw->exec.ext.task.tty_major = 136;
+	raw->exec.filename = strdup(exe);
+	assert(raw->exec.filename != NULL);
+
+	return (test_raw_event(qq, raw));
+}
+
+static int
+t_sshd_entry_leader(const struct test *t, struct quark_queue_attr *qa)
+{
+	struct quark_queue	 qq;
+	struct quark_process	*qp;
+
+	quark_queue_init_bare(&qq);
+	qq.flags |= QQ_ENTRY_LEADER;
+	test_ids_event(&qq, RAW_WAKE_UP_NEW_TASK, 1, 0, 1, 1, 0);
+	test_ssh_exec(&qq, 100, 1, "/usr/sbin/sshd");
+
+	/* Before OpenSSH 9.8, sshd itself spawned the shell. */
+	qp = test_ssh_exec(&qq, 101, 100, "/bin/sh");
+	assert(qp->proc_entry_leader_type == QUARK_ELT_SSHD);
+	assert(qp->proc_entry_leader == 101);
+
+	qp = test_ssh_exec(&qq, 102, 100, "/usr/lib/openssh/sshd-session");
+	assert(qp->proc_entry_leader == 1);
+	qp = test_ssh_exec(&qq, 103, 102, "/bin/sh");
+	assert(qp->proc_entry_leader_type == QUARK_ELT_SSHD);
+	assert(qp->proc_entry_leader == 103);
+
+	quark_queue_close(&qq);
+
+	return (0);
+}
+
 /*
  * With QQ_RELATIONS, an exited process is kept while another process points to
  * it. The parent only changes on fork and exec.
@@ -12648,6 +12688,7 @@ struct test all_tests[] = {
 	T(t_kube_container_attach),
 	T(t_kube_pod_attach),
 	T(t_fork_pid_reuse_cgroup),
+	T(t_sshd_entry_leader),
 	T(t_relations),
 	T(t_relations_pid_reuse),
 	T(t_relations_queued),
